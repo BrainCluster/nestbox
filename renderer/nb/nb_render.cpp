@@ -16,6 +16,7 @@
 #include <android/native_window_jni.h>
 
 #include <errno.h>
+#include <sys/mman.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -54,6 +55,10 @@ public:
 };
 
 RenderWindow* s_window = nullptr;
+// The trailer page of the guest's framebuffer memfd (struct FbTrailer in
+// runtime/nb-abi/src/devipc.rs): { u32 yoffset; u32 frames; }. Counting
+// frames there gives one counter for both rendering modes.
+uint32_t* volatile s_trailer = nullptr;
 ANativeWindow* s_surface = nullptr;
 // One decoder runs at a time, as in the emulator's RenderServer.
 emugl::Mutex s_decodeLock;
@@ -134,6 +139,27 @@ void reapFinished() {
 }  // namespace
 
 extern "C" {
+
+void nb_frame_posted(void) {
+    uint32_t* t = s_trailer;
+    if (t) __atomic_add_fetch(&t[1], 1, __ATOMIC_RELAXED);
+}
+
+// Takes ownership of |fd|, the guest framebuffer memfd; |trailerOffset|
+// is where its trailer page starts.
+JNIEXPORT jboolean JNICALL
+Java_org_nestbox_app_Renderer_nativeSetFrameCounter(JNIEnv*, jobject, jint fd, jint trailerOffset) {
+    void* p = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, trailerOffset);
+    close(fd);
+    if (p == MAP_FAILED) {
+        LOGE("cannot map the frame counter: %s", strerror(errno));
+        return JNI_FALSE;
+    }
+    uint32_t* old = s_trailer;
+    s_trailer = (uint32_t*)p;
+    if (old) munmap(old, 4096);
+    return JNI_TRUE;
+}
 
 // Starts the renderer with a guest display of width x height.
 JNIEXPORT jboolean JNICALL

@@ -167,6 +167,23 @@ shown, host time per frame) and log it with tag `Nestbox`.
 
 ## 7. Measurements (POCO F3, 2026-11-26)
 
+### 7.1 Both modes
+
+Settings list dragged for 3 s at a time (`nb.py guest swipe ... 3000`),
+frames counted with `nb.py guest fps 2` during the drag, CPU with
+`tools/cpu_sample.sh` (the app uid's processes, `top` over 2 s). Display
+open.
+
+| | Software | GPU |
+|---|---|---|
+| Guest frames per second | 60 | 60 |
+| CPU of guest and app together | 140% of a core | 72% |
+| of that: surfaceflinger | 83% | 13% |
+| of that: the app (display copy, or renderer) | not measured | 28% |
+| Idle CPU (Settings open, no input) | 1% | 2% |
+
+### 7.2 Software mode, first measurements
+
 | What | Result |
 |---|---|
 | Host cost per shown frame (copy and draw) | 2–3 ms |
@@ -242,6 +259,10 @@ resolution scaled from 720×1280.
 
 Input is unchanged (sections 4 and 5).
 
+The renderer counts posted frames in the framebuffer trailer (section 2),
+which it maps through the supervisor's `host` socket like the display
+does. Tools that count frames work in both modes.
+
 ### 9.4 What the guest is told
 
 GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL
@@ -251,5 +272,5 @@ extensions, EGL 1.4 with `EGL_KHR_image_base` and
 
 ### 9.5 Not done
 
-Frame-rate measurement, vsync from the host, screenshots and the UI test's
-drawer check in this mode (cards G10, G11); GLES 1 (G9); GLES 3.
+Vsync from the host; screenshots and the UI test's drawer check in this
+mode (card G11); GLES 1 (G9); GLES 3; parallel decoding (G14).

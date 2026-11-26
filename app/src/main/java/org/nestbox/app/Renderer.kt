@@ -34,6 +34,40 @@ object Renderer {
     private external fun nativeAddClient(fd: Int): Boolean
     private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int): Boolean
     private external fun nativeRepaint()
+    private external fun nativeSetFrameCounter(fd: Int, trailerOffset: Int): Boolean
+
+    /**
+     * Gives the renderer the guest framebuffer's frame counter, so that a
+     * GPU-rendered guest counts its frames where the software one does
+     * (docs/specs/display-input.md section 2).
+     */
+    private fun attachFrameCounter(hostSocket: File) {
+        val s = LocalSocket(LocalSocket.SOCKET_SEQPACKET)
+        try {
+            s.connect(LocalSocketAddress(hostSocket.path, LocalSocketAddress.Namespace.FILESYSTEM))
+            val hello = ByteArray(16)
+            val n = s.inputStream.read(hello)
+            val fds = s.ancillaryFileDescriptors
+            if (n != 16 || fds == null || fds.isEmpty()) {
+                Log.w(TAG, "no frame counter from the supervisor")
+                return
+            }
+            val smem = java.nio.ByteBuffer.wrap(hello).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(12)
+            for ((i, fd) in fds.withIndex()) {
+                if (i == 0) {
+                    nativeSetFrameCounter(ParcelFileDescriptor.dup(fd).detachFd(), smem)
+                }
+                android.system.Os.close(fd)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "frame counter not attached: $e")
+        } finally {
+            try {
+                s.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
 
     /** Loads and starts the renderer. False if this phone cannot run it. */
     @Synchronized
@@ -73,6 +107,7 @@ object Renderer {
             if (socket == null) return@thread
             feederSocket = socket
             Log.i(TAG, "connected to the supervisor")
+            attachFrameCounter(File(glSocket.parentFile, "host"))
             val one = ByteArray(1)
             try {
                 while (feeder === me) {

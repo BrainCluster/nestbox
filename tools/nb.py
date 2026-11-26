@@ -314,19 +314,32 @@ def cmd_guest_run(args) -> int:
     return 0 if code == "0" else 1
 
 
+VM_SERVICE = f"{BASE_PKG}.VmService"
+
+
 def guest_stop(pkg: str) -> None:
     """Stops a running guest: asks its supervisor to shut it down, then makes
     sure nothing is left."""
+    # A guest started by the app's own service (GPU mode). The service is
+    # not exported, so only root may address it.
+    root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.STOP", check=False)
     # The brackets keep pkill from matching (and killing) this very shell.
     sh(f"run-as {pkg} sh -c 'pkill -TERM -f \"libnb_ru[n].so run .*--boot\"; sleep 1; "
        f"pkill -9 -f libnb_[lr]'", check=False)
 
 
-def guest_start(pkg: str, flags: list[str], seconds: int) -> None:
+def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False) -> None:
     """Boots the guest's init under a supervisor inside the app's foreground
-    service and gives it `seconds` to come up."""
+    service and gives it `seconds` to come up.
+
+    With `gpu` the app's own VmService starts it, with the GPU renderer in
+    the app's process; `flags` are then ignored. Needs adb root."""
     guest_stop(pkg)
     sh(f"run-as {pkg} rm -f files/{CONTAINER}/log/kmsg.log", check=False)
+    if gpu:
+        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.START")
+        time.sleep(seconds)
+        return
     comp = f"{pkg}/{BASE_PKG}.TestRunnerService"
     extra = ["run", CONTAINER, "--boot"] + flags + ["--", "/init", "--second-stage"]
     sh(f"am start-foreground-service -n {comp} --es bin libnb_run.so --es id boot "
@@ -525,8 +538,12 @@ def cmd_guest_uitest(args) -> int:
     check("the Home key shows the launcher", wait_focus("launcher3"))
     guest_input("swipe", 360, 1180, 360, 300, 300)
     time.sleep(1)
-    frame = guest_frame()
-    if frame:
+    gpu = "gl" in sh(f"run-as {pkg_name(None)} ls files/{CONTAINER}/run", check=False).split()
+    frame = b"" if gpu else guest_frame()
+    if gpu:
+        # The picture is in GPU memory in the app, not in the framebuffer.
+        print("# GPU mode: drawer check skipped (no screenshot in this mode yet)")
+    elif frame:
         # The app drawer is a light page; the home screen a dark wallpaper.
         sample = frame[0:len(frame):4 * 997]
         light = sum(1 for b in sample if b > 200) / max(1, len(sample))
@@ -548,7 +565,7 @@ def cmd_guest_boot(args) -> int:
     pkg = pkg_name(None)
     log = f"files/{CONTAINER}/log/kmsg.log"
     flags = (["--trace"] if args.trace else []) + (["--trace-binder"] if args.trace_binder else [])
-    guest_start(pkg, flags, args.seconds)
+    guest_start(pkg, flags, args.seconds, gpu=args.gpu)
     print("--- guest processes")
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
                "sed -E 's#[^ ]*libnb_loader(_32)?\\.so [0-9]+:##' | cut -c1-150", check=False).rstrip())
@@ -756,6 +773,8 @@ def main() -> int:
     gb.add_argument("--out", type=int, default=3000, help="characters of runner output to show")
     gb.add_argument("--trace-binder", action="store_true", help="log every binder transaction")
     gb.add_argument("--keep", action="store_true", help="leave the guest running")
+    gb.add_argument("--gpu", action="store_true",
+                    help="start through the app's VmService with GPU rendering (needs adb root)")
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("sh").set_defaults(fn=cmd_guest_sh)
 

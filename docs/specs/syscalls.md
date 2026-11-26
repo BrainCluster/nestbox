@@ -386,10 +386,12 @@ returns a stream socket connected to the supervisor's `run/pipe`
 (`SOCK_CLOEXEC`/`SOCK_NONBLOCK` follow the open flags). The guest's first
 write names the service. Without a supervisor the open fails with `ENOENT`.
 
-The supervisor implements no service yet. `clipboard` and
-`qemud:fingerprintlisten` connections are held open and never answered
-(their clients reconnect in a tight loop on end of file); every other
-service gets end of file. `--trace-binder` logs each service asked for.
+`opengles` goes to the GPU renderer when the guest runs in GPU mode
+(display-input.md section 9). `clipboard`, `qemud:fingerprintlisten` and
+`qemud:gps` connections are held open and never answered: their clients
+reconnect or reread in a tight loop on end of file (the GPS one kept a
+core busy in system_server). Every other service gets end of file.
+`--trace-binder` logs each service asked for.
 
 ### 15.3 Other new traps and rules
 

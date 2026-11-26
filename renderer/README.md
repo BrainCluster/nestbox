@@ -38,7 +38,7 @@ Every change is marked with a `Nestbox:` comment.
 | `host/libs/libOpenGLESDispatch/{EGL,GLESv1,GLESv2}Dispatch.cpp` | load `libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so` instead of the translator |
 | `shared/emugl/common/lazy_instance.cpp` | memory barriers for ARM |
 | `host/libs/libOpenglRender/ColorBuffer.cpp`, `.h` | color buffers are `AHardwareBuffer`s (two per buffer) instead of plain textures; `glFlush` wherever a buffer passes from one context to another; local copy of one translator helper |
-| `host/libs/libOpenglRender/RenderControl.cpp` | `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist; `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi |
+| `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist; `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi |
 
 Why the string changes matter (each cost a debugging session):
 
@@ -72,8 +72,8 @@ Why the string changes matter (each cost a debugging session):
 ## Known problems
 
 - One lock serialises all decoding (as upstream): one guest thread renders
-  at a time.
+  at a time. Not a bottleneck at 60 fps in the UI (card G14).
 - GLES 1.1 contexts hit `GL_INVALID_OPERATION` somewhere each frame; the
   guest's boot animation (a GLES 1 program) stays black.
 - The guest's Gallery logs `GL error: 1282` while drawing.
-- No vsync from the host and no frame-rate measurement in this mode yet.
+- No vsync from the host.

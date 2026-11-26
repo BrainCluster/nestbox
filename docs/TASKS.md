@@ -66,6 +66,44 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### G10 and G13 (2026-11-26)
+
+**G13 done.** Every packaged library is linked with 16 KB page alignment:
+`runtime/.cargo/config.toml` for the Rust programs (the 32-bit ones were
+at 4 KB), `renderer/CMakeLists.txt` for the renderer. Checked with
+`llvm-readelf -l` on all 18 libraries in the APK; the compatibility
+dialog no longer appears.
+
+**G10 done.** Measurements on the reference phone, while the guest's
+Settings list is dragged for 3 s (`display-input.md` section 7):
+
+| | Software | GPU |
+|---|---|---|
+| Guest frames per second | 60 | 60 |
+| CPU of guest and app together | 140% of a core | 72% |
+| Idle CPU | 1% | 2% |
+
+The largest gain was not in graphics: the guest's `system_server` used a
+whole core at all times, in both modes, because the emulator GPS library's
+state thread spins when its pipe service answers with end of file. The
+supervisor now holds `qemud:gps` open (syscalls.md section 15.2).
+
+Frames are counted the same way in both modes now: the renderer
+increments the framebuffer trailer's counter on every posted frame, so
+`nb.py guest fps` and the UI test's scroll check work in GPU mode.
+
+Not done, deliberately: the renderer's single decode lock stays. It costs
+nothing measurable at this load (the renderer uses 28% of a core at 60
+fps), and removing it needs a helper EGL context per thread (card G14).
+No host vsync either: the guest paces itself at 60 Hz, which matches the
+display.
+
+Also fixed: `VmService` now goes to the foreground before handling a stop
+request. A stop sent with `startForegroundService` used to get the whole
+app process killed five seconds later.
+
+**G14 — Parallel decoding** `[M]` — Give each render thread its own helper context (`FrameBuffer::bind_locked` keeps the previous context in members, not per thread) and drop the global decode lock. *Done when:* two GL apps drawing at once each keep their frame rate.
+
 ### G7: GPU rendering (2026-11-26)
 
 The guest now renders through the phone's GPU by default when started from
@@ -98,13 +136,9 @@ Open, new cards:
 
 **G9 — GLES 1 on the host** `[M]` — GLES 1.1 guest contexts raise `GL_INVALID_OPERATION` every frame and the boot animation is black. Find the failing call with `-PnbGlErrors`. *Done when:* the boot animation is visible.
 
-**G10 — Renderer performance** `[M]` — Measure frames per second in GPU mode (the software path's counter does not apply); replace the single decode lock by per-context locking; pace the guest by the host's vsync. *Done when:* numbers are in display-input.md and scrolling holds 60 fps.
-
-**G11 — GPU mode in the test driver** `[S]` — `nb.py guest boot --gpu` through `VmService`, a screenshot from the renderer (`setPostCallback`), and the UI test's drawer check without the software framebuffer. *Done when:* `guest uitest` passes 7 of 7 in GPU mode.
+**G11 — GPU mode in the test driver** `[S]` — Partly done: `nb.py guest boot --gpu` starts the guest through `VmService`; frames are counted in GPU mode. Missing: a screenshot from the renderer (`setPostCallback`), and with it the UI test's drawer check. *Done when:* `guest uitest` passes 7 of 7 in GPU mode.
 
 **G12 — Gallery `GL error: 1282`** `[S]` — Gallery's GL view logs an invalid operation while drawing. *Done when:* identified and fixed or explained.
-
-**G13 — 16 KB page alignment** `[S]` — Android shows a compatibility dialog for debuggable builds: `libnbrender.so` and the packaged executables are not 16 KB aligned. *Done when:* the dialog is gone.
 
 ### M4 (2026-11-26)
 

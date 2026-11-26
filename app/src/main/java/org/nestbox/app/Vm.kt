@@ -99,11 +99,23 @@ class VmService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start goes to the foreground first, a stop request included:
+        // a service started with startForegroundService that stops without
+        // having called startForeground gets the whole app process killed
+        // a few seconds later, and with it any guest the debug test runner
+        // started in the same process.
+        goForeground()
         if (intent?.action == ACTION_STOP) {
             stopGuest()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        if (process == null) startGuest(intent?.getBooleanExtra(EXTRA_GPU, true) ?: true)
+        return START_NOT_STICKY
+    }
+
+    private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Guest system", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
@@ -120,8 +132,6 @@ class VmService : Service() {
         } else {
             startForeground(2, n)
         }
-        if (process == null) startGuest(intent?.getBooleanExtra(EXTRA_GPU, true) ?: true)
-        return START_NOT_STICKY
     }
 
     private fun startGuest(wantGpu: Boolean) {

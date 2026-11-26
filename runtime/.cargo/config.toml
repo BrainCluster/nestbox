@@ -1,0 +1,9 @@
+# Every Android binary is linked with 16 KB page alignment, so it loads on
+# devices with 16 KB pages and Android does not flag the app as
+# incompatible (card G13). The 64-bit target already defaults to this; the
+# 32-bit one does not.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

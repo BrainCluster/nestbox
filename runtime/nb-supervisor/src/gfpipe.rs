@@ -10,10 +10,11 @@
 //!   (`SCM_RIGHTS` on a one-byte packet) and closed here, so guest and
 //!   renderer talk directly. Connections that arrive before the renderer
 //!   has connected wait in a queue.
-//! - `clipboard` and `qemud:fingerprintlisten`: their guest clients are
-//!   threads that wait for events from the host and retry at once, forever,
-//!   when the pipe closes (system_server ten times a second; the
-//!   fingerprint HAL in a tight loop that floods the log). These
+//! - `clipboard`, `qemud:fingerprintlisten` and `qemud:gps`: their guest
+//!   clients are threads that wait for events from the host and retry at
+//!   once, forever, when the pipe closes (system_server ten times a second;
+//!   the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
+//!   state thread in system_server, which then uses a whole core). These
 //!   connections are held open and never answered: no events.
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
@@ -49,7 +50,10 @@ pub struct Hub {
 
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
-    matches!(service, b"clipboard" | b"qemud:fingerprintlisten")
+    matches!(
+        service,
+        b"clipboard" | b"qemud:fingerprintlisten" | b"qemud:gps"
+    )
 }
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.

@@ -15,6 +15,10 @@
 */
 #include "RenderControl.h"
 
+// Nestbox: counts posted frames in the guest framebuffer's trailer
+// (renderer/nb/nb_render.cpp).
+extern "C" void nb_frame_posted(void);
+
 #include "DispatchTables.h"
 #include "FbConfig.h"
 #include "FrameBuffer.h"
@@ -362,6 +366,7 @@ static void rcFBPost(uint32_t colorBuffer)
     }
 
     fb->post(colorBuffer);
+    nb_frame_posted();
 }
 
 static void rcFBSetSwapInterval(EGLint interval)
