@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 
 /**
  * The app's home screen (cards K4, K5): virtual phones (containers) with
@@ -43,8 +44,24 @@ class MainActivity : ComponentActivity() {
 
     private var lastSource: Source? = null
 
+    /** The first problem the phone check finds (card K6). */
+    private var checkProblem by mutableStateOf<String?>(null)
+
+    override fun onResume() {
+        super.onResume()
+        // Cheap: no root or Shizuku here, only what the app may read.
+        thread(name = "nb-checks") {
+            val failing = DeviceChecks.evaluate(DeviceProbe.facts(this))
+                .firstOrNull { it.state == DeviceChecks.State.FAIL }
+            runOnUiThread { checkProblem = failing?.let { "${it.title}: ${it.detail}" } }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && !DeviceProbe.seen(this)) {
+            startActivity(Intent(this, ChecksActivity::class.java).putExtra(ChecksActivity.EXTRA_FIRST_RUN, true))
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -130,6 +147,10 @@ class MainActivity : ComponentActivity() {
                             override fun dismissJob() {
                                 dismissedJob = VmClient.job.value
                             }
+
+                            override fun openChecks() {
+                                startActivity(Intent(this@MainActivity, ChecksActivity::class.java))
+                            }
                         }
                     }
                     HomeScreen(
@@ -138,6 +159,7 @@ class MainActivity : ComponentActivity() {
                             job = job,
                             jobDismissed = dismissedJob == job,
                             installStatus = installStatus,
+                            checkProblem = checkProblem,
                         ),
                         actions,
                         Modifier.safeDrawingPadding(),

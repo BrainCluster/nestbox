@@ -65,6 +65,20 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): phone check (K6)
+
+Spec: `docs/specs/onboarding.md`. **K6 done**: the phone check
+(`ChecksActivity`) opens on the app's first start and from the home
+screen. It checks ABI, page size, free space, the phantom-process limit
+and the battery-optimisation exemption; the home screen names the first
+problem. The limit is lifted through root or Shizuku when the user taps
+the button, else the screen shows the adb commands. `DeviceChecksTest`
+(rules) and `ChecksScreenTest` (each check passing and failing, with its
+fix) pass; `DeviceProbeTest` reads the real phone. On this phone (Android
+17) the app reads the limit without root. **Not tried on a phone:** the
+root and Shizuku buttons themselves (they need the user to grant root or
+Shizuku's permission), and a phone whose limit is low.
+
 ### M5 in progress (2026-11-26): VM list and ROM manager (K4, K5)
 
 Specs: `docs/specs/container-layout.md` section 3 (package format changed

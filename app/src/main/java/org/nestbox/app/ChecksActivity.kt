@@ -1,0 +1,143 @@
+package org.nestbox.app
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import kotlin.concurrent.thread
+
+/**
+ * The phone check (card K6). Opens by itself on the app's first start, and
+ * from the home screen afterwards. Root and Shizuku are used only when the
+ * user taps their buttons.
+ */
+class ChecksActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_FIRST_RUN = "firstRun"
+    }
+
+    private var state by mutableStateOf(ChecksState())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        state = state.copy(firstRun = intent.getBooleanExtra(EXTRA_FIRST_RUN, false))
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    ChecksScreen(state, actions, Modifier.safeDrawingPadding())
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Also after the battery dialog or Shizuku's own screen.
+        recheck()
+    }
+
+    private fun recheck() {
+        thread(name = "nb-checks") {
+            val checks = DeviceChecks.evaluate(DeviceProbe.facts(this))
+            val root = RootShell.available()
+            val shizuku = ShizukuShell.state(this)
+            runOnUiThread { state = state.copy(checks = checks, root = root, shizuku = shizuku) }
+        }
+    }
+
+    private val actions = object : ChecksActions {
+        override fun shell(check: DeviceChecks.Id, via: Via, fix: Boolean) {
+            if (via == Via.SHIZUKU) {
+                when (ShizukuShell.state(this@ChecksActivity)) {
+                    ShizukuShell.State.NOT_INSTALLED -> return
+                    ShizukuShell.State.NOT_RUNNING -> {
+                        state = state.copy(message = "Shizuku is not running. Start it in the Shizuku app, then come back.")
+                        packageManager.getLaunchIntentForPackage(ShizukuShell.PACKAGE)?.let { startActivity(it) }
+                        return
+                    }
+                    ShizukuShell.State.NO_PERMISSION -> {
+                        ShizukuShell.requestPermission { granted ->
+                            if (granted) shell(check, via, fix)
+                            else state = state.copy(message = "Shizuku's permission was not given.")
+                        }
+                        return
+                    }
+                    ShizukuShell.State.READY -> {}
+                }
+            }
+            state = state.copy(busy = true, message = null)
+            thread(name = "nb-checks-shell") {
+                val message = runShell(via, fix)
+                val checks = DeviceChecks.evaluate(DeviceProbe.facts(this@ChecksActivity))
+                runOnUiThread { state = state.copy(busy = false, message = message, checks = checks) }
+            }
+        }
+
+        override fun copyCommands(text: String) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("adb commands", text))
+            Toast.makeText(this@ChecksActivity, "Copied.", Toast.LENGTH_SHORT).show()
+        }
+
+        @SuppressLint("BatteryLife") // The guest is a long-running service the user started.
+        override fun requestBatteryExemption() {
+            val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            try {
+                startActivity(ask)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+
+        override fun recheck() = this@ChecksActivity.recheck()
+
+        override fun done() {
+            DeviceProbe.markSeen(this@ChecksActivity)
+            finish()
+        }
+    }
+
+    /** Off the main thread. What to tell the user. */
+    private fun runShell(via: Via, fix: Boolean): String {
+        val shell: PrivilegedShell = when (via) {
+            Via.ROOT -> RootShell
+            Via.SHIZUKU -> {
+                if (!ShizukuShell.connect(this)) return "Shizuku did not start its helper."
+                ShizukuShell
+            }
+        }
+        try {
+            if (fix) {
+                for (cmd in DeviceChecks.phantomCommands(android.os.Build.VERSION.SDK_INT)) {
+                    val r = shell.run(cmd)
+                    if (r.exit != 0) {
+                        return "\"$cmd\" failed (${r.exit}): ${r.output.trim().take(200)}"
+                    }
+                }
+            }
+            val p = DeviceProbe.readPrivileged(this, shell)
+            return when {
+                !p.read -> if (via == Via.ROOT) "Root was not granted, or the setting could not be read." else "The setting could not be read."
+                fix -> "Done. The limit is lifted."
+                else -> "Read."
+            }
+        } catch (e: Exception) {
+            return "It did not work: ${e.message}"
+        } finally {
+            if (via == Via.SHIZUKU) ShizukuShell.disconnect()
+        }
+    }
+}

@@ -47,6 +47,7 @@ class HomeScreenTest {
         override fun deleteRom(romId: String) { calls += "deleteRom $romId" }
         override fun confirmUnsigned() { calls += "confirmUnsigned" }
         override fun dismissJob() { calls += "dismissJob" }
+        override fun openChecks() { calls += "openChecks" }
     }
 
     private val roms = listOf(
@@ -119,6 +120,16 @@ class HomeScreenTest {
         rule.onNodeWithTag("rom-url").performTextReplacement("https://example.org/a.nbrom")
         rule.onNodeWithText("Download").performClick()
         assertEquals(listOf("importFile", "importUrl https://example.org/a.nbrom"), calls)
+    }
+
+    @Test
+    fun aCheckProblemIsShown() {
+        show(HomeState(containers, emptyMap(), roms, checkProblem = "Memory page size: 16 KB."))
+        rule.onNodeWithText("Memory page size: 16 KB.").assertExists()
+        rule.onNode(hasText("Fix…") and hasAnyAncestor(hasTestTag("check-problem"))).performClick()
+        scrollTo("Phone check")
+        rule.onNodeWithText("Phone check").performClick()
+        assertEquals(listOf("openChecks", "openChecks"), calls)
     }
 
     @Test

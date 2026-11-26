@@ -41,6 +41,8 @@ data class HomeState(
     /** The job's end message has been read. */
     val jobDismissed: Boolean = false,
     val installStatus: String? = null,
+    /** The phone check found a problem (card K6): what it is. */
+    val checkProblem: String? = null,
 )
 
 /** What the home screen asks for; the activity does it. */
@@ -57,6 +59,7 @@ interface HomeActions {
     /** Import the unsigned ROM after all. */
     fun confirmUnsigned()
     fun dismissJob()
+    fun openChecks()
 }
 
 fun formatBytes(b: Long): String = when {
@@ -79,6 +82,14 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Text("Nestbox", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
+        state.checkProblem?.let { problem ->
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("check-problem")) {
+                    Text(problem, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    TextButton(onClick = actions::openChecks) { Text("Fix…") }
+                }
+            }
+        }
         item { JobBanner(state, actions) }
         s.error?.takeIf { s.state == VmState.STOPPED }?.let { err ->
             item { Text(err, color = MaterialTheme.colorScheme.error) }
@@ -159,10 +170,13 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 24.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = actions::importFile, enabled = !busy) { Text("Import ROM…") }
                 OutlinedButton(onClick = { askingUrl = true }, enabled = !busy) { Text("Download ROM…") }
             }
+        }
+        item {
+            TextButton(onClick = actions::openChecks, modifier = Modifier.padding(bottom = 24.dp)) { Text("Phone check") }
         }
     }
 
