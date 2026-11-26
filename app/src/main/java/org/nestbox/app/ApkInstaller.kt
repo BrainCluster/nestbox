@@ -20,8 +20,8 @@ object ApkInstaller {
 
     /** Blocks for as long as the installation takes: call it off the main thread. */
     fun install(context: Context, uri: Uri): Outcome {
-        if (!Vm.isRunning(context)) return Outcome.Failed("The guest is not running. Start it first.")
-        val tmpDir = File(Vm.containerDir(context), "root$GUEST_TMP")
+        val id = Vm.runningContainer(context) ?: return Outcome.Failed("No virtual phone is running. Start one first.")
+        val tmpDir = File(Vm.containerDir(context, id), "root$GUEST_TMP")
         if (!tmpDir.isDirectory && !tmpDir.mkdirs()) return Outcome.Failed("No room in the guest for the file.")
         val name = "nestbox-install-${System.currentTimeMillis()}.apk"
         val apk = File(tmpDir, name)
@@ -52,6 +52,7 @@ object ApkInstaller {
                 context,
                 listOf("/system/bin/sh", "/system/bin/pm", "install", "-r", "-d", "$GUEST_TMP/$name"),
                 300,
+                id,
             )
             Log.i(Vm.TAG, "pm install ${info.packageName}: exit ${r.exitCode}: ${r.output.trim()}")
             return if (r.output.lineSequence().any { it.trim() == "Success" }) {

@@ -1,0 +1,305 @@
+package org.nestbox.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+
+/** Everything the home screen shows (cards K4, K5). */
+data class HomeState(
+    val containers: List<Library.Container> = emptyList(),
+    /** Bytes each container takes, by id, once counted. */
+    val sizes: Map<String, Long> = emptyMap(),
+    val roms: List<Library.Rom> = emptyList(),
+    val status: VmStateMachine.Status = VmStateMachine.Status(),
+    val job: VmClient.Job = VmClient.Job(),
+    /** The job's end message has been read. */
+    val jobDismissed: Boolean = false,
+    val installStatus: String? = null,
+)
+
+/** What the home screen asks for; the activity does it. */
+interface HomeActions {
+    fun start(containerId: String)
+    fun stop()
+    fun open()
+    fun installApp()
+    fun create(romId: String, name: String)
+    fun delete(containerId: String)
+    fun importFile()
+    fun importUrl(url: String)
+    fun deleteRom(romId: String)
+    /** Import the unsigned ROM after all. */
+    fun confirmUnsigned()
+    fun dismissJob()
+}
+
+fun formatBytes(b: Long): String = when {
+    b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
+    b >= 1L shl 20 -> "%d MB".format(b shr 20)
+    else -> "%d KB".format(b shr 10)
+}
+
+@Composable
+fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier) {
+    var creating by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Library.Container?>(null) }
+    var deletingRom by remember { mutableStateOf<Library.Rom?>(null) }
+    var askingUrl by remember { mutableStateOf(false) }
+    val busy = state.job.state == VmJobs.RUNNING
+    val s = state.status
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { Text("Nestbox", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
+        item { JobBanner(state, actions) }
+        s.error?.takeIf { s.state == VmState.STOPPED }?.let { err ->
+            item { Text(err, color = MaterialTheme.colorScheme.error) }
+        }
+
+        item { Text("Virtual phones", style = MaterialTheme.typography.titleMedium) }
+        if (state.containers.isEmpty()) {
+            item {
+                Text(
+                    if (state.roms.isEmpty()) "None yet. Import a ROM below, then create a virtual phone from it."
+                    else "None yet.",
+                )
+            }
+        }
+        items(state.containers, key = { it.id }) { c ->
+            val mine = s.containerId == c.id && s.state != VmState.STOPPED
+            val other = s.state != VmState.STOPPED && !mine
+            Card(modifier = Modifier.fillMaxWidth().testTag("container-${c.id}")) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(c.name, style = MaterialTheme.typography.titleMedium)
+                    val rom = state.roms.firstOrNull { it.id == c.romId }?.name ?: c.romId
+                    val size = state.sizes[c.id]?.let { formatBytes(it) }
+                    Text(
+                        listOfNotNull(
+                            when {
+                                !mine -> "Stopped"
+                                s.state == VmState.STARTING -> "Starting…"
+                                s.state == VmState.RUNNING -> "Running"
+                                else -> "Stopping…"
+                            },
+                            rom,
+                            size,
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (mine) {
+                            Button(onClick = actions::open) { Text("Open") }
+                            OutlinedButton(onClick = actions::stop, enabled = s.state != VmState.STOPPING) { Text("Stop") }
+                        } else {
+                            Button(onClick = { actions.start(c.id) }, enabled = !other && !busy) { Text("Start") }
+                            OutlinedButton(onClick = { deleting = c }, enabled = !busy) { Text("Delete") }
+                        }
+                    }
+                    if (mine && s.state == VmState.RUNNING) {
+                        OutlinedButton(onClick = actions::installApp) { Text("Install app…") }
+                        state.installStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+            }
+        }
+        item {
+            Button(onClick = { creating = true }, enabled = state.roms.isNotEmpty() && !busy) {
+                Text("New virtual phone")
+            }
+        }
+
+        item { Text("ROMs", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+        if (state.roms.isEmpty()) item { Text("No ROM installed.") }
+        items(state.roms, key = { "rom-" + it.id }) { r ->
+            Row(
+                modifier = Modifier.fillMaxWidth().testTag("rom-${r.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.name)
+                    Text(
+                        listOf(
+                            "Android API ${r.androidApi}",
+                            if (r.verified) "verified" else "unverified",
+                            formatBytes(r.bytes),
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (r.verified) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                    )
+                }
+                TextButton(onClick = { deletingRom = r }, enabled = !busy) { Text("Delete") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 24.dp)) {
+                OutlinedButton(onClick = actions::importFile, enabled = !busy) { Text("Import ROM…") }
+                OutlinedButton(onClick = { askingUrl = true }, enabled = !busy) { Text("Download ROM…") }
+            }
+        }
+    }
+
+    if (creating) {
+        CreateDialog(state.roms, onDismiss = { creating = false }) { romId, name ->
+            creating = false
+            actions.create(romId, name)
+        }
+    }
+    deleting?.let { c ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete ${c.name}?") },
+            text = { Text("Its apps and data are deleted for good. Files in its Shared folder stay on the phone.") },
+            confirmButton = {
+                TextButton(onClick = { deleting = null; actions.delete(c.id) }, modifier = Modifier.testTag("confirm-delete")) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+    deletingRom?.let { r ->
+        AlertDialog(
+            onDismissRequest = { deletingRom = null },
+            title = { Text("Delete ${r.name}?") },
+            text = { Text("Virtual phones made from it keep working; new ones cannot be made from it.") },
+            confirmButton = {
+                TextButton(onClick = { deletingRom = null; actions.deleteRom(r.id) }, modifier = Modifier.testTag("confirm-delete")) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = { TextButton(onClick = { deletingRom = null }) { Text("Cancel") } },
+        )
+    }
+    if (askingUrl) {
+        var url by remember { mutableStateOf("https://") }
+        AlertDialog(
+            onDismissRequest = { askingUrl = false },
+            title = { Text("Download a ROM") },
+            text = {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it.trim() },
+                    label = { Text("Package address (https)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("rom-url"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = url.startsWith("https://") && url.length > 8,
+                    onClick = { askingUrl = false; actions.importUrl(url) },
+                ) { Text("Download") }
+            },
+            dismissButton = { TextButton(onClick = { askingUrl = false }) { Text("Cancel") } },
+        )
+    }
+    if (state.job.state == VmJobs.NEEDS_CONFIRMATION && !state.jobDismissed) {
+        AlertDialog(
+            onDismissRequest = actions::dismissJob,
+            title = { Text("Unsigned ROM") },
+            text = { Text(state.job.message ?: "This ROM is not signed.") },
+            confirmButton = { TextButton(onClick = actions::confirmUnsigned) { Text("Import anyway") } },
+            dismissButton = { TextButton(onClick = actions::dismissJob) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun JobBanner(state: HomeState, actions: HomeActions) {
+    val j = state.job
+    when (j.state) {
+        VmJobs.RUNNING -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                when (j.kind) {
+                    VmJobs.IMPORT_ROM -> "Importing ROM…"
+                    VmJobs.CREATE_CONTAINER -> "Creating virtual phone…"
+                    VmJobs.DELETE_CONTAINER -> "Deleting virtual phone…"
+                    else -> "Deleting ROM…"
+                },
+            )
+            if (j.total > 0) {
+                LinearProgressIndicator(progress = { j.done.toFloat() / j.total }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+        VmJobs.DONE, VmJobs.FAILED -> if (!state.jobDismissed && j.message != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    j.message,
+                    color = if (j.state == VmJobs.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = actions::dismissJob) { Text("OK") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateDialog(roms: List<Library.Rom>, onDismiss: () -> Unit, onCreate: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var romId by remember { mutableStateOf(roms.firstOrNull()?.id) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New virtual phone") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("new-name"),
+                )
+                Text("System", style = MaterialTheme.typography.labelLarge)
+                for (r in roms) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().selectable(selected = romId == r.id, onClick = { romId = r.id }),
+                    ) {
+                        RadioButton(selected = romId == r.id, onClick = { romId = r.id })
+                        Text(r.name + if (r.verified) "" else " (unverified)")
+                    }
+                }
+                Text(
+                    "Screen: 720 × 1280, 320 dpi.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = romId != null, onClick = { onCreate(romId!!, name.trim()) }) { Text("Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

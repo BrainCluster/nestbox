@@ -20,7 +20,8 @@ import kotlin.concurrent.thread
  *   the phone's clipboard.
  * - Phone to guest: when the guest's screen gets the focus, and while it
  *   has it, the phone's clipboard text becomes the guest's, so that pasting
- *   in the guest pastes it. Android lets an app read the clipboard only
+ *   in the guest pastes it. The UI process reads it ([newPhoneClip]) and
+ *   the :vm process sends it ([offerText]). Android lets an app read the clipboard only
  *   while it has the focus, and that is also the only time the user can
  *   paste into the guest.
  *
@@ -44,7 +45,7 @@ object ClipSync {
     @Volatile
     private var shared: String? = null
 
-    /** Timestamp of the phone clip [shared] was compared with. */
+    /** UI process: timestamp of the phone clip last looked at. */
     @Volatile
     private var seenStamp = -1L
 
@@ -117,26 +118,29 @@ object ClipSync {
     private fun setPhoneClip(app: Context, text: String) {
         val cm = app.getSystemService(ClipboardManager::class.java) ?: return
         cm.setPrimaryClip(ClipData.newPlainText(LABEL, text))
-        // So that the next look at the phone's clipboard does not read our
-        // own text back.
-        seenStamp = cm.primaryClipDescription?.timestamp ?: -1L
     }
 
     /**
-     * Gives the guest the phone's clipboard text if it changed. Call on the
-     * main thread while an activity of the app has the focus.
+     * UI process: the phone's clipboard text if it changed since the last
+     * look, else null. Call on the main thread while an activity of the app
+     * has the focus, and pass the result to the :vm process
+     * (`IVmService.offerClipboard`).
      */
-    fun offerPhoneClip(context: Context) {
-        val s = socket ?: return
-        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
-        val desc = cm.primaryClipDescription ?: return
-        // Reading the clip makes Android tell the user that Nestbox read
-        // it; only read when it is new.
-        if (desc.timestamp == seenStamp) return
+    fun newPhoneClip(context: Context): String? {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return null
+        val desc = cm.primaryClipDescription ?: return null
+        // Reading another app's clip makes Android tell the user that
+        // Nestbox read it; only read when it is new.
+        if (desc.timestamp == seenStamp) return null
         seenStamp = desc.timestamp
-        val clip = cm.primaryClip ?: return
-        if (clip.itemCount == 0) return
-        val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        return clip.getItemAt(0).coerceToText(context)?.toString()
+    }
+
+    /** :vm process: gives the guest [text] unless it is what the guest already has. */
+    fun offerText(text: String) {
+        val s = socket ?: return
         if (text == shared) return
         shared = text
         val bytes = text.toByteArray(Charsets.UTF_8)

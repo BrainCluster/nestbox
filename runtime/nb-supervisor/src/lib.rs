@@ -17,3 +17,5 @@ pub mod inputenc;
 pub mod netproto;
 #[cfg(target_os = "android")]
 pub mod netsvc;
+pub mod rmtree;
+pub mod rompkg;

@@ -3,38 +3,46 @@ package org.nestbox.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Start, show and stop the one guest. The container manager comes in M5. */
+/**
+ * The app's home screen (cards K4, K5): virtual phones (containers) with
+ * start, open, stop and delete, creating one from a ROM, and the ROMs with
+ * import from a file or a download. The work happens in the `:vm` process
+ * ([VmService], [VmJobs]); this screen asks for it and shows its progress.
+ */
 class MainActivity : ComponentActivity() {
+    /** What the last import read from, to repeat it after a confirmation. */
+    private sealed class Source {
+        data class File(val uri: Uri) : Source()
+        data class Url(val url: String) : Source()
+    }
+
+    private var lastSource: Source? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -44,71 +52,120 @@ class MainActivity : ComponentActivity() {
             // the user's way back to it.
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        VmClient.bind(this)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    var installed by remember { mutableStateOf(Vm.isInstalled(this)) }
-                    var running by remember { mutableStateOf(false) }
+                    val status by VmClient.status.collectAsState()
+                    val job by VmClient.job.collectAsState()
+                    var state by remember { mutableStateOf(HomeState()) }
+                    var dismissedJob by remember { mutableStateOf<VmClient.Job?>(null) }
                     var installStatus by remember { mutableStateOf<String?>(null) }
                     val scope = rememberCoroutineScope()
+
+                    // Re-read the library whenever a job ends, and count sizes.
+                    LaunchedEffect(job.state, job.kind) {
+                        val (containers, roms) = withContext(Dispatchers.IO) {
+                            Library.containers(filesDir) to Library.roms(filesDir)
+                        }
+                        state = state.copy(containers = containers, roms = roms)
+                        val sizes = withContext(Dispatchers.IO) {
+                            containers.associate { it.id to Library.treeBytes(Vm.containerDir(this@MainActivity, it.id)) }
+                        }
+                        state = state.copy(sizes = sizes)
+                    }
+
                     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         if (uri == null) return@rememberLauncherForActivityResult
                         installStatus = "Installing…"
                         scope.launch {
-                            val outcome = withContext(Dispatchers.IO) {
-                                ApkInstaller.install(this@MainActivity, uri)
-                            }
+                            val outcome = withContext(Dispatchers.IO) { ApkInstaller.install(this@MainActivity, uri) }
                             installStatus = when (outcome) {
-                                is ApkInstaller.Outcome.Installed ->
-                                    "Installed ${outcome.label}. It is in the guest's app list."
+                                is ApkInstaller.Outcome.Installed -> "Installed ${outcome.label}. It is in the guest's app list."
                                 is ApkInstaller.Outcome.Failed -> "Not installed: ${outcome.reason}"
                             }
                         }
                     }
-                    LaunchedEffect(Unit) {
-                        while (true) {
-                            // Asking the supervisor is socket I/O: off the UI thread.
-                            val (i, r) = withContext(Dispatchers.IO) {
-                                Pair(Vm.isInstalled(this@MainActivity), Vm.isRunning(this@MainActivity))
+                    val pickRom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                        if (uri != null) runImport(Source.File(uri), allowUnsigned = false)
+                    }
+
+                    val actions = remember {
+                        object : HomeActions {
+                            override fun start(containerId: String) {
+                                if (!VmClient.start(containerId)) toast("It could not be started.")
                             }
-                            installed = i
-                            running = r
-                            delay(500)
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("Nestbox", style = MaterialTheme.typography.headlineMedium)
-                        Text(
-                            when {
-                                !installed -> "No guest system is installed yet."
-                                running -> "The guest is running."
-                                else -> "The guest is stopped."
-                            },
-                        )
-                        if (installed && !running) {
-                            Button(onClick = { Vm.start(this@MainActivity) }) { Text("Start guest") }
-                        }
-                        if (running) {
-                            Button(onClick = {
+
+                            override fun stop() = VmClient.stop()
+
+                            override fun open() {
                                 startActivity(Intent(this@MainActivity, DisplayActivity::class.java))
-                            }) { Text("Open display") }
-                            OutlinedButton(
-                                enabled = installStatus != "Installing…",
-                                onClick = {
-                                    // Some file managers label APKs as plain binary data.
-                                    pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
-                                },
-                            ) { Text("Install app…") }
-                            OutlinedButton(onClick = { Vm.stop(this@MainActivity) }) { Text("Stop guest") }
-                            installStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                            }
+
+                            override fun installApp() {
+                                // Some file managers label APKs as plain binary data.
+                                pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                            }
+
+                            override fun create(romId: String, name: String) {
+                                if (!VmClient.createContainer(romId, name)) toast("It could not be created.")
+                            }
+
+                            override fun delete(containerId: String) {
+                                if (!VmClient.deleteContainer(containerId)) toast("Stop it before deleting it.")
+                            }
+
+                            override fun importFile() = pickRom.launch(arrayOf("*/*"))
+
+                            override fun importUrl(url: String) = runImport(Source.Url(url), allowUnsigned = false)
+
+                            override fun deleteRom(romId: String) {
+                                if (!VmClient.deleteRom(romId)) toast("It could not be deleted.")
+                            }
+
+                            override fun confirmUnsigned() {
+                                lastSource?.let { runImport(it, allowUnsigned = true) }
+                            }
+
+                            override fun dismissJob() {
+                                dismissedJob = VmClient.job.value
+                            }
                         }
                     }
+                    HomeScreen(
+                        state.copy(
+                            status = status,
+                            job = job,
+                            jobDismissed = dismissedJob == job,
+                            installStatus = installStatus,
+                        ),
+                        actions,
+                        Modifier.safeDrawingPadding(),
+                    )
                 }
             }
         }
+    }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    /** Hands the package to the `:vm` process, which reads it itself. */
+    private fun runImport(source: Source, allowUnsigned: Boolean) {
+        lastSource = source
+        val started = when (source) {
+            is Source.Url -> VmClient.downloadRom(source.url, allowUnsigned)
+            is Source.File -> {
+                val pfd = try {
+                    contentResolver.openFileDescriptor(source.uri, "r")
+                } catch (e: Exception) {
+                    toast("The file could not be opened: ${e.message}")
+                    return
+                } ?: return
+                val size = contentResolver.query(source.uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
+                pfd.use { VmClient.importRom(it, size, allowUnsigned) }
+            }
+        }
+        if (!started) toast("Another task is running, or the address is not https.")
     }
 }

@@ -212,6 +212,58 @@ def cmd_install(args) -> int:
     return 0 if "Success" in out else 1
 
 
+def cmd_instrument(args) -> int:
+    """Runs the app's instrumentation tests (app/src/androidTest) on the
+    phone. Never use Gradle's connectedAndroidTest for this: it uninstalls
+    the app afterwards, which deletes every container. Here both APKs are
+    installed with `adb install -r`, which keeps the app's data."""
+    gradlew = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    run([str(gradlew), "-q", ":app:assembleDebug", ":app:assembleDebugAndroidTest"], cwd=ROOT)
+    test_apk = ROOT / "app" / "build" / "outputs" / "apk" / "androidTest" / "debug" / "app-debug-androidTest.apk"
+    for apk in (apk_path(), test_apk):
+        out = adb("install", "-r", "-t", "-g", str(apk), check=False)
+        if "Success" not in out:
+            print(out.strip())
+            return 1
+    cmd = ["shell", "am", "instrument", "-w", "-r"]
+    if args.cls:
+        cmd += ["-e", "class", args.cls]
+    out = adb(*cmd, f"{BASE_PKG}.test/androidx.test.runner.AndroidJUnitRunner", check=False,
+              timeout=args.timeout)
+    # `am instrument -r` prints one status block per test start and end:
+    # INSTRUMENTATION_STATUS: key=value lines, then
+    # INSTRUMENTATION_STATUS_CODE: 1 (start), 0 (pass), -2 (fail), -1 (error), -3 (skipped).
+    tests, failures, fields = 0, [], {}
+    for line in out.splitlines():
+        m = re.match(r"INSTRUMENTATION_STATUS: (\w+)=(.*)", line)
+        if m:
+            key = m.group(1)
+            fields[key] = m.group(2)
+            continue
+        m = re.match(r"INSTRUMENTATION_STATUS_CODE: (-?\d+)", line)
+        if m:
+            code = m.group(1)
+            if code != "1":
+                tests += 1
+                name = f"{fields.get('class', '?').rsplit('.', 1)[-1]}.{fields.get('test', '?')}"
+                word = {"0": "ok", "-3": "ok"}.get(code, "not ok")
+                print(f"{word} {tests} - {name}{' # SKIP' if code == '-3' else ''}")
+                if word == "not ok":
+                    failures.append(name)
+            fields = {}
+        elif fields.get("stack") is not None and not line.startswith("INSTRUMENTATION"):
+            if len(fields["stack"]) < 1500:
+                fields["stack"] += "\n" + line
+    if failures:
+        # The stack traces are in the raw output.
+        print(out[-4000:])
+    ok = "OK (" in out and not failures
+    print(f"=== instrument: {'PASS' if ok else 'FAIL'} {tests} tests, {len(failures)} failed")
+    if not ok and tests == 0:
+        print(out[-3000:])
+    return 0 if ok else 1
+
+
 # --------------------------------------------------------------------------
 # test
 # --------------------------------------------------------------------------
@@ -296,8 +348,9 @@ def cmd_guest_setup(args) -> int:
     if "No such file" in sh(f"ls {tar}", check=False):
         die(f"{tar} missing on the phone; run: nb.py rootfs fetch {args.api}")
     print("copying rootfs into the app ...")
-    sh(f"run-as {pkg} sh -c 'rm -rf files/containers/main; chmod -R u+rwx files/containers 2>/dev/null; "
-       f"rm -rf files/containers; cat > files/rootfs.tar' < {tar}", timeout=600)
+    # Only the `main` container: others are the user's (card K4).
+    sh(f"run-as {pkg} sh -c 'mkdir -p files; chmod -R u+rwx files/containers/main 2>/dev/null; "
+       f"rm -rf files/containers/main; cat > files/rootfs.tar' < {tar}", timeout=600)
     print("extracting inside the app sandbox ...")
     out, code = app_exec("libnb_run.so", ["extract", "rootfs.tar", CONTAINER], 600, tag="extract")
     print(out.strip())
@@ -799,6 +852,72 @@ SYS_IMAGES = {
 ROOTFS_DIR = ROOT / "rootfs"
 
 
+SIGN_KEY = Path.home() / ".nestbox" / "rom-signing.key"
+NB_SIGN = ROOT / "tools" / "nb-sign" / "target" / "release" / ("nb-sign.exe" if os.name == "nt" else "nb-sign")
+ROM_OUT = ROOT / "build" / "roms"
+
+
+def cmd_rom_pack(args) -> int:
+    """Makes a ROM package (.nbrom, container-layout.md section 3) from a
+    rootfs tar: compresses it with zstd, writes the manifest, signs it with
+    the key in ~/.nestbox (unless --unsigned) and bundles the three. The
+    development image is under the Android SDK licence: such packages are
+    for this phone only, never for publishing."""
+    import hashlib
+    import json
+    import tarfile
+    from compression import zstd
+
+    src = Path(args.rootfs) if args.rootfs else ROOTFS_DIR / f"rootfs-{args.api}.tar"
+    if not src.exists():
+        die(f"{src} missing; run: nb.py rootfs fetch {args.api}")
+    work = ROM_OUT / args.id
+    work.mkdir(parents=True, exist_ok=True)
+    rootfs = work / "rootfs.tar.zst"
+    if not rootfs.exists() or rootfs.stat().st_mtime < src.stat().st_mtime:
+        print(f"compressing {src.name} ...")
+        with open(src, "rb") as fin, zstd.open(rootfs, "wb", level=args.level) as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+    h = hashlib.sha256()
+    with open(rootfs, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    manifest = {
+        "version": 1,
+        "id": args.id,
+        "name": args.name,
+        "android_api": args.api,
+        "abis": ["arm64-v8a"],
+        "profile": ["goldfish"],
+        "rootfs": {"file": "rootfs.tar.zst", "size": rootfs.stat().st_size, "sha256": h.hexdigest()},
+        "init": ["/init"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+        "min_app_version": 1,
+    }
+    mpath = work / "rom.json"
+    mpath.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    sig = work / "rom.json.minisig"
+    sig.unlink(missing_ok=True)
+    if not args.unsigned:
+        if not SIGN_KEY.exists():
+            die(f"no signing key at {SIGN_KEY}; use --unsigned or make one with nb-sign keygen")
+        if not NB_SIGN.exists():
+            run(["cargo", "build", "--release", "--manifest-path", str(ROOT / "tools" / "nb-sign" / "Cargo.toml")])
+        run([str(NB_SIGN), "sign", str(SIGN_KEY), str(mpath)])
+    out = ROM_OUT / f"{args.id}.nbrom"
+    # Fixed order: manifest, signature, payload (rompkg.rs).
+    with tarfile.open(out, "w", format=tarfile.USTAR_FORMAT) as t:
+        for p in (mpath, sig, rootfs):
+            if p.exists():
+                t.add(p, arcname=p.name)
+    print(f"{out} ({out.stat().st_size // (1 << 20)} MiB, {'unsigned' if args.unsigned else 'signed'})")
+    if args.push:
+        adb("push", str(out), f"{DEVICE_TMP}/{out.name}")
+        print(f"pushed to {DEVICE_TMP}/{out.name}")
+    return 0
+
+
 def cmd_rootfs_fetch(args) -> int:
     """Download an emulator image and turn it into a rootfs tar.
 
@@ -896,6 +1015,11 @@ def main() -> int:
     i = sub.add_parser("install")
     i.set_defaults(fn=cmd_install)
 
+    ins = sub.add_parser("instrument", help="app instrumentation tests; keeps the app's data")
+    ins.add_argument("--class", dest="cls", help="one test class, e.g. org.nestbox.app.IpcRoundTripTest")
+    ins.add_argument("--timeout", type=int, default=900)
+    ins.set_defaults(fn=cmd_instrument)
+
     t = sub.add_parser("test")
     t.add_argument("program")
     t.add_argument("--mode", choices=["shell", "app", "both"], default="both")
@@ -912,6 +1036,18 @@ def main() -> int:
     f = rfsub.add_parser("fetch")
     f.add_argument("api")
     f.set_defaults(fn=cmd_rootfs_fetch)
+
+    rm = sub.add_parser("rom")
+    rmsub = rm.add_subparsers(dest="rom_cmd", required=True)
+    rp = rmsub.add_parser("pack", help="make a signed .nbrom from a rootfs tar (local use only)")
+    rp.add_argument("--api", type=int, default=25)
+    rp.add_argument("--rootfs", help="rootfs tar (default: rootfs/rootfs-<api>.tar)")
+    rp.add_argument("--id", default="aosp-7-1-dev")
+    rp.add_argument("--name", default="Android 7.1 (emulator image, development)")
+    rp.add_argument("--level", type=int, default=9, help="zstd level")
+    rp.add_argument("--unsigned", action="store_true")
+    rp.add_argument("--push", action="store_true", help=f"copy it to {DEVICE_TMP} on the phone")
+    rp.set_defaults(fn=cmd_rom_pack)
 
     g = sub.add_parser("guest")
     gsub = g.add_subparsers(dest="guest_cmd", required=True)

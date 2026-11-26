@@ -47,8 +47,7 @@ docs/specs/          contracts
 | S1, S2, S3, S5 | done, reports in `docs/spikes/` |
 | S4 | done at the raised limit with the screen on; follow-up S4b open |
 | S6 | not started |
-| SP1, SP2, SP3, SP4, SP5, SP6, SP8 | written |
-| SP7 | not started (blocks the Kotlin AIDL card) |
+| SP1, SP2, SP3, SP4, SP5, SP6, SP7, SP8 | written (SP7 as host-ipc.md, 2026-11-26) |
 
 ### M1 (2026-11-25)
 
@@ -65,6 +64,55 @@ app sandbox (target SDK 36, `untrusted_app` domain), Android 7.1 guest.
 Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
+
+### M5 in progress (2026-11-26): VM list and ROM manager (K4, K5)
+
+Specs: `docs/specs/container-layout.md` section 3 (package format changed
+to one `.nbrom` file), `docs/specs/host-ipc.md` section 4.1 (jobs).
+
+**K5 done**: ROMs import from a file or an https download, with signature
+(minisign, the project key in `keys/rom-signing.pub`; the secret key lives
+outside the repository) and checksum checks. Unsigned ROMs import only
+after the user confirms and are labelled unverified. `rompkg.rs` has unit
+tests for valid, unsigned, tampered, wrongly signed, corrupt, cut-off and
+unsupported packages. On the phone a signed 251 MiB package imported in
+about 5 s, and a changed byte was caught. `nb.py rom pack` makes packages
+from the development image.
+
+**K4 done** except display choices: the home screen lists virtual phones
+(state, ROM, size) with start, open, stop, delete, and creates new ones
+from an installed ROM. A new one is ready in about 5 s. Deleting never
+follows symlinks (`rmtree.rs`), so the phone's shared folder survives
+(`VmJobsTest`). `HomeScreenTest` drives the screen against fake data.
+Resolution, DPI and RAM cannot be chosen yet: the runtime fixes 720 × 1280
+at 320 dpi (new card K8).
+
+Imports, creation and deletion run in the `:vm` process as foreground jobs.
+A job started from a screen would otherwise be frozen by Android as soon as
+the user switched away (seen: an extraction stopped dead in
+`do_freezer_trap`).
+
+### M5 in progress (2026-11-26): app processes and display (K1, K2, K3)
+
+Spec: `docs/specs/host-ipc.md` (SP7, written for this).
+
+**K1 done**: `IVmService` / `IVmCallback` / `VmStatus` AIDL and the
+Kotlin wrapper `VmClient`. `IpcRoundTripTest` calls every method on a fake
+service in another process. **K2 done**: `VmService` runs in its own `:vm`
+process with the state machine Stopped → Starting → Running → Stopping
+(`VmStateMachine`, unit-tested), a notification with a Stop action, and
+"Running" meaning the guest's `sys.boot_completed`. `VmServiceTest` starts
+and stops the real guest (about 10 s to Running). The supervisor stays a
+child process instead of the planned `nb-host` JNI library (host-ipc.md
+section 1), and it now stops the guest when `:vm` dies. **K3 done** for
+portrait: full screen, the guest's buttons in the strip beside its screen,
+and the GPU surface handed to `:vm` through the AIDL. Landscape layout is
+written but not yet seen on the phone. A guest app turning its own screen
+sideways is not followed yet.
+
+`python tools/nb.py instrument` runs these tests. Gradle's
+`connectedAndroidTest` must not be used: it uninstalls the app afterwards,
+which deletes every container.
 
 ### M5 in progress (2026-11-26): keyboard and clipboard
 
@@ -303,7 +351,7 @@ service dies. `guest test m1` still passes 55 of 55.
 | C1 (credentials) | `capget`/`capset` and `SO_PEERCRED` translation added; privilege checks still absent |
 | C4, C5 | static stand-ins: fixed `/proc/mounts`, `/proc/filesystems`, `/proc/cmdline`, `/proc/sys` overlay; no virtual mount table |
 | D3 (property area, init sockets) | works as real files and sockets under the container's `/dev` |
-| S6, SP7 | not started |
+| S6 | not started |
 
 The image is 64-bit only (no `app_process32`), so the 32-bit shim is still
 untested (card T3).
@@ -520,6 +568,8 @@ New cards from this work:
 **K6 — Onboarding and device checks** `[S]` (F2 logic) — ABI, page size, free space, phantom-process limit; fix via root or Shizuku, else show the adb command; battery-optimisation exemption prompt. *Done when:* each check has a UI test with pass and fail states.
 
 **K7 — Settings and logs** `[S]` (K2) — Per-VM settings, export of supervisor and guest logs to a zip, licences screen. *Done when:* exported zip contains both logs.
+
+**K8 — Display mode per virtual phone** `[M]` (K4, D-cards) — Resolution and DPI chosen at creation (`container.json` `display`) and used everywhere the runtime now has 720 × 1280 at 320 dpi built in: `nb-abi` FB constants, the shim's framebuffer and evdev axes, the renderer's start size, `qemu.sf.lcd_density`. *Done when:* a 1080 × 1920 / 420 dpi phone boots and touch lands where tapped.
 
 **T2 — App compatibility list** `[S]` (M5 features) — Script installing a fixed list of open-source APKs (F-Droid client, a browser, a game using GLES2, a video player) and launching each; screenshots collected. *Done when:* report generated by `nb.py test apps`.
 

@@ -1,0 +1,146 @@
+package org.nestbox.app
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Cards K4 and K5: the home screen against a fake library (no service, no
+ * files). Each action the user takes must reach [HomeActions] with the
+ * right arguments.
+ */
+@RunWith(AndroidJUnit4::class)
+class HomeScreenTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val calls = ArrayList<String>()
+
+    private val actions = object : HomeActions {
+        override fun start(containerId: String) { calls += "start $containerId" }
+        override fun stop() { calls += "stop" }
+        override fun open() { calls += "open" }
+        override fun installApp() { calls += "installApp" }
+        override fun create(romId: String, name: String) { calls += "create $romId $name" }
+        override fun delete(containerId: String) { calls += "delete $containerId" }
+        override fun importFile() { calls += "importFile" }
+        override fun importUrl(url: String) { calls += "importUrl $url" }
+        override fun deleteRom(romId: String) { calls += "deleteRom $romId" }
+        override fun confirmUnsigned() { calls += "confirmUnsigned" }
+        override fun dismissJob() { calls += "dismissJob" }
+    }
+
+    private val roms = listOf(
+        Library.Rom("aosp-7-1", "Android 7.1", 25, verified = true, bytes = 250L shl 20),
+        Library.Rom("custom", "Custom build", 25, verified = false, bytes = 300L shl 20),
+    )
+    private val containers = listOf(
+        Library.Container("main", "Main", null, 1),
+        Library.Container("work", "Work phone", "aosp-7-1", 2),
+    )
+
+    private fun show(state: HomeState) {
+        rule.setContent { MaterialTheme { HomeScreen(state, actions) } }
+    }
+
+    private fun scrollTo(text: String) {
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+    }
+
+    @Test
+    fun listsPhonesAndRoms() {
+        show(HomeState(containers, mapOf("work" to (634L shl 20)), roms))
+        rule.onNodeWithText("Main").assertExists()
+        rule.onNodeWithText("Stopped · Android 7.1 · 634 MB").assertExists()
+        scrollTo("Custom build")
+        rule.onNodeWithText("Android API 25 · unverified · 300 MB").assertExists()
+    }
+
+    @Test
+    fun startsAndDeletesAStoppedPhone() {
+        show(HomeState(containers, emptyMap(), roms))
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNodeWithText("Delete Work phone?").assertExists()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNodeWithTag("confirm-delete").performClick()
+        assertEquals(listOf("start work", "delete work"), calls)
+    }
+
+    @Test
+    fun aRunningPhoneOffersOpenAndStopAndBlocksTheOthers() {
+        val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
+        show(HomeState(containers, emptyMap(), roms, status = running))
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-main"))).assertIsNotEnabled()
+        rule.onNode(hasText("Open") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNode(hasText("Install app…") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        assertEquals(listOf("open", "installApp", "stop"), calls)
+    }
+
+    @Test
+    fun createsFromTheChosenRom() {
+        show(HomeState(containers, emptyMap(), roms))
+        scrollTo("New virtual phone")
+        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithTag("new-name").performTextInput("Games")
+        rule.onNodeWithText("Custom build (unverified)").performClick()
+        rule.onNodeWithText("Create").performClick()
+        assertEquals(listOf("create custom Games"), calls)
+    }
+
+    @Test
+    fun noRomNoCreating() {
+        show(HomeState(emptyList(), emptyMap(), emptyList()))
+        rule.onNodeWithText("None yet. Import a ROM below, then create a virtual phone from it.").assertExists()
+        rule.onNodeWithText("New virtual phone").assertIsNotEnabled()
+        rule.onNodeWithText("Import ROM…").assertIsEnabled().performClick()
+        rule.onNodeWithText("Download ROM…").performClick()
+        rule.onNodeWithTag("rom-url").performTextReplacement("https://example.org/a.nbrom")
+        rule.onNodeWithText("Download").performClick()
+        assertEquals(listOf("importFile", "importUrl https://example.org/a.nbrom"), calls)
+    }
+
+    @Test
+    fun unsignedImportAsksFirst() {
+        var state by mutableStateOf(
+            HomeState(
+                roms = roms,
+                job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.NEEDS_CONFIRMATION, message = "Not signed."),
+            ),
+        )
+        rule.setContent { MaterialTheme { HomeScreen(state, actions) } }
+        rule.onNodeWithText("Unsigned ROM").assertExists()
+        rule.onNodeWithText("Import anyway").performClick()
+        assertEquals(listOf("confirmUnsigned"), calls)
+        // While a job runs, nothing else may start.
+        state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.RUNNING, done = 50, total = 100))
+        rule.onNodeWithText("Importing ROM…").assertExists()
+        rule.onNodeWithText("Import ROM…").assertIsNotEnabled()
+        // Its end is shown until read.
+        state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.DONE, message = "Imported Custom build."))
+        rule.onNodeWithText("Imported Custom build.").assertExists()
+        rule.onNodeWithText("OK").performClick()
+        assertEquals(listOf("confirmUnsigned", "dismissJob"), calls)
+    }
+}

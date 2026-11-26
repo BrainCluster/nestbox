@@ -46,7 +46,9 @@ section 8). `run/` socket names are at most 12 characters.
 {
   "version": 1,
   "id": "main",
+  "name": "Work phone",
   "rom": "aosp-7.1-arm64",
+  "created": 1795700000000,
   "root_path": "/data/user/0/org.nestbox.app/files/containers/main/root",
   "display": { "width": 720, "height": 1280, "dpi": 320 },
   "profile": ["goldfish"],
@@ -72,13 +74,20 @@ fix-up pass (SP3 section 5) and rewrites this field.
 
 ## 3. ROM package
 
-A ROM is distributed as three files with a common stem:
+Changed for card K5 (2026-11-26): one file instead of three, so that a
+ROM can be picked in a file picker or downloaded in one go.
+
+A ROM is distributed as `<rom-id>.nbrom`: an uncompressed tar with exactly
+these entries, in this order:
 
 ```
-<rom-id>.tar.zst        rootfs archive
-<rom-id>.json           manifest
-<rom-id>.json.minisig   minisign signature of the manifest
+rom.json                manifest (below)
+rom.json.minisig        minisign signature of rom.json (absent: unsigned)
+rootfs.tar.zst          the root file system (section 3.1)
 ```
+
+The order lets the importer check the signature before it reads the large
+payload, so a refused package costs nothing.
 
 `rom.json`:
 
@@ -90,7 +99,7 @@ A ROM is distributed as three files with a common stem:
   "android_api": 25,
   "abis": ["arm64-v8a", "armeabi-v7a"],
   "profile": ["goldfish"],
-  "rootfs": { "file": "aosp-7.1-arm64.tar.zst", "size": 412345678, "sha256": "<hex>" },
+  "rootfs": { "file": "rootfs.tar.zst", "size": 412345678, "sha256": "<hex>" },
   "init": ["/init"],
   "env": { "PATH": "/sbin:/system/bin:/system/xbin" },
   "boot_props": { "ro.kernel.qemu": "1", "ro.hardware": "ranchu" },
@@ -98,11 +107,38 @@ A ROM is distributed as three files with a common stem:
 }
 ```
 
-The signature covers the manifest; the manifest's `sha256` covers the archive.
-The app ships the project's minisign public key. Importing an unsigned ROM is
-allowed only after an explicit confirmation, and the ROM is labelled
-"unverified" in the list.
+The signature covers the manifest; the manifest's `sha256` and `size`
+cover the payload. `abis` must include `arm64-v8a`.
 
+### 3.0 Keys and trust
+
+- The app trusts one key, the project's: `keys/rom-signing.pub` in the
+  repository, compiled into `nb-run` (`rompkg::PROJECT_KEY`). Its secret
+  half lives outside the repository, in the maintainer's
+  `~/.nestbox/rom-signing.key` (made by `tools/nb-sign`, minisign format,
+  unencrypted; `minisign -C` can add a password).
+- A package with a signature that does not verify is always refused.
+- A package without a signature is imported only after the user confirms;
+  the ROM is then marked `UNVERIFIED` (a file of that name in its folder)
+  and labelled "unverified" in the app.
+
+### 3.0.1 Import
+
+`nb-run rom import <package|-> <roms-dir> [--allow-unsigned]`
+(`rompkg.rs`). It checks the manifest (version, id, ABI, app version), then
+the signature, then streams the payload into `roms/.import-<id>/` while
+hashing it. A wrong size or checksum, or a cut-off package, removes the
+partial folder. Only a complete import is renamed to `roms/<id>/`. Exit
+status: 0 imported, 2 unsigned (needs the user's yes), 3 bad signature, 4
+already installed, 1 anything else.
+
+The app runs imports in its `:vm` process as a foreground job (host-ipc.md
+section 4.1): a background app gets frozen by Android, and its child
+processes with it.
+
+`python tools/nb.py rom pack [--push]` makes a signed package from the
+development image on the PC (local use only: the emulator image is under
+the Android SDK licence).
 ### 3.1 Archive rules
 
 - POSIX `ustar` or `pax` format, zstd-compressed. Entry names start with `./`.
@@ -122,7 +158,12 @@ During M1–M5 the rootfs comes from `python tools/nb.py rootfs fetch 25`
 extractor accepts plain `.tar` as well as `.tar.zst`. No manifest exists for
 these; the supervisor's test CLI takes the settings as arguments.
 
-## 4. Creating a container (card U1 + U2)
+## 4. Creating a container (card U1 + U2; in the app K4)
+
+The app does steps 1, 2 and 6 with `nb-run extract roms/<rom>/rootfs.tar.zst
+containers/<id>` (it reads `.tar.zst` and plain `.tar`), then writes
+`container.json`. The supervisor does the rest at every boot.
+
 
 1. Create the directory tree of section 1.
 2. Extract the rootfs into `root/` per SP4 section 9.
@@ -134,6 +175,7 @@ these; the supervisor's test CLI takes the settings as arguments.
 5. Create device placeholders for every entry of the device table.
 6. Write `container.json`.
 
-Deleting a container removes its directory. Because some guest files may have
-real mode bits without write permission for directories created by old
-versions, deletion first runs `chmod u+rwx` over directories.
+Deleting a container removes its directory with `nb-run delete` (`rmtree.rs`).
+It never follows a symlink: absolute guest links point into the host, and
+`/sdcard/Shared` points at the phone's shared storage, whose files must
+survive. Directories without write permission are made writable first.

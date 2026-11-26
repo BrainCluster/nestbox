@@ -17,6 +17,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -25,60 +27,49 @@ import android.widget.Toast
 import java.io.IOException
 
 /**
- * Shows the guest's screen and sends it touch and key input.
+ * Shows the guest's screen and sends it touch and key input (cards M4, K3).
  *
  * The surface view always has the guest's aspect ratio, so a position on
  * it maps straight to a guest pixel. What fills it depends on how the
  * guest renders (docs/specs/display-input.md):
  *
- * - with the GPU: the renderer ([Renderer]) presents the guest's frames on
- *   the view's Surface itself;
+ * - with the GPU: the renderer in the `:vm` process presents the guest's
+ *   frames on the view's Surface, which goes there through
+ *   `IVmService.attachSurface` (docs/specs/host-ipc.md);
  * - in software: the guest's framebuffer is shared memory, and a frame
  *   callback copies its front screen into a bitmap whenever the guest has
  *   flipped ([SoftwarePresenter]).
+ *
+ * The activity runs full screen (the phone's bars come back with a swipe).
+ * The guest's Back, Home and Recents buttons sit in the strip beside the
+ * guest's screen: below it when the phone is upright, to its right when
+ * it lies sideways. Rotating the phone only lays the views out again.
  */
 class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var surface: SurfaceView
+    private lateinit var bar: LinearLayout
     private var link: GuestLink? = null
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
+    /** The guest being shown. */
+    private var shown: VmStateMachine.Status? = null
     /** Guest keys that are down. */
     private val held = HashSet<Int>()
     private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener {
-        if (hasWindowFocus()) ClipSync.offerPhoneClip(this)
+        if (hasWindowFocus()) offerClip()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        VmClient.bind(this)
 
         surface = SurfaceView(this)
         surface.holder.addCallback(this)
         surface.setOnTouchListener { _, e -> onGuestTouch(e); true }
 
-        // The view is sized to the largest rectangle with the guest's
-        // aspect ratio that fits, and centred.
-        val frame = FrameLayout(this)
-        frame.addView(surface, FrameLayout.LayoutParams(0, 0, Gravity.CENTER))
-        frame.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            val (w, h) = Pair(r - l, b - t)
-            if (w <= 0 || h <= 0) return@addOnLayoutChangeListener
-            val scale = minOf(w.toFloat() / Vm.WIDTH, h.toFloat() / Vm.HEIGHT)
-            val lp = surface.layoutParams
-            val (sw, sh) = Pair((Vm.WIDTH * scale).toInt(), (Vm.HEIGHT * scale).toInt())
-            if (lp.width != sw || lp.height != sh) {
-                lp.width = sw
-                lp.height = sh
-                surface.post { surface.layoutParams = lp }
-            }
-        }
-
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
-        }
+        bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
         for ((label, code) in listOf(
             "◀" to InputEncoder.KEY_BACK,
             "●" to InputEncoder.KEY_HOME,
@@ -91,7 +82,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
                     InputEncoder.KEY_HOME -> "Guest home"
                     else -> "Guest recent apps"
                 }
-                setTextColor(Color.WHITE)
+                setTextColor(Color.LTGRAY)
                 setBackgroundColor(Color.TRANSPARENT)
                 setOnTouchListener { v, e ->
                     when (e.actionMasked) {
@@ -105,30 +96,102 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
                     true
                 }
             }
-            bar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            bar.addView(b)
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            fitsSystemWindows = true
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root.addView(surface, FrameLayout.LayoutParams(0, 0))
+        root.addView(bar, FrameLayout.LayoutParams(0, 0))
+        root.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+            layoutGuest(r - l - v.paddingLeft - v.paddingRight, b - t - v.paddingTop - v.paddingBottom)
         }
-        root.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        // Keep clear of a camera cutout; the bars themselves are hidden.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val c = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
+            v.setPadding(c.left, c.top, c.right, c.bottom)
+            insets
+        }
         setContentView(root)
+        window.insetsController?.let {
+            it.hide(WindowInsets.Type.systemBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
+
+    /**
+     * Places the guest's screen and the button strip in a [w] x [h] area:
+     * the strip takes one edge (the bottom if the area is upright, the right
+     * if it lies sideways), and the guest gets the largest rectangle of its
+     * aspect ratio in the rest, centred.
+     */
+    private fun layoutGuest(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        val strip = (48 * resources.displayMetrics.density).toInt()
+        val upright = h >= w
+        val (aw, ah) = if (upright) Pair(w, h - strip) else Pair(w - strip, h)
+        val gw0 = shown?.width?.takeIf { it > 0 } ?: Vm.WIDTH
+        val gh0 = shown?.height?.takeIf { it > 0 } ?: Vm.HEIGHT
+        val scale = minOf(aw.toFloat() / gw0, ah.toFloat() / gh0)
+        val (gw, gh) = Pair((gw0 * scale).toInt(), (gh0 * scale).toInt())
+        val sl = surface.layoutParams as FrameLayout.LayoutParams
+        val bl = bar.layoutParams as FrameLayout.LayoutParams
+        val newSurface = FrameLayout.LayoutParams(gw, gh).apply {
+            leftMargin = (aw - gw) / 2
+            topMargin = (ah - gh) / 2
+        }
+        val newBar = if (upright) {
+            FrameLayout.LayoutParams(gw, strip).apply {
+                leftMargin = (aw - gw) / 2
+                topMargin = ah
+            }
+        } else {
+            FrameLayout.LayoutParams(strip, gh).apply {
+                leftMargin = aw
+                topMargin = (ah - gh) / 2
+            }
+        }
+        val o = if (upright) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (same(sl, newSurface) && same(bl, newBar) && bar.orientation == o) return
+        surface.post {
+            surface.layoutParams = newSurface
+            bar.orientation = o
+            for (i in 0 until bar.childCount) {
+                bar.getChildAt(i).layoutParams = if (upright) {
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                } else {
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                }
+            }
+            bar.layoutParams = newBar
+        }
+    }
+
+    private fun same(a: FrameLayout.LayoutParams, b: FrameLayout.LayoutParams) =
+        a.width == b.width && a.height == b.height && a.leftMargin == b.leftMargin && a.topMargin == b.topMargin
 
     override fun onStart() {
         super.onStart()
-        try {
-            link = GuestLink.connect(Vm.hostSocket(this))
-        } catch (e: IOException) {
-            Log.w(Vm.TAG, "no guest to show", e)
-            Toast.makeText(this, "The guest is not running", Toast.LENGTH_SHORT).show()
-            finish()
-            return
+        VmClient.withService(this) { _ ->
+            if (isFinishing || isDestroyed) return@withService
+            val s = VmClient.refresh()
+            val id = s.containerId
+            if (id == null || (s.state != VmState.STARTING && s.state != VmState.RUNNING)) {
+                Toast.makeText(this, "The guest is not running", Toast.LENGTH_SHORT).show()
+                finish()
+                return@withService
+            }
+            try {
+                link = GuestLink.connect(Vm.hostSocket(this, id))
+            } catch (e: IOException) {
+                Log.w(Vm.TAG, "no guest to show", e)
+                Toast.makeText(this, "The guest is not running", Toast.LENGTH_SHORT).show()
+                finish()
+                return@withService
+            }
+            shown = s
+            window.decorView.requestLayout()
+            present()
         }
-        present()
     }
 
     override fun onStop() {
@@ -140,6 +203,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         held.clear()
         link?.close()
         link = null
+        shown = null
         super.onStop()
     }
 
@@ -157,12 +221,13 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
     /** Starts showing guest frames if there is a guest and a surface. */
     private fun present() {
         val l = link ?: return
+        val s = shown ?: return
         val holder = surface.holder
         val frame = holder.surfaceFrame
         if (!holder.surface.isValid || frame.width() <= 0 || frame.height() <= 0) return
-        if (Vm.usesGpu(this)) {
+        if (s.gpu) {
             if (!gpuAttached) {
-                gpuAttached = Renderer.setSurface(holder.surface, frame.width(), frame.height(), l.width, l.height)
+                gpuAttached = VmClient.attachSurface(holder.surface, frame.width(), frame.height())
                 if (!gpuAttached) Log.e(Vm.TAG, "the renderer did not take the display surface")
             }
         } else if (presenter == null) {
@@ -175,11 +240,15 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         presenter?.stop()
         presenter = null
         if (gpuAttached) {
-            Renderer.setSurface(null, 0, 0, 0, 0)
+            VmClient.detachSurface()
             gpuAttached = false
         }
     }
 
+    /** The phone's clipboard to the guest, if it changed (card X3). */
+    private fun offerClip() {
+        ClipSync.newPhoneClip(this)?.let { VmClient.offerClipboard(it) }
+    }
     private fun onGuestTouch(e: MotionEvent) {
         val l = link ?: return
         val (vw, vh) = Pair(surface.width, surface.height)
@@ -249,7 +318,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) ClipSync.offerPhoneClip(this)
+        if (hasFocus) offerClip()
     }
 
     override fun onResume() {
@@ -258,7 +327,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         // The clip may have changed while the display was paused without
         // losing the window focus (an activity that finished before its
         // window showed), so there is no focus change to catch it.
-        window.decorView.post { if (hasWindowFocus()) ClipSync.offerPhoneClip(this) }
+        window.decorView.post { if (hasWindowFocus()) offerClip() }
     }
 
     override fun onPause() {

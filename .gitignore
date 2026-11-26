@@ -14,6 +14,12 @@ app/src/main/jniLibs/
 
 # Rust
 runtime/target/
+tools/nb-sign/target/
+
+# Signing keys: only public keys (keys/*.pub) belong here. The ROM signing
+# secret key lives in the user's profile (~/.nestbox/rom-signing.key).
+*.key
+*.minisig.tmp
 
 # Python
 __pycache__/

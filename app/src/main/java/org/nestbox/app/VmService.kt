@@ -1,0 +1,411 @@
+package org.nestbox.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.RemoteCallbackList
+import android.util.Log
+import android.view.Surface
+import org.nestbox.app.ipc.IVmCallback
+import org.nestbox.app.ipc.IVmService
+import org.nestbox.app.ipc.JobStatus
+import org.nestbox.app.ipc.VmStatus
+import java.io.File
+import kotlin.concurrent.thread
+
+/**
+ * The `:vm` process's service (docs/specs/host-ipc.md): runs one container's
+ * supervisor (`libnb_run.so run --boot`) as a child process and everything
+ * that lives as long as the guest (renderer, audio, clipboard). The UI binds
+ * it through [IVmService]; the notification and the PC-side driver use the
+ * intents in [ACTION_START] and [ACTION_STOP].
+ */
+class VmService : Service() {
+    companion object {
+        const val ACTION_START = "org.nestbox.app.START"
+        const val ACTION_STOP = "org.nestbox.app.STOP"
+
+        /** Internal: a job (VmJobs) started; go to the foreground for it. */
+        private const val ACTION_JOB = "org.nestbox.app.JOB"
+
+        /** String, default [Vm.DEFAULT_CONTAINER]: the container to start. */
+        const val EXTRA_CONTAINER = "container"
+
+        /** Boolean, default true: render the guest with the phone's GPU. */
+        const val EXTRA_GPU = "gpu"
+        /** Set by [IVmService.start]: the machine is already STARTING. */
+        private const val EXTRA_FROM_BINDER = "fromBinder"
+        private const val CHANNEL = "nb-vm"
+        private const val NOTIFICATION = 2
+        private const val BOOT_POLL_MS = 2000L
+        private const val STOP_GRACE_MS = 10_000L
+
+        fun toParcel(s: VmStateMachine.Status) = VmStatus().apply {
+            state = s.state
+            containerId = s.containerId
+            gpu = s.gpu
+            error = s.error
+            width = s.width
+            height = s.height
+        }
+    }
+
+    private val lock = Any()
+    private val machine = VmStateMachine()
+    private var process: Process? = null
+    private val callbacks = RemoteCallbackList<IVmCallback>()
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var jobs: VmJobs
+
+    override fun onCreate() {
+        super.onCreate()
+        jobs = VmJobs(this, ::publishJob) {
+            synchronized(lock) { machine.status.takeIf { it.state != VmState.STOPPED }?.containerId }
+        }
+    }
+
+    /** A job changed: tell every UI, update the notification. Any thread. */
+    private fun publishJob(j: JobStatus) {
+        synchronized(callbacks) {
+            val n = callbacks.beginBroadcast()
+            for (i in 0 until n) {
+                try {
+                    callbacks.getBroadcastItem(i).onJob(j)
+                } catch (_: Exception) {
+                }
+            }
+            callbacks.finishBroadcast()
+        }
+        main.post {
+            if (jobs.busy) {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+            } else if (synchronized(lock) { machine.status.state } == VmState.STOPPED) {
+                finish()
+            } else {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+            }
+        }
+    }
+
+    /** Keeps the process in the foreground while a job just started runs. */
+    private fun jobStarted(started: Boolean): Boolean {
+        if (started) startForegroundService(Intent(this, VmService::class.java).setAction(ACTION_JOB))
+        return started
+    }
+
+    private val binder = object : IVmService.Stub() {
+        override fun apiVersion() = IVmService.API_VERSION
+
+        override fun status(): VmStatus = synchronized(lock) { toParcel(machine.status) }
+
+        override fun start(containerId: String, gpu: Boolean): Boolean {
+            if (!Vm.isInstalled(this@VmService, containerId)) return false
+            synchronized(lock) {
+                if (!machine.start(containerId, gpu, Vm.WIDTH, Vm.HEIGHT)) return false
+            }
+            publish()
+            // Makes the service a started foreground service that outlives
+            // the binding; onStartCommand launches the supervisor.
+            startForegroundService(
+                Intent(this@VmService, VmService::class.java).setAction(ACTION_START)
+                    .putExtra(EXTRA_CONTAINER, containerId).putExtra(EXTRA_GPU, gpu)
+                    .putExtra(EXTRA_FROM_BINDER, true),
+            )
+            return true
+        }
+
+        override fun stop() {
+            main.post { stopGuest() }
+        }
+
+        override fun addCallback(callback: IVmCallback) {
+            callbacks.register(callback)
+            try {
+                callback.onStatus(status())
+                callback.onJob(jobs.status())
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun removeCallback(callback: IVmCallback) {
+            callbacks.unregister(callback)
+        }
+
+        override fun attachSurface(surface: Surface, width: Int, height: Int): Boolean {
+            val s = synchronized(lock) { machine.status }
+            if (!s.gpu || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return false
+            return Renderer.setSurface(surface, width, height, s.width, s.height)
+        }
+
+        override fun detachSurface() {
+            Renderer.setSurface(null, 0, 0, 0, 0)
+        }
+
+        override fun offerClipboard(text: String) {
+            ClipSync.offerText(text)
+        }
+
+        override fun importRom(pkg: ParcelFileDescriptor, size: Long, allowUnsigned: Boolean) =
+            jobStarted(jobs.importRom(pkg, allowUnsigned))
+
+        override fun downloadRom(url: String, allowUnsigned: Boolean) = jobStarted(jobs.downloadRom(url, allowUnsigned))
+
+        override fun createContainer(romId: String, name: String) = jobStarted(jobs.createContainer(romId, name))
+
+        override fun deleteContainer(containerId: String) = jobStarted(jobs.deleteContainer(containerId))
+
+        override fun deleteRom(romId: String) = jobStarted(jobs.deleteRom(romId))
+
+        override fun job(): JobStatus = jobs.status()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start goes to the foreground first, a stop request included:
+        // a service started with startForegroundService that stops without
+        // having called startForeground gets the whole app process killed.
+        goForeground()
+        if (intent?.action == ACTION_JOB) {
+            if (!jobs.busy && synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP) {
+            stopGuest()
+            return START_NOT_STICKY
+        }
+        val id = intent?.getStringExtra(EXTRA_CONTAINER) ?: Vm.DEFAULT_CONTAINER
+        val gpu = intent?.getBooleanExtra(EXTRA_GPU, true) ?: true
+        val fromBinder = intent?.getBooleanExtra(EXTRA_FROM_BINDER, false) ?: false
+        val launch = synchronized(lock) {
+            // From the binder the machine is already STARTING (or was
+            // stopped again before this arrived); from an intent
+            // (notification, nb.py) it is still STOPPED.
+            if (machine.status.state == VmState.STOPPED && !fromBinder) {
+                if (!Vm.isInstalled(this, id)) {
+                    Log.e(Vm.TAG, "no container $id")
+                    false
+                } else {
+                    machine.start(id, gpu, Vm.WIDTH, Vm.HEIGHT)
+                }
+            } else {
+                machine.status.state == VmState.STARTING && process == null
+            }
+        }
+        if (launch) {
+            publish()
+            // On the main thread: the supervisor's parent-death signal fires
+            // when the thread that started it ends (host-ipc.md section 1).
+            launch()
+        } else if (synchronized(lock) { machine.status.state } == VmState.STOPPED) {
+            finish()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun notification(): Notification {
+        val s = synchronized(lock) { machine.status }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, DisplayActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, VmService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val j = if (::jobs.isInitialized) jobs.status() else JobStatus()
+        val jobTitle = if (j.state == VmJobs.RUNNING) {
+            when (j.kind) {
+                VmJobs.IMPORT_ROM -> "Importing a ROM"
+                VmJobs.CREATE_CONTAINER -> "Creating a virtual phone"
+                VmJobs.DELETE_CONTAINER -> "Deleting a virtual phone"
+                VmJobs.DELETE_ROM -> "Deleting a ROM"
+                else -> null
+            }
+        } else {
+            null
+        }
+        val title = when (s.state) {
+            VmState.STARTING -> "Guest system is starting"
+            VmState.RUNNING -> "Guest system is running"
+            VmState.STOPPING -> "Guest system is stopping"
+            else -> jobTitle ?: "Guest system"
+        }
+        val home = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val b = Notification.Builder(this, CHANNEL)
+            .setContentTitle(title)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentIntent(if (s.state == VmState.STOPPED) home else open)
+            .setOngoing(true)
+        s.containerId?.takeIf { s.state != VmState.STOPPED }?.let { b.setContentText(it) }
+        if (jobTitle != null) {
+            if (s.state != VmState.STOPPED) b.setSubText(jobTitle)
+            if (j.total > 0) {
+                b.setProgress(1000, (j.done * 1000 / j.total).toInt(), false)
+            } else {
+                b.setProgress(0, 0, true)
+            }
+        }
+        if (s.state == VmState.STARTING || s.state == VmState.RUNNING) {
+            b.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+        }
+        return b.build()
+    }
+
+    private fun goForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Guest system", NotificationManager.IMPORTANCE_LOW))
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION, notification())
+        }
+    }
+
+    /** Sends the status to every UI and the notification. */
+    private fun publish() {
+        val s = synchronized(lock) { machine.status }
+        Log.i(Vm.TAG, "guest ${s.containerId}: ${VmState.name(s.state)}${s.error?.let { " ($it)" } ?: ""}")
+        val p = toParcel(s)
+        synchronized(callbacks) {
+            val n = callbacks.beginBroadcast()
+            for (i in 0 until n) {
+                try {
+                    callbacks.getBroadcastItem(i).onStatus(p)
+                } catch (_: Exception) {
+                }
+            }
+            callbacks.finishBroadcast()
+        }
+        if (s.state != VmState.STOPPED) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        }
+    }
+
+    /** Starts the supervisor for the STARTING machine. Main thread. */
+    private fun launch() {
+        val s = synchronized(lock) { machine.status }
+        val id = s.containerId ?: return
+        val dir = Vm.containerDir(this, id)
+        val log = File(dir, "log").apply { mkdirs() }
+        // The renderer has to be up before the guest's surfaceflinger asks
+        // for it. If this phone cannot run it, the guest renders in software.
+        val gpu = s.gpu && Renderer.start(s.width, s.height)
+        if (gpu != s.gpu) synchronized(lock) { machine.renderInSoftware() }
+        Log.i(Vm.TAG, "starting guest $id, rendering with ${if (gpu) "the GPU" else "software"}")
+        val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
+        if (gpu) command += "--gpu"
+        command += listOf("--", "/init", "--second-stage")
+        // A socket left by a killed supervisor would be mistaken for this one's.
+        Vm.glSocket(this, id).delete()
+        GuestFiles.install(this, id)
+        val pb = ProcessBuilder(command)
+            .directory(filesDir)
+            .redirectErrorStream(true)
+            .redirectOutput(File(log, "supervisor.log"))
+        GuestShell.environment(this, pb.environment())
+        val p = try {
+            pb.start()
+        } catch (e: Exception) {
+            Log.e(Vm.TAG, "cannot start the supervisor", e)
+            synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
+            publish()
+            finish()
+            return
+        }
+        synchronized(lock) { process = p }
+        if (gpu) Renderer.connect(Vm.glSocket(this, id))
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        AudioOut.connect(File(dir, "run/audio"), logLevels = debuggable)
+        ClipSync.connect(this, File(dir, "run/clip"))
+        thread(name = "nb-vm-boot") { watchBoot(p, id) }
+        thread(name = "nb-vm-wait") {
+            val code = p.waitFor()
+            Log.i(Vm.TAG, "supervisor exited with $code")
+            main.post { onExited(p, code) }
+        }
+    }
+
+    /** Polls the guest's `sys.boot_completed` while it starts. */
+    private fun watchBoot(p: Process, id: String) {
+        while (true) {
+            Thread.sleep(BOOT_POLL_MS)
+            synchronized(lock) {
+                if (process !== p || machine.status.state != VmState.STARTING) return
+            }
+            val r = GuestShell.run(this, listOf("/system/bin/getprop", "sys.boot_completed"), 20, id)
+            if (r.exitCode == 0 && r.output.trim() == "1") {
+                val changed = synchronized(lock) { process === p && machine.booted() }
+                if (changed) publish()
+                return
+            }
+        }
+    }
+
+    private fun onExited(p: Process, code: Int) {
+        synchronized(lock) {
+            if (process !== p) return
+            process = null
+            machine.exited(code)
+        }
+        disconnectAll()
+        publish()
+        finish()
+    }
+
+    private fun disconnectAll() {
+        Renderer.disconnect()
+        AudioOut.disconnect()
+        ClipSync.disconnect()
+    }
+
+    /** Main thread. SIGTERM: the supervisor kills every guest process and exits. */
+    private fun stopGuest() {
+        val (changed, p) = synchronized(lock) { machine.stop() to process }
+        if (!changed) {
+            if (synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
+            return
+        }
+        if (p == null) {
+            // Stopped before the supervisor was launched.
+            synchronized(lock) { machine.exited(0) }
+            publish()
+            finish()
+            return
+        }
+        publish()
+        p.destroy()
+        main.postDelayed({
+            if (p.isAlive) {
+                Log.w(Vm.TAG, "the supervisor did not stop in time; killing it")
+                p.destroyForcibly()
+            }
+        }, STOP_GRACE_MS)
+    }
+
+    /** Nothing runs: leave the foreground; stay bound for the UI. */
+    private fun finish() {
+        if (::jobs.isInitialized && jobs.busy) return
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        // The service only goes away while nothing runs, or with the whole
+        // process, whose death stops the supervisor anyway.
+        synchronized(lock) { process }?.destroy()
+        disconnectAll()
+        callbacks.kill()
+        super.onDestroy()
+    }
+}

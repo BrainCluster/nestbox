@@ -31,8 +31,13 @@ object GuestShell {
      * Runs [command] (guest path first) in the guest and waits up to
      * [timeoutSeconds]. Blocks: call it off the main thread.
      */
-    fun run(context: Context, command: List<String>, timeoutSeconds: Long = 120): Result {
-        val dir = Vm.containerDir(context)
+    fun run(
+        context: Context,
+        command: List<String>,
+        timeoutSeconds: Long = 120,
+        containerId: String = Vm.DEFAULT_CONTAINER,
+    ): Result {
+        val dir = Vm.containerDir(context, containerId)
         val out = File.createTempFile("guest-", ".out", context.cacheDir)
         try {
             val p = builder(context, listOf("run", dir.absolutePath, "--") + command)

@@ -22,11 +22,11 @@ object GuestFiles {
     /** /sdcard is /data/media/0 for the guest's first user. */
     private const val SHARED_LINK = "root/data/media/0/Shared"
 
-    private fun linkShared(context: Context) {
-        if (!Vm.isInstalled(context)) return
+    private fun linkShared(context: Context, id: String) {
+        if (!Vm.isInstalled(context, id)) return
         val target = sharedDir(context) ?: return
         target.mkdirs()
-        val link = File(Vm.containerDir(context), SHARED_LINK)
+        val link = File(Vm.containerDir(context, id), SHARED_LINK)
         try {
             val path = link.toPath()
             if (java.nio.file.Files.isSymbolicLink(path)) {
@@ -49,9 +49,9 @@ object GuestFiles {
     private const val NET_DIR = "root/system/priv-app/NestboxNet"
 
     /** Installs or updates the guest's system files. Safe to call before every boot. */
-    fun install(context: Context) {
-        linkShared(context)
-        val dir = File(Vm.containerDir(context), NET_DIR)
+    fun install(context: Context, id: String = Vm.DEFAULT_CONTAINER) {
+        linkShared(context, id)
+        val dir = File(Vm.containerDir(context, id), NET_DIR)
         if (!dir.parentFile!!.isDirectory) return // no guest system installed
         val target = File(dir, "NestboxNet.apk")
         try {

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "test-rom",
+  "name": "Test ROM",
+  "android_api": 25,
+  "abis": ["arm64-v8a"],
+  "profile": ["goldfish"],
+  "rootfs": { "file": "rootfs.tar.zst", "size": 59, "sha256": "b51927c259cf78118151fd09844e9436bdeae50608b0770d212bab7cb270d042" },
+  "init": ["/init"],
+  "env": {},
+  "boot_props": { "ro.kernel.qemu": "1" },
+  "min_app_version": 1
+}

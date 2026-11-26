@@ -55,10 +55,12 @@
             </intent-filter>
         </activity>
 
-        <!-- Runs the guest system for as long as the user keeps it started. -->
+        <!-- Runs the guest system for as long as the user keeps it started,
+             in its own process (docs/specs/host-ipc.md). -->
         <service
             android:name=".VmService"
             android:exported="false"
+            android:process=":vm"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

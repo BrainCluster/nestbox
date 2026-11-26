@@ -736,6 +736,15 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
         }
         // Orphaned guest processes become our children, so none escapes.
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+        // If whoever started us dies (the app's :vm process, host-ipc.md
+        // section 1), stop the guest as for a stop request. The signal is
+        // already blocked, so it lands in the signalfd. Note: it fires when
+        // the parent *thread* exits; the app starts us from a thread that
+        // lives as long as its process.
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0);
+        if libc::getppid() == 1 {
+            return Err("the parent process is already gone".into());
+        }
 
         let child = libc::fork();
         if child < 0 {
@@ -751,6 +760,7 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
             }
             libc::close(host_listener);
             libc::close(audio_listener);
+            libc::close(clip_listener);
             net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);

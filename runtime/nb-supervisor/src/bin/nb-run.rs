@@ -32,9 +32,14 @@ fn main() {
         Some("input") if args.len() >= 4 => nb_supervisor::hostcli::input(&args[2], &args[3..]),
         Some("fbinfo") if args.len() >= 3 => nb_supervisor::hostcli::fbinfo(&args[2], &args[3..]),
         Some("clip") if args.len() >= 3 => nb_supervisor::hostcli::clip(&args[2], &args[3..]),
+        Some("rom") if args.len() >= 5 && args[2] == "import" => android::rom_import(&args[3..]),
+        Some("delete") if args.len() == 3 => nb_supervisor::rmtree::remove_tree(std::path::Path::new(&args[2]))
+            .map_err(|e| format!("delete {}: {e}", args[2])),
         _ => Err("usage: nb-run extract <tar> <dir> | nb-run run <dir> [--uid N] [--trace] -- <program> [args...] \
                   | nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE [CODE...] | text TEXT \
-                  | nb-run fbinfo <dir> [SECONDS] | nb-run clip <dir> [get | set TEXT | wait SECONDS]"
+                  | nb-run fbinfo <dir> [SECONDS] | nb-run clip <dir> [get | set TEXT | wait SECONDS] \
+                  | nb-run rom import <package|-> <roms-dir> [--allow-unsigned] [--size BYTES] \
+                  | nb-run delete <dir>"
             .into()),
     };
     if let Err(e) = r {
@@ -135,6 +140,60 @@ mod android {
         PathBuf::from(OsStr::from_bytes(&p))
     }
 
+    /// `nb-run rom import <package|-> <roms-dir> [--allow-unsigned]
+    /// [--size BYTES]` (card K5): imports a ROM package (`-`: from
+    /// standard input; `--size` is then the package's length, for
+    /// progress). Prints `progress <rootfs bytes done> <total>` lines,
+    /// then `imported <id> verified|unverified`. Exit status: 0 imported;
+    /// 2 not signed (import again with `--allow-unsigned` once the user
+    /// agreed); 3 wrong signature; 4 already installed; 1 anything else.
+    pub fn rom_import(args: &[String]) -> Res<()> {
+        use nb_supervisor::rompkg::{self, ImportError, Trust};
+        use std::io::Write;
+        let (src, roms) = (&args[0], Path::new(&args[1]));
+        let allow_unsigned = args.iter().any(|a| a == "--allow-unsigned");
+        let reader: Box<dyn Read> = if src == "-" {
+            Box::new(io::stdin().lock())
+        } else {
+            Box::new(ctx(fs::File::open(src), "open", Path::new(src))?)
+        };
+        let mut last_pct = u64::MAX;
+        let r = rompkg::import(
+            io::BufReader::with_capacity(1 << 20, reader),
+            roms,
+            rompkg::PROJECT_KEY,
+            allow_unsigned,
+            |done, total| {
+                let pct = (done * 100).checked_div(total).unwrap_or(100);
+                if pct != last_pct {
+                    last_pct = pct;
+                    println!("progress {done} {total}");
+                    let _ = io::stdout().flush();
+                }
+            },
+        );
+        match r {
+            Ok((m, trust)) => {
+                let t = if trust == Trust::Verified {
+                    "verified"
+                } else {
+                    "unverified"
+                };
+                println!("imported {} {t}", m.id);
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("nb-run: {e}");
+                std::process::exit(match e {
+                    ImportError::Unsigned => 2,
+                    ImportError::BadSignature(_) => 3,
+                    ImportError::Exists(_) => 4,
+                    _ => 1,
+                })
+            }
+        }
+    }
+
     pub fn extract(tar_path: &str, dir: &str) -> Res<()> {
         let dir = Path::new(dir);
         ctx(fs::create_dir_all(dir), "create", dir)?;
@@ -154,7 +213,18 @@ mod android {
         unsafe { libc::umask(0) };
 
         let file = ctx(fs::File::open(tar_path), "open", Path::new(tar_path))?;
-        let mut ar = tar::Archive::new(io::BufReader::with_capacity(1 << 20, file));
+        let buffered = io::BufReader::with_capacity(1 << 20, file);
+        // ROMs keep their rootfs zstd-compressed (container-layout.md
+        // section 3); development images are plain tar.
+        let reader: Box<dyn Read> = if tar_path.ends_with(".zst") {
+            Box::new(
+                ruzstd::decoding::StreamingDecoder::new(buffered)
+                    .map_err(|e| format!("{tar_path}: not a zstd archive: {e}"))?,
+            )
+        } else {
+            Box::new(buffered)
+        };
+        let mut ar = tar::Archive::new(reader);
         let (mut files, mut dirs, mut links) = (0u32, 0u32, 0u32);
         let entries = ar.entries().map_err(|e| format!("read archive: {e}"))?;
         for entry in entries {

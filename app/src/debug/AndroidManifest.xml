@@ -21,6 +21,12 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs native test programs for development" />
         </service>
+        <!-- A stand-in for VmService in a process of its own, so that every
+             call in IpcRoundTripTest (androidTest) really crosses binder. -->
+        <service
+            android:name=".FakeVmService"
+            android:exported="false"
+            android:process=":fake" />
     </application>
 
 </manifest>

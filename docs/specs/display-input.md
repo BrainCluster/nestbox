@@ -23,8 +23,8 @@ guest EventHub ◄── run/dev ───────── supervisor ◄─�
 ```
 
 The supervisor creates the memfd at start. Nothing but pixels and input
-events crosses between the app and the guest; there is no AIDL yet (SP7
-proper, with the container manager in M5).
+events crosses between the app and the guest. How the app's UI process and
+its `:vm` process (renderer, guest lifecycle) talk is host-ipc.md.
 
 ## 2. Framebuffer memfd
 
@@ -212,7 +212,7 @@ guest process ── libGLESv2_emulation ──► /dev/goldfish_pipe "pipe:open
                                               │ stream socket
                               supervisor ─────┤ names the service, then hands
                                               │ the socket over (SCM_RIGHTS)
-app process: Renderer ◄── run/gl ─────────────┘
+:vm process: Renderer ◄── run/gl ─────────────┘
    one thread per guest connection decodes GLES 1/2 and render-control
    calls onto the phone's GPU; posted frames go to the display Surface
 ```
@@ -224,9 +224,10 @@ line (`ro.kernel.qemu.gles`), which makes the guest's EGL loader pick the
 emulation libraries and `gralloc.ranchu` use host color buffers. Without
 the flag the guest renders in software as in sections 2 to 6.
 
-`VmService` passes `--gpu` unless its start intent carries `gpu=false` or
-`Renderer.start` fails. A running guest is in GPU mode when `run/gl`
-exists.
+`VmService` passes `--gpu` unless the start asks for `gpu=false` or
+`Renderer.start` fails. The service's status (`VmStatus.gpu`, host-ipc.md)
+says which mode a running guest uses. The display's Surface reaches the
+renderer in the `:vm` process through `IVmService.attachSurface`.
 
 ### 9.2 `run/gl`
 
