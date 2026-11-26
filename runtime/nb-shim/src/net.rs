@@ -117,14 +117,71 @@ unsafe fn rewrite(addr: *const u8, len: usize) -> Result<Option<Rewritten>, isiz
     Ok(Some(out))
 }
 
+/// Guest sockets whose clients the supervisor serves instead of the guest's
+/// own daemon (syscalls.md section 17): a `connect` to one of these paths
+/// goes to the socket of the same name in the container's `run` directory.
+/// `bind`, `unlink` and the rest still act on the guest path, so the guest
+/// daemon that owns it (netd) keeps working undisturbed, without clients.
+const SERVED: &[&[u8]] = &[
+    b"/dev/socket/dnsproxyd",
+    b"/dev/socket/fwmarkd",
+    b"/dev/socket/netd",
+];
+
+/// For a `connect` to a served socket: the supervisor's address.
+///
+/// # Safety
+/// `addr` must be readable for `len` bytes.
+unsafe fn served(addr: *const u8, len: usize) -> Option<Rewritten> {
+    if addr.is_null() || len < 3 || len > core::mem::size_of::<SockaddrUn>() {
+        return None;
+    }
+    // SAFETY: at least 3 readable bytes, and `len` bounded above.
+    let raw = unsafe { core::slice::from_raw_parts(addr, len) };
+    if u16::from_ne_bytes([raw[0], raw[1]]) != AF_UNIX {
+        return None;
+    }
+    let path = &raw[2..];
+    let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
+    let name = SERVED.iter().find(|&&p| p == path)?;
+    let name = &name[b"/dev/socket/".len()..];
+    let dir = st().sock_dir.as_bytes();
+    let n = dir.len() + 1 + name.len();
+    if dir.is_empty() || n >= SUN_PATH {
+        return None;
+    }
+    let mut out = Rewritten {
+        addr: SockaddrUn {
+            family: AF_UNIX,
+            path: [0; SUN_PATH],
+        },
+        len: 2 + n + 1,
+        dirfd: -1,
+    };
+    out.addr.path[..dir.len()].copy_from_slice(dir);
+    out.addr.path[dir.len()] = b'/';
+    out.addr.path[dir.len() + 1..n].copy_from_slice(name);
+    Some(out)
+}
+
 /// `bind` / `connect` (address at `a[1]`, length at `a[2]`) and `sendto`
 /// (address at `a[4]`, length at `a[5]`).
 ///
 /// # Safety
 /// Guest pointers must be valid per the syscall's contract.
 pub unsafe fn with_addr(n: u32, a: &[usize; 6], idx: usize) -> R {
-    // SAFETY: forwarded.
-    match unsafe { rewrite(a[idx] as *const u8, a[idx + 1])? } {
+    // SAFETY: as below.
+    let to_supervisor = if n == nr::CONNECT {
+        unsafe { served(a[idx] as *const u8, a[idx + 1]) }
+    } else {
+        None
+    };
+    let rewritten = match to_supervisor {
+        Some(rw) => Some(rw),
+        // SAFETY: forwarded.
+        None => unsafe { rewrite(a[idx] as *const u8, a[idx + 1])? },
+    };
+    match rewritten {
         None => Ok(unsafe { raw(n as usize, a) }),
         Some(rw) => {
             let mut b = *a;

@@ -8,8 +8,8 @@ to its launcher, and the app shows its screen and passes touch and keys
 to it: start the guest from the app, open the display, use it. The guest
 renders with the phone's GPU (OpenGL ES 2.0, through the ported emulator
 renderer in `renderer/`), with the image's software renderer as fallback.
-No network, no sound, and the guest system still has to be installed from
-the PC with `nb.py guest setup`.
+The guest has internet through the phone's connection. No sound, and the
+guest system still has to be installed from the PC with `nb.py guest setup`.
 
 - [docs/PLAN.md](docs/PLAN.md): architecture and roadmap
 - [docs/TASKS.md](docs/TASKS.md): task cards
@@ -34,6 +34,7 @@ python tools/nb.py guest test m1     # guest conformance suite
 python tools/nb.py guest test m2 --boot   # boots the guest, then binder and ashmem checks
 python tools/nb.py guest test m3 --boot 2  # headless boot: pm, am, services
 python tools/nb.py guest test m4 --boot 2  # launcher, storage, input device
+python tools/nb.py guest test m5 --boot 2  # network: DNS, TCP, HTTP, framework network
 python tools/nb.py guest boot --keep  # leave a guest running; `guest stop` ends it
 python tools/nb.py guest uitest      # taps, keys and swipes against the running guest
 python tools/nb.py guest tap 360 640 # also: swipe X1 Y1 X2 Y2 [MS], key CODE, fps [S]

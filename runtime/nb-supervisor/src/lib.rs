@@ -9,3 +9,6 @@ pub mod gfpipe;
 #[cfg(target_os = "android")]
 pub mod hostcli;
 pub mod inputenc;
+pub mod netproto;
+#[cfg(target_os = "android")]
+pub mod netsvc;

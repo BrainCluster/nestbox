@@ -1,0 +1,123 @@
+# Network
+
+Status: implemented for M5 (cards W1, W2, W3), 2026-11-26.
+Code: `runtime/nb-shim/src/net.rs` (`SERVED`), `runtime/nb-supervisor/src/netsvc.rs`
+(sockets), `runtime/nb-supervisor/src/netproto.rs` (wire formats, tested on
+the build machine), `guest-net/` (NestboxNet), `app/.../GuestFiles.kt`.
+
+## 1. Idea
+
+Guest sockets are the app's sockets. A guest `connect` to an internet
+address is the phone's own `connect`: it uses the phone's default network,
+whatever that is, and needs nothing from the container.
+
+What a guest needs besides is what Android's `netd` normally gives it, and
+`netd` cannot do any of it inside an app sandbox (routing rules, socket
+marks, firewall, DNS per network). So the supervisor serves `netd`'s three
+client sockets itself, and a small guest app tells the framework there is a
+network.
+
+```
+guest app ──connect──► internet          (the phone's own socket)
+   │ getaddrinfo ──► /dev/socket/dnsproxyd ─┐
+   │ connect ─────► /dev/socket/fwmarkd ────┼─► supervisor (netsvc)
+system_server ────► /dev/socket/netd ───────┘     answers with the phone's
+                                                  resolver, or "success"
+NestboxNet (guest priv-app) ──► ConnectivityService: one network, connected
+```
+
+## 2. Redirection in the shim
+
+A `connect` to `/dev/socket/dnsproxyd`, `/dev/socket/fwmarkd` or
+`/dev/socket/netd` goes to the socket of the same name in the container's
+`run` directory. Only `connect`: `bind`, `unlink`, `chmod` still act on the
+guest path, so init still creates the guest `netd`'s sockets and the guest
+`netd` still runs. It has no clients.
+
+## 3. `dnsproxyd`
+
+Protocol of `DnsProxyListener` (system/netd), one request per message, each
+ending in a NUL, arguments separated by spaces:
+
+| Request | Lookup |
+|---|---|
+| `getaddrinfo <host> <service> <flags> <family> <socktype> <protocol> <netid>` (`^` for NULL, -1 for absent hints) | `getaddrinfo` |
+| `gethostbyname <netid> <name> <family>` | `getaddrinfo` for the family |
+| `gethostbyaddr <address> <length> <family> <netid>` | `getnameinfo` |
+
+Lookups use the supervisor's own C library, which asks the phone's resolver
+for the app's uid. The network id is ignored.
+
+Answers: `222\0`, then for `getaddrinfo` per address a big-endian 1, flags,
+family, socket type, protocol, the sockaddr and the canonical name (each
+length-prefixed), and a 0; for the two `gethostby*` a hostent (name,
+aliases, type, length, addresses in 16-byte slots). Failure: `401\0`, a
+big-endian length 4 and the error code. Details and unit tests in
+`netproto.rs`.
+
+## 4. `fwmarkd`
+
+Every guest `connect`, `accept` and network selection asks `fwmarkd` to mark
+the socket (libnetd_client, linked into every guest program through libc);
+if that fails, the `connect` fails. The stub reads the 12-byte
+`FwmarkCommand` and any descriptor with it, closes the descriptor, and
+answers `int 0`.
+
+## 5. `netd`
+
+system_server's command channel (`NativeDaemonConnector`): `<seq> <command
+...>\0`, answered with `<code> <seq> <text>\0` lines. Every command
+succeeds. Queries whose callers check the code get it: `ipfwd status` 211,
+`tether status` 210, `interface getcfg` 213 (a down interface with no
+address), `clatd status` 223, `bandwidth get*quota` 220. Lists are empty.
+Every command is logged to `log/netd.log` in the container.
+
+The stub starts listening only once the guest's own `netd` accepts
+connections on its socket. system_server looks up `netd`'s binder service
+as soon as the command socket answers, and the real `netd` opens that socket
+only after registering the service. Until then system_server retries every
+5 s.
+
+## 6. NestboxNet
+
+A privileged, persistent, direct-boot-aware guest app
+(`org.nestbox.guest.net`, `guest-net/`), copied by the host app into
+`/system/priv-app/NestboxNet/` before every boot (`GuestFiles.kt`). At start
+it registers a `NetworkAgent`:
+
+| | |
+|---|---|
+| Type | Ethernet (`TYPE_ETHERNET`, `TRANSPORT_ETHERNET`) |
+| Capabilities | internet, not restricted, trusted, not VPN, not metered |
+| Interface | `eth0`, 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
+| Score | 70 |
+
+The addresses are placeholders (the emulator's): nothing routes by them,
+and the DNS server is never contacted.
+
+The framework then has a default network. Its connectivity check
+(`connectivitycheck.gstatic.com`) runs through the same sockets as any app,
+so the network is "validated" exactly when the phone has internet.
+
+## 7. Prerequisites on the phone
+
+The app needs `INTERNET` (in the manifest) and must be allowed to use the
+network. Android blocks network access for cached apps, so a guest must run
+under a foreground service: `VmService`, or the debug `TestRunnerService`,
+which now stays in the foreground while any program it started runs.
+LineageOS's per-app "Network access" switch must be on.
+
+## 8. Tests
+
+`python tools/nb.py guest test m5 --boot 2` (`tools/guest/m5.sh`): name
+resolution, TCP by address, HTTP by name, NestboxNet running, the default
+network present and validated, no netd errors. `ping` works too: Android
+lets apps send ICMP echo through datagram sockets.
+
+## 9. Not done
+
+- The network's addresses do not follow the phone's; no IPv6 address.
+- No change events: when the phone loses its network, the guest still
+  shows one.
+- The guest `netd` still runs, does its failing firewall setup at boot
+  (about a second of CPU), and is never used.

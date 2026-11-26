@@ -34,6 +34,9 @@ internal object TestRunner {
         exitFile.delete()
 
         thread(name = "nb-test-$id") {
+            // A guest booted by the test driver gets the same system files
+            // as one started by the app.
+            if ("--boot" in args) GuestFiles.install(context)
             val code = try {
                 val pb = ProcessBuilder(listOf("$nativeDir/$bin") + args)
                     .directory(context.filesDir)
@@ -64,6 +67,11 @@ class TestRunnerActivity : Activity() {
 
 /** Long tests that must survive in the background (spike S4). */
 class TestRunnerService : Service() {
+    // Programs still running. The service stays in the foreground until the
+    // last one ends: a guest booted by one run must keep the app out of the
+    // cached state, where Android cuts the app's network access.
+    private val active = java.util.concurrent.atomic.AtomicInteger()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,8 +88,13 @@ class TestRunnerService : Service() {
         } else {
             startForeground(1, n)
         }
-        if (intent != null) {
-            TestRunner.run(applicationContext, intent) { stopSelf(startId) }
+        if (intent != null && intent.getStringExtra("bin") != null) {
+            active.incrementAndGet()
+            TestRunner.run(applicationContext, intent) {
+                if (active.decrementAndGet() == 0) stopSelf()
+            }
+        } else if (active.get() == 0) {
+            stopSelf()
         }
         return START_NOT_STICKY
     }

@@ -147,6 +147,7 @@ class VmService : Service() {
         command += listOf("--", "/init", "--second-stage")
         // A socket left by a killed supervisor would be mistaken for this one's.
         Vm.glSocket(this).delete()
+        GuestFiles.install(this)
         val pb = ProcessBuilder(command)
             .directory(filesDir)
             .redirectErrorStream(true)

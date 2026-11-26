@@ -77,6 +77,21 @@ android {
     }
 }
 
+// The guest system's network app (guest-net/), packaged as an asset and
+// copied into the container by GuestFiles.kt.
+val guestAssets = layout.buildDirectory.dir("generated/guestAssets")
+val copyGuestApks = tasks.register<Copy>("copyGuestApks") {
+    dependsOn(":guest-net:assembleRelease")
+    from(project(":guest-net").layout.buildDirectory.file("outputs/apk/release/guest-net-release.apk"))
+    rename { "NestboxNet.apk" }
+    into(guestAssets.map { it.dir("guest") })
+}
+android.sourceSets.getByName("main").assets.srcDir(guestAssets)
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .configureEach { dependsOn(copyGuestApks) }
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("LintModel") || it.name.startsWith("lintAnalyze") }
+    .configureEach { dependsOn(copyGuestApks) }
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -462,3 +462,10 @@ which also removes the mount points of the previous run.
 Differences from real mounts: one global view; files below a mount point
 report the real `st_dev`; a mount hides nothing (the target must be
 empty); `/proc/mounts` does not list them.
+
+## 17. Served sockets (M5, cards W1 and W2)
+
+`connect` to `/dev/socket/dnsproxyd`, `/dev/socket/fwmarkd` or
+`/dev/socket/netd` goes to the socket of the same name in the container's
+`run` directory, where the supervisor serves it (network.md). Other calls
+on those paths are unchanged.

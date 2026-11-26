@@ -714,6 +714,7 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
         -1
     };
     let host_listener = listen_at(&host_path, libc::SOCK_SEQPACKET)?;
+    let net = crate::netsvc::Listeners::bind(&run, &dir.join("log"), &dir.join("root"))?;
     // SAFETY: plain syscalls with valid arguments; results are checked.
     let (sfd, child) = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -743,6 +744,7 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
                 libc::close(gl_listener);
             }
             libc::close(host_listener);
+            net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
             return Ok(());
@@ -765,6 +767,9 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
     let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, b.ep);
     pipes.trace = trace_binder;
     let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, b.ep)?;
+    // Threads only now, in the parent: the guest's process was forked
+    // from a single-threaded one.
+    net.serve();
 
     let root = dir.join("root");
     let finish = |code: i32| -> ! {

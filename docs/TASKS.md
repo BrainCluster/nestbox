@@ -66,6 +66,27 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): network
+
+Spec: `docs/specs/network.md`.
+
+| Card | State |
+|---|---|
+| W1 (dnsproxyd) | done in the supervisor, with `fwmarkd`; the shim sends guest connects to those sockets there. Wire formats unit-tested |
+| W2 (netd) | done as a stub in the supervisor; system_server's commands all succeed. It must wait for the guest `netd`'s binder service, see the spec |
+| W3 (connectivity presence) | done: NestboxNet, a privileged guest app, registers an Ethernet network; the guest has a default network |
+
+Verified end to end: `python tools/nb.py guest test m5 --boot 2` passes
+10 of 10 (names resolve through dnsproxyd, TCP and HTTP by name, the
+framework's network is the default and passes Android's own internet
+check). The guest's WebView browser loads https://example.org. Requires the
+app's network access to be allowed on the phone (LineageOS has a per-app
+switch; it was off for Nestbox).
+
+Also fixed on the way: the debug `TestRunnerService` stopped its
+foreground state when any one run ended, leaving a booted guest in a
+cached app without network access.
+
 ### G10 and G13 (2026-11-26)
 
 **G13 done.** Every packaged library is linked with 16 KB page alignment:
