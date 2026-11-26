@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.os.Bundle
 import android.os.Handler
@@ -407,6 +408,13 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
             } ?: return
             try {
                 dest.set(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
+                // The guest leaves the fourth byte at 0, and the hardware
+                // canvas blends the bitmap as if that were its alpha despite
+                // setHasAlpha(false): each frame was added onto the buffer's
+                // old content, and a few frames of an animation (the app
+                // drawer opening) turned the screen white. Over black, the
+                // blend gives exactly the guest's pixel.
+                canvas.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
                 canvas.drawBitmap(bitmap, null, dest, paint)
                 if (showStats && stats.isNotEmpty()) canvas.drawText(stats, 12f, 36f, text)
             } finally {
