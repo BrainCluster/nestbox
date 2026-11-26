@@ -66,6 +66,18 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): APK install and shared folder
+
+Spec: `docs/specs/apps-and-files.md`.
+
+**X2 done** for the automated path: `python tools/nb.py guest installtest`
+passes 6 of 6. An APK opened with Nestbox ("Open with" or "Share" from a
+file manager) installs into the running guest, appears in the guest's app
+list and starts. `/sdcard/Shared` in the guest is the phone's
+`Android/data/org.nestbox.app/files/Shared`, both ways. The main screen
+also has an **Install app…** button using the phone's file picker; that
+one was not tried by hand yet.
+
 ### M5 in progress (2026-11-26): network
 
 Spec: `docs/specs/network.md`.

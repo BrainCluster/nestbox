@@ -42,8 +42,7 @@ internal object TestRunner {
                     .directory(context.filesDir)
                     .redirectErrorStream(true)
                     .redirectOutput(outFile)
-                pb.environment()["NB_NATIVE_DIR"] = nativeDir
-                pb.environment()["NB_DATA_DIR"] = context.filesDir.absolutePath
+                GuestShell.environment(context, pb.environment())
                 pb.environment()["NB_TARGET_SDK"] = context.applicationInfo.targetSdkVersion.toString()
                 pb.start().waitFor()
             } catch (e: Exception) {

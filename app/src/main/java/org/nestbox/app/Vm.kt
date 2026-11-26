@@ -152,8 +152,7 @@ class VmService : Service() {
             .directory(filesDir)
             .redirectErrorStream(true)
             .redirectOutput(File(log, "supervisor.log"))
-        pb.environment()["NB_NATIVE_DIR"] = nativeDir
-        pb.environment()["NB_DATA_DIR"] = filesDir.absolutePath
+        GuestShell.environment(this, pb.environment())
         val p = try {
             pb.start()
         } catch (e: Exception) {

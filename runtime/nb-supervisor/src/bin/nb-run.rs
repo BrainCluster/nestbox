@@ -570,6 +570,18 @@ mod android {
             )?;
             n += 1;
         }
+        // The shared folder (card X2): the guest's /sdcard/Shared links to
+        // this phone directory. An identity binding makes the shim map the
+        // phone path back to itself, so the current directory, relative
+        // paths and link targets inside it work for guest programs.
+        if let Some(shared) = std::env::var_os("NB_SHARED_DIR") {
+            let b = shared.as_bytes();
+            if b.first() == Some(&b'/') && n < st.bindings.len() {
+                short(&mut st.bindings[n].guest, b, "shared folder")?;
+                short(&mut st.bindings[n].host, b, "shared folder")?;
+                n += 1;
+            }
+        }
         st.n_bindings = n as u32;
 
         if boot {

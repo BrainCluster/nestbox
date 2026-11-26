@@ -10,13 +10,47 @@ import java.io.File
  * NestboxNet (guest-net/, card W3) goes to /system/priv-app, where the
  * guest's package manager finds it at boot and grants it its privileged
  * permissions. It comes from the app's assets.
+ *
+ * The shared folder (card X2): the guest's /sdcard/Shared is a link to the
+ * app's folder on the phone's shared storage, Android/data/<app>/files/
+ * Shared, which the phone's file manager and a PC over USB can reach.
  */
 object GuestFiles {
+    /** The phone side of the guest's /sdcard/Shared. */
+    fun sharedDir(context: Context): File? = context.getExternalFilesDir("Shared")
+
+    /** /sdcard is /data/media/0 for the guest's first user. */
+    private const val SHARED_LINK = "root/data/media/0/Shared"
+
+    private fun linkShared(context: Context) {
+        if (!Vm.isInstalled(context)) return
+        val target = sharedDir(context) ?: return
+        target.mkdirs()
+        val link = File(Vm.containerDir(context), SHARED_LINK)
+        try {
+            val path = link.toPath()
+            if (java.nio.file.Files.isSymbolicLink(path)) {
+                if (java.nio.file.Files.readSymbolicLink(path).toString() == target.absolutePath) return
+                java.nio.file.Files.delete(path)
+            } else if (link.exists()) {
+                // A real folder the guest made: leave it alone.
+                return
+            }
+            link.parentFile?.mkdirs()
+            // An absolute link target is a host path (docs/specs/paths.md):
+            // the kernel follows it for every guest process.
+            java.nio.file.Files.createSymbolicLink(path, target.toPath())
+        } catch (e: Exception) {
+            Log.e(Vm.TAG, "cannot link the shared folder", e)
+        }
+    }
+
     private const val NET_ASSET = "guest/NestboxNet.apk"
     private const val NET_DIR = "root/system/priv-app/NestboxNet"
 
     /** Installs or updates the guest's system files. Safe to call before every boot. */
     fun install(context: Context) {
+        linkShared(context)
         val dir = File(Vm.containerDir(context), NET_DIR)
         if (!dir.parentFile!!.isDirectory) return // no guest system installed
         val target = File(dir, "NestboxNet.apk")

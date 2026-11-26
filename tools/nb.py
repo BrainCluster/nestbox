@@ -559,6 +559,57 @@ def cmd_guest_uitest(args) -> int:
     return 0 if okc == len(results) else 1
 
 
+HELLO_APK = ROOT / "testapps" / "hello" / "build" / "outputs" / "apk" / "release" / "hello-release.apk"
+HELLO_PKG = "org.nestbox.test.hello"
+
+
+def cmd_guest_installtest(args) -> int:
+    """Card X2 against a running guest: installs testapps/hello the way a
+    file manager's "Open with" does, then checks that the guest has it,
+    can start it, and shares files through /sdcard/Shared. TAP output."""
+    if not HELLO_APK.exists():
+        run([str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")), "-q", ":testapps:hello:assembleRelease"],
+            cwd=ROOT)
+    pkg = pkg_name(None)
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    guest_sh(f"sh /system/bin/pm uninstall {HELLO_PKG}")
+    shared = f"/sdcard/Android/data/{pkg}/files/Shared"
+    adb("push", str(HELLO_APK), f"{shared}/hello.apk")
+    adb("logcat", "-c")
+    # NEW_TASK | CLEAR_TASK: a fresh install dialog even if one is open.
+    sh(f"am start -f 0x10008000 -a android.intent.action.VIEW -d file://{shared}/hello.apk "
+       f"-t application/vnd.android.package-archive -n {pkg}/{BASE_PKG}.InstallActivity")
+    line = ""
+    for _ in range(90):
+        line = next((ln for ln in adb("logcat", "-d", "-s", "Nestbox:I").splitlines() if "pm install" in ln), "")
+        if line:
+            break
+        time.sleep(1)
+    print(f"# {line.split('Nestbox : ', 1)[-1].strip() if line else 'no answer from the installer'}")
+    check("the app reports a successful install", line.endswith("Success"))
+    listed = guest_sh(f"sh /system/bin/pm list packages {HELLO_PKG}")
+    check("the guest's package manager lists it", f"package:{HELLO_PKG}" in listed)
+    launcher = guest_sh("sh /system/bin/am start -W -n " + HELLO_PKG + "/.HelloActivity | grep Status; sleep 1; "
+                        "dumpsys activity activities | grep mFocusedActivity")
+    check("it starts in the guest", "Status: ok" in launcher and HELLO_PKG in launcher)
+    shared_out = guest_sh("cd /sdcard/Shared && ls && echo from-guest > guest-note.txt && cat guest-note.txt")
+    check("the guest sees the phone's files in /sdcard/Shared", "hello.apk" in shared_out)
+    check("the guest can write there", "from-guest" in shared_out)
+    check("the phone sees what the guest wrote",
+          sh(f"cat {shared}/guest-note.txt", check=False).strip() == "from-guest")
+    sh(f"rm -f {shared}/guest-note.txt {shared}/hello.apk", check=False)
+    guest_sh(f"sh /system/bin/am force-stop {HELLO_PKG}; input keyevent 3")
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest installtest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
 def cmd_guest_boot(args) -> int:
     """Starts the guest's init in the app sandbox, waits, shows the guest
     kernel log and running guest processes, then stops everything."""
@@ -758,6 +809,7 @@ def main() -> int:
     gf.add_argument("seconds", nargs="?", type=int, default=5)
     gf.set_defaults(fn=cmd_guest_fps)
     gsub.add_parser("uitest").set_defaults(fn=cmd_guest_uitest)
+    gsub.add_parser("installtest").set_defaults(fn=cmd_guest_installtest)
     gss = gsub.add_parser("screenshot")
     gss.add_argument("out", nargs="?", default="guest.png")
     gss.set_defaults(fn=cmd_guest_screenshot)
