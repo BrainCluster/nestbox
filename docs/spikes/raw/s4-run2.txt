@@ -1,0 +1,7 @@
+--- spike_s4 [app/arm64]
+# FACT children_started = 150
+# FACT alive_at_end = 150 of 150 after 600s
+# FACT first_loss_at = never
+ok 1 - spike completed
+1..1
+=== spike_s4 [app/arm64]: PASS 1 ok, 0 not ok

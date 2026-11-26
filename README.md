@@ -1,0 +1,52 @@
+# Nestbox
+
+An open-source Android app that runs a complete older Android system as
+ordinary processes inside its own sandbox, without root. Working name.
+
+Status: M1 to M4 done. The Android 7.1 guest boots inside the app sandbox
+to its launcher, and the app shows its screen and passes touch and keys
+to it: start the guest from the app, open the display, use it. The guest
+renders with the phone's GPU (OpenGL ES 2.0, through the ported emulator
+renderer in `renderer/`), with the image's software renderer as fallback.
+No network, no sound, and the guest system still has to be installed from
+the PC with `nb.py guest setup`.
+
+- [docs/PLAN.md](docs/PLAN.md): architecture and roadmap
+- [docs/TASKS.md](docs/TASKS.md): task cards
+- [docs/specs/](docs/specs/): contracts between components
+- [docs/spikes/](docs/spikes/): measured results from the reference phone
+
+## Building
+
+Requirements: JDK 17, Android SDK (platform 36, build-tools 36, NDK 29),
+Rust stable with targets `aarch64-linux-android` and `armv7-linux-androideabi`,
+`cargo-ndk`, Python 3.
+
+```
+python tools/nb.py doctor      # check tools and the connected phone
+python tools/nb.py build       # native programs + debug APK
+python tools/nb.py install
+python tools/nb.py test t_pass # run a test program in shell and app sandboxes
+
+python tools/nb.py rootfs fetch 25   # Android 7.1 emulator image -> rootfs tar (needs root on the phone)
+python tools/nb.py guest setup       # unpack it inside the app
+python tools/nb.py guest test m1     # guest conformance suite
+python tools/nb.py guest test m2 --boot   # boots the guest, then binder and ashmem checks
+python tools/nb.py guest test m3 --boot 2  # headless boot: pm, am, services
+python tools/nb.py guest test m4 --boot 2  # launcher, storage, input device
+python tools/nb.py guest boot --keep  # leave a guest running; `guest stop` ends it
+python tools/nb.py guest uitest      # taps, keys and swipes against the running guest
+python tools/nb.py guest tap 360 640 # also: swipe X1 Y1 X2 Y2 [MS], key CODE, fps [S]
+python tools/nb.py guest screenshot out.png   # needs adb root
+python tools/nb.py guest script file.sh       # run a shell script in the guest
+python tools/nb.py guest sh          # interactive guest shell
+```
+
+## Licence
+
+Nestbox is free software under the GNU General Public License, version 3
+(see `LICENSE`).
+
+`renderer/emugl/` is the Android emulator's host renderer, under the
+Apache License 2.0; the licence notice is at the top of each of its files,
+and `renderer/README.md` lists what was changed.

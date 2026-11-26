@@ -1,0 +1,88 @@
+package org.nestbox.app
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import java.io.File
+import kotlin.concurrent.thread
+
+/**
+ * Runs a test program packaged in nativeLibraryDir and stores its output in
+ * files/test-out/<id>.out, then writes <id>.exit with the exit code.
+ *
+ * Extras: "bin" (file name, e.g. libt_pass.so), "args" (space separated),
+ * "id" (output file stem).
+ */
+internal object TestRunner {
+    fun run(context: Context, intent: Intent, onDone: () -> Unit) {
+        val bin = intent.getStringExtra("bin") ?: return onDone()
+        val id = intent.getStringExtra("id") ?: "last"
+        val args = intent.getStringExtra("args").orEmpty().split(' ').filter { it.isNotEmpty() }
+
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val outDir = File(context.filesDir, "test-out").apply { mkdirs() }
+        val outFile = File(outDir, "$id.out")
+        val exitFile = File(outDir, "$id.exit")
+        exitFile.delete()
+
+        thread(name = "nb-test-$id") {
+            val code = try {
+                val pb = ProcessBuilder(listOf("$nativeDir/$bin") + args)
+                    .directory(context.filesDir)
+                    .redirectErrorStream(true)
+                    .redirectOutput(outFile)
+                pb.environment()["NB_NATIVE_DIR"] = nativeDir
+                pb.environment()["NB_DATA_DIR"] = context.filesDir.absolutePath
+                pb.environment()["NB_TARGET_SDK"] = context.applicationInfo.targetSdkVersion.toString()
+                pb.start().waitFor()
+            } catch (e: Exception) {
+                outFile.appendText("\nrunner error: $e\n")
+                -1
+            }
+            exitFile.writeText(code.toString())
+            onDone()
+        }
+    }
+}
+
+/** Short tests: `am start -n <pkg>/org.nestbox.app.TestRunnerActivity --es bin ...` */
+class TestRunnerActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        TestRunner.run(applicationContext, intent) {}
+        finish()
+    }
+}
+
+/** Long tests that must survive in the background (spike S4). */
+class TestRunnerService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel("nb-test", "Test runner", NotificationManager.IMPORTANCE_LOW)
+        )
+        val n = Notification.Builder(this, "nb-test")
+            .setContentTitle("Nestbox test running")
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1, n)
+        }
+        if (intent != null) {
+            TestRunner.run(applicationContext, intent) { stopSelf(startId) }
+        }
+        return START_NOT_STICKY
+    }
+}

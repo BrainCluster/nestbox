@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""Nestbox build and on-device test driver.
+
+    python tools/nb.py doctor
+    python tools/nb.py build [--target-sdk N] [--no-apk]
+    python tools/nb.py install [--target-sdk N]
+    python tools/nb.py test <program> [--mode shell|app|both] [--abi arm64|arm32|both]
+                                      [--target-sdk N] [--service] [--timeout S] [-- args...]
+    python tools/nb.py logcat | shell | root <command>
+
+Test programs are the binaries of runtime/nb-testbins. They print TAP.
+"shell" mode runs them from /data/local/tmp as the adb shell user.
+"app" mode runs them inside the installed debug app's sandbox.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNTIME = ROOT / "runtime"
+JNILIBS = ROOT / "app" / "src" / "main" / "jniLibs" / "arm64-v8a"
+BASE_PKG = "org.nestbox.app"
+DEVICE_TMP = "/data/local/tmp/nb"
+NDK_API = "29"
+
+# Rust target triple and the suffix its binaries get inside the APK. The app is
+# a 64-bit app, so its nativeLibraryDir is the arm64 one; 32-bit programs are
+# shipped next to the 64-bit ones under a different name.
+ABIS = {
+    "arm64": ("aarch64-linux-android", "arm64-v8a", ""),
+    "arm32": ("armv7-linux-androideabi", "armeabi-v7a", "_32"),
+}
+
+
+def die(msg: str) -> "NoReturn":
+    print(f"nb: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+# --------------------------------------------------------------------------
+# Tool discovery
+# --------------------------------------------------------------------------
+
+def sdk_root() -> Path:
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        if os.environ.get(var):
+            return Path(os.environ[var])
+    lp = ROOT / "local.properties"
+    if lp.exists():
+        for line in lp.read_text().splitlines():
+            if line.startswith("sdk.dir="):
+                return Path(line.split("=", 1)[1].replace("\\:", ":").replace("\\\\", "\\"))
+    die("Android SDK not found: set ANDROID_HOME or sdk.dir in local.properties")
+
+
+def ndk_root() -> Path:
+    if os.environ.get("ANDROID_NDK_HOME"):
+        return Path(os.environ["ANDROID_NDK_HOME"])
+    ndks = sorted((sdk_root() / "ndk").glob("*"))
+    if not ndks:
+        die("no NDK under the SDK; install one with sdkmanager")
+    return ndks[-1]
+
+
+def adb_path() -> str:
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    p = sdk_root() / "platform-tools" / exe
+    return str(p) if p.exists() else (shutil.which("adb") or die("adb not found"))
+
+
+def tool_env() -> dict:
+    env = dict(os.environ)
+    env["ANDROID_NDK_HOME"] = str(ndk_root())
+    env["ANDROID_HOME"] = str(sdk_root())
+    cargo_bin = Path.home() / ".cargo" / "bin"
+    env["PATH"] = str(cargo_bin) + os.pathsep + env.get("PATH", "")
+    # Stops Git Bash on Windows from rewriting /data/... arguments.
+    env["MSYS_NO_PATHCONV"] = "1"
+    return env
+
+
+def run(cmd, cwd=None, check=True, capture=False, timeout=None):
+    env = tool_env()
+    # Windows resolves the program with the parent's PATH, not the child's.
+    cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or str(cmd[0]), *map(str, cmd[1:])]
+    r = subprocess.run(cmd, cwd=cwd, env=env, text=True, timeout=timeout,
+                       stdout=subprocess.PIPE if capture else None,
+                       stderr=subprocess.STDOUT if capture else None,
+                       encoding="utf-8", errors="replace")
+    if check and r.returncode != 0:
+        if capture:
+            print(r.stdout)
+        die(f"command failed ({r.returncode}): {' '.join(map(str, cmd))}")
+    return r
+
+
+def adb(*args, check=True, capture=True, timeout=None) -> str:
+    r = run([adb_path(), *args], check=check, capture=capture, timeout=timeout)
+    return (r.stdout or "").replace("\r\n", "\n")
+
+
+def sh(command: str, check=True, timeout=None) -> str:
+    return adb("shell", command, check=check, timeout=timeout)
+
+
+def root(command: str, check=True, timeout=None) -> str:
+    quoted = command.replace("'", "'\\''")
+    return sh(f"su -c '{quoted}'", check=check, timeout=timeout)
+
+
+def pkg_name(target_sdk: int | None) -> str:
+    return BASE_PKG if target_sdk is None else f"{BASE_PKG}.t{target_sdk}"
+
+
+# --------------------------------------------------------------------------
+# doctor
+# --------------------------------------------------------------------------
+
+def cmd_doctor(_args) -> int:
+    print(f"sdk          {sdk_root()}")
+    print(f"ndk          {ndk_root()}")
+    env = tool_env()
+    for tool in ("cargo", "cargo-ndk"):
+        print(f"{tool:<12} {shutil.which(tool, path=env['PATH']) or 'MISSING'}")
+    devices = [l for l in adb("devices").splitlines()[1:] if l.strip()]
+    if not devices:
+        print("device       NONE CONNECTED")
+        return 1
+    props = {
+        "model": "getprop ro.product.model",
+        "android": "getprop ro.build.version.release",
+        "sdk": "getprop ro.build.version.sdk",
+        "abis": "getprop ro.product.cpu.abilist",
+        "page size": "getconf PAGE_SIZE",
+        "kernel": "uname -r",
+        "selinux": "getenforce",
+        "phantom max": "device_config get activity_manager max_phantom_processes",
+        "free /data": "df -h /data | tail -1 | awk '{print $4}'",
+    }
+    for name, c in props.items():
+        print(f"{name:<12} {sh(c, check=False).strip()}")
+    r = sh("su -c id", check=False).strip()
+    print(f"{'root':<12} {'yes' if 'uid=0' in r else 'NO (' + r + ')'}")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# build / install
+# --------------------------------------------------------------------------
+
+def is_elf(p: Path) -> bool:
+    try:
+        with open(p, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def built_programs(abi: str) -> dict[str, Path]:
+    triple = ABIS[abi][0]
+    out = RUNTIME / "target" / triple / "release"
+    return {p.name: p for p in out.iterdir()
+            if p.is_file() and p.suffix == "" and is_elf(p)} if out.exists() else {}
+
+
+def lib_name(program: str, abi: str) -> str:
+    return f"lib{program.replace('-', '_')}{ABIS[abi][2]}.so"
+
+
+def cmd_build(args) -> int:
+    targets = []
+    for _triple, ndk_abi, _ in ABIS.values():
+        targets += ["-t", ndk_abi]
+    run(["cargo", "ndk", *targets, "--platform", NDK_API, "build", "--release"], cwd=RUNTIME)
+
+    if JNILIBS.exists():
+        shutil.rmtree(JNILIBS)
+    JNILIBS.mkdir(parents=True)
+    for abi in ABIS:
+        for name, path in built_programs(abi).items():
+            shutil.copyfile(path, JNILIBS / lib_name(name, abi))
+    print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
+
+    if not args.no_apk:
+        gradlew = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        cmd = [str(gradlew), "assembleDebug", "-q"]
+        if args.target_sdk:
+            cmd.append(f"-PnbTargetSdk={args.target_sdk}")
+        run(cmd, cwd=ROOT)
+        print(f"apk: {apk_path()}")
+    return 0
+
+
+def apk_path() -> Path:
+    return ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+
+
+def cmd_install(args) -> int:
+    # --bypass-low-target-sdk-block lets spike S1 install old target SDK builds.
+    out = adb("install", "-r", "-g", "--bypass-low-target-sdk-block", str(apk_path()),
+              check=False)
+    print(out.strip())
+    return 0 if "Success" in out else 1
+
+
+# --------------------------------------------------------------------------
+# test
+# --------------------------------------------------------------------------
+
+def parse_tap(text: str) -> tuple[int, int, bool]:
+    """Returns (passed, failed, plan_ok)."""
+    passed = len(re.findall(r"^ok \d+", text, re.M))
+    failed = len(re.findall(r"^not ok \d+", text, re.M))
+    m = re.search(r"^1\.\.(\d+)", text, re.M)
+    return passed, failed, bool(m) and int(m.group(1)) == passed + failed
+
+
+def report(label: str, text: str, exit_code) -> bool:
+    passed, failed, plan_ok = parse_tap(text)
+    ok = failed == 0 and plan_ok and str(exit_code) == "0"
+    print(f"--- {label}")
+    print(text.rstrip())
+    why = "" if ok else f" (exit={exit_code}, plan_ok={plan_ok})"
+    print(f"=== {label}: {'PASS' if ok else 'FAIL'} {passed} ok, {failed} not ok{why}")
+    return ok
+
+
+def run_shell_mode(program: str, abi: str, extra: list[str], timeout: int):
+    src = built_programs(abi).get(program) or die(f"{program} ({abi}) not built")
+    dst = f"{DEVICE_TMP}/{program}{ABIS[abi][2]}"
+    sh(f"mkdir -p {DEVICE_TMP}")
+    adb("push", str(src), dst)
+    out = sh(f"chmod 755 {dst}; cd {DEVICE_TMP}; NB_DATA_DIR={DEVICE_TMP} NB_NATIVE_DIR={DEVICE_TMP} "
+             f"{dst} {' '.join(extra)} 2>&1; echo NB_EXIT=$?", check=False, timeout=timeout)
+    m = re.search(r"NB_EXIT=(\d+)\s*$", out)
+    return out[: m.start()] if m else out, m.group(1) if m else "?"
+
+
+def app_exec(bin_file: str, extra: list[str], timeout: int, target_sdk: int | None = None,
+             service: bool = False, tag: str = "run"):
+    """Runs a packaged native program inside the app sandbox via the debug
+    test runner. Returns (output, exit code string)."""
+    pkg = pkg_name(target_sdk)
+    if pkg not in sh("pm list packages " + pkg):
+        die(f"{pkg} is not installed; run build and install first")
+    run_id = f"{tag}-{int(time.time() * 1000)}"
+    comp = f"{pkg}/{BASE_PKG}.TestRunner{'Service' if service else 'Activity'}"
+    start = "start-foreground-service" if service else "start"
+    cmd = f"am {start} -n {comp} --es bin {bin_file} --es id {run_id}"
+    if extra:
+        if any(" " in a or "'" in a for a in extra):
+            die("arguments with spaces or quotes cannot be passed through the test runner")
+        cmd += " --es args '" + " ".join(extra) + "'"
+    sh(cmd)
+    deadline = time.time() + timeout
+    base = f"files/test-out/{run_id}"
+    while time.time() < deadline:
+        code = sh(f"run-as {pkg} cat {base}.exit 2>/dev/null", check=False).strip()
+        if code:
+            return sh(f"run-as {pkg} cat {base}.out", check=False), code
+        time.sleep(0.5)
+    return sh(f"run-as {pkg} cat {base}.out", check=False) + "\n# nb: timed out\n", "timeout"
+
+
+def run_app_mode(program: str, abi: str, extra: list[str], timeout: int,
+                 target_sdk: int | None, service: bool):
+    return app_exec(lib_name(program, abi), extra, timeout, target_sdk, service,
+                    tag=f"{program}{ABIS[abi][2]}")
+
+
+# --------------------------------------------------------------------------
+# guest (development container inside the app sandbox)
+# --------------------------------------------------------------------------
+
+CONTAINER = "containers/main"
+
+
+def native_dir(pkg: str) -> str:
+    apk = sh(f"pm path {pkg}").strip().splitlines()[0].replace("package:", "")
+    return apk.rsplit("/", 1)[0] + "/lib/arm64"
+
+
+def cmd_guest_setup(args) -> int:
+    """Copies the rootfs tar into the app and extracts it as the app."""
+    pkg = pkg_name(None)
+    tar = f"{DEVICE_TMP}/rootfs-{args.api}.tar"
+    if "No such file" in sh(f"ls {tar}", check=False):
+        die(f"{tar} missing on the phone; run: nb.py rootfs fetch {args.api}")
+    print("copying rootfs into the app ...")
+    sh(f"run-as {pkg} sh -c 'rm -rf files/containers/main; chmod -R u+rwx files/containers 2>/dev/null; "
+       f"rm -rf files/containers; cat > files/rootfs.tar' < {tar}", timeout=600)
+    print("extracting inside the app sandbox ...")
+    out, code = app_exec("libnb_run.so", ["extract", "rootfs.tar", CONTAINER], 600, tag="extract")
+    print(out.strip())
+    sh(f"run-as {pkg} rm files/rootfs.tar")
+    return 0 if code == "0" else 1
+
+
+def cmd_guest_run(args) -> int:
+    """Runs a guest command inside the real app sandbox (no terminal)."""
+    extra = ["run", CONTAINER] + (["--trace"] if args.trace else []) + ["--"] + args.command
+    out, code = app_exec("libnb_run.so", extra, args.timeout, tag="guest")
+    print(out, end="")
+    print(f"=== exit {code}")
+    return 0 if code == "0" else 1
+
+
+def guest_stop(pkg: str) -> None:
+    """Stops a running guest: asks its supervisor to shut it down, then makes
+    sure nothing is left."""
+    # The brackets keep pkill from matching (and killing) this very shell.
+    sh(f"run-as {pkg} sh -c 'pkill -TERM -f \"libnb_ru[n].so run .*--boot\"; sleep 1; "
+       f"pkill -9 -f libnb_[lr]'", check=False)
+
+
+def guest_start(pkg: str, flags: list[str], seconds: int) -> None:
+    """Boots the guest's init under a supervisor inside the app's foreground
+    service and gives it `seconds` to come up."""
+    guest_stop(pkg)
+    sh(f"run-as {pkg} rm -f files/{CONTAINER}/log/kmsg.log", check=False)
+    comp = f"{pkg}/{BASE_PKG}.TestRunnerService"
+    extra = ["run", CONTAINER, "--boot"] + flags + ["--", "/init", "--second-stage"]
+    sh(f"am start-foreground-service -n {comp} --es bin libnb_run.so --es id boot "
+       f"--es args '{' '.join(extra)}'")
+    time.sleep(seconds)
+
+
+def cmd_guest_stop(_args) -> int:
+    guest_stop(pkg_name(None))
+    return 0
+
+
+def cmd_guest_test(args) -> int:
+    """Pushes tools/guest/<suite>.sh into the container and runs it there.
+    With --boot the suite runs inside a freshly booted guest."""
+    pkg = pkg_name(None)
+    script = ROOT / "tools" / "guest" / f"{args.suite}.sh"
+    if not script.exists():
+        die(f"no such suite: {script}")
+    tmp = f"{DEVICE_TMP}/{args.suite}.sh"
+    adb("push", str(script), tmp)
+    dst = f"files/{CONTAINER}/root/data/{args.suite}.sh"
+    sh(f"run-as {pkg} sh -c 'cat > {dst}' < {tmp}")
+    if args.boot:
+        guest_start(pkg, [], args.boot)
+    out, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", f"/data/{args.suite}.sh"],
+                         args.timeout, tag=args.suite)
+    if args.boot:
+        guest_stop(pkg)
+    return 0 if report(f"guest {args.suite} [app]", out, code) else 1
+
+
+def push_guest_file(pkg: str, local: Path, guest_path: str) -> None:
+    """Copies a file from the PC to a path inside the container's root."""
+    tmp = f"{DEVICE_TMP}/push.tmp"
+    adb("push", str(local), tmp)
+    sh(f"run-as {pkg} sh -c 'cat > files/{CONTAINER}/root{guest_path}' < {tmp}")
+
+
+def cmd_guest_script(args) -> int:
+    """Runs any shell script from the PC inside the guest and prints its
+    output. For diagnostics; test suites use `guest test`."""
+    pkg = pkg_name(None)
+    push_guest_file(pkg, Path(args.file), "/data/script.sh")
+    out, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", "/data/script.sh"],
+                         args.timeout, tag="script", service=True)
+    sys.stdout.buffer.write(out.encode("utf-8", "replace"))
+    print(f"=== exit {code}")
+    return 0 if code == "0" else 1
+
+
+FB_W, FB_H = 720, 1280  # nb-shim/src/fbdev.rs
+
+
+def guest_frame() -> bytes:
+    """The guest's front buffer as RGBX bytes, or b"" when nothing is running.
+    Reads surfaceflinger's framebuffer memfd through /proc, which needs root
+    on the phone; the app will get the picture from the supervisor instead."""
+    raw_path = f"{DEVICE_TMP}/fb.raw"
+    root("P=$(pgrep -f 'libnb_loader.so [0-9]+:/system/bin/surfaceflinger' | head -1); "
+         f"rm -f {raw_path}; for f in /proc/$P/fd/*; do case $(readlink $f) in "
+         f"/memfd:nb-fb0*) cat $f > {raw_path}; chmod 644 {raw_path}; break;; esac; done", check=False)
+    local = ROOT / "build" / "fb.raw"
+    local.parent.mkdir(exist_ok=True)
+    local.unlink(missing_ok=True)
+    adb("pull", raw_path, str(local), check=False)
+    if not local.exists():
+        return b""
+    raw = local.read_bytes()
+    local.unlink()
+    size = FB_W * FB_H * 4
+    if len(raw) < 2 * size + 4:
+        return b""
+    # The page after the two screens holds the y offset of the front one.
+    yoff = struct.unpack_from("<I", raw, 2 * size)[0]
+    start = min(yoff, FB_H) * FB_W * 4
+    return raw[start:start + size]
+
+
+def write_png(path: Path, rgbx: bytes) -> None:
+    rgb = bytearray(FB_W * FB_H * 3)
+    for c in range(3):
+        rgb[c::3] = rgbx[c::4]
+    stride = FB_W * 3
+    rows = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(FB_H))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", FB_W, FB_H, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def cmd_guest_screenshot(args) -> int:
+    """Saves what the guest currently shows as a PNG on the PC."""
+    frame = guest_frame()
+    if not frame:
+        die("no framebuffer found: is the guest running, and does adb have root?")
+    out = Path(args.out)
+    write_png(out, frame)
+    colours = len(set(frame[i:i + 3] for i in range(0, len(frame), 4 * 251)))
+    print(f"{out}: {FB_W}x{FB_H}, {colours} distinct colours in a sample of {len(frame) // (4 * 251)} pixels")
+    return 0 if colours > 1 else 1
+
+
+def cmd_guest_input(args) -> int:
+    """Sends touch or key input to the running guest, the way the app's
+    display does (nb-run input)."""
+    extra = ["input", CONTAINER, args.guest_cmd] + [str(v) for v in args.values]
+    out, code = app_exec("libnb_run.so", extra, 30, tag="input", service=True)
+    print(out, end="")
+    return 0 if code == "0" else 1
+
+
+def cmd_guest_fps(args) -> int:
+    """Counts the guest's page flips over some seconds."""
+    out, code = app_exec("libnb_run.so", ["fbinfo", CONTAINER, str(args.seconds)], args.seconds + 30, tag="fps", service=True)
+    print(out, end="")
+    return 0 if code == "0" else 1
+
+
+def guest_sh(command: str, timeout: int = 60) -> str:
+    """Output of one shell command line run in the guest."""
+    pkg = pkg_name(None)
+    tmp = f"{DEVICE_TMP}/cmd.sh"
+    local = ROOT / "build" / "cmd.sh"
+    local.parent.mkdir(exist_ok=True)
+    local.write_text(command + "\n", encoding="utf-8", newline="\n")
+    adb("push", str(local), tmp)
+    sh(f"run-as {pkg} sh -c 'cat > files/{CONTAINER}/root/data/cmd.sh' < {tmp}")
+    out, _ = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", "/data/cmd.sh"],
+                      timeout, tag="cmd", service=True)
+    return out
+
+
+def guest_input(*words) -> None:
+    app_exec("libnb_run.so", ["input", CONTAINER] + [str(w) for w in words], 30, tag="input", service=True)
+
+
+def cmd_guest_uitest(args) -> int:
+    """M4 checks that need input from outside: drives a booted guest through
+    the supervisor's host socket (what the app's display uses) and checks
+    what the guest did. Output is TAP."""
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    def focused() -> str:
+        return guest_sh("dumpsys activity activities | grep mFocusedActivity")
+
+    def wait_focus(what: str, seconds: int = 8) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if what in focused():
+                return True
+        return False
+
+    for _ in range(60):
+        if "launcher3" in focused():
+            break
+        time.sleep(1)
+    # A fresh instance, so that the list is at its top.
+    guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
+    check("settings opens", wait_focus("settings/.Settings "))
+    guest_input("tap", 360, 1090)
+    check("a tap opens the row under it (Display)", wait_focus("DisplaySettingsActivity"))
+    # The activity is focused before its window is; a key sent in between
+    # is dropped by the guest ("no window focus").
+    for _ in range(10):
+        if "DisplaySettingsActivity" in guest_sh("dumpsys window windows | grep mCurrentFocus"):
+            break
+        time.sleep(0.5)
+    time.sleep(0.5)
+    guest_input("key", 158)
+    check("the Back key returns", wait_focus("settings/.Settings "))
+
+    # Frames while a list scrolls: flips counted during two long swipes.
+    pkg = pkg_name(None)
+    before = app_exec("libnb_run.so", ["fbinfo", CONTAINER], 30, tag="fps", service=True)[0]
+    start = time.time()
+    guest_input("swipe", 360, 1100, 360, 300, 1500)
+    guest_input("swipe", 360, 300, 360, 1100, 1500)
+    elapsed = time.time() - start
+    after = app_exec("libnb_run.so", ["fbinfo", CONTAINER], 30, tag="fps", service=True)[0]
+    m0, m1 = re.search(r"frames (\d+)", before), re.search(r"frames (\d+)", after)
+    flips = int(m1.group(1)) - int(m0.group(1)) if m0 and m1 else 0
+    # The swipes themselves last 3 s; the rest of `elapsed` is start-up of
+    # the two commands, during which the list coasts or stands still.
+    print(f"# {flips} flips in {elapsed:.1f} s around 3 s of scrolling = at least {flips / elapsed:.0f} per second")
+    check("scrolling produces frames (more than 60 flips)", flips > 60)
+
+    guest_input("key", 172)
+    check("the Home key shows the launcher", wait_focus("launcher3"))
+    guest_input("swipe", 360, 1180, 360, 300, 300)
+    time.sleep(1)
+    frame = guest_frame()
+    if frame:
+        # The app drawer is a light page; the home screen a dark wallpaper.
+        sample = frame[0:len(frame):4 * 997]
+        light = sum(1 for b in sample if b > 200) / max(1, len(sample))
+        print(f"# {light:.0%} of sampled pixels are light")
+        check("a swipe up from the dock opens the app drawer", light > 0.6)
+    else:
+        print("# no framebuffer access (needs adb root): drawer check skipped")
+    guest_input("key", 172)
+    check("Home closes the drawer", wait_focus("launcher3"))
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
+def cmd_guest_boot(args) -> int:
+    """Starts the guest's init in the app sandbox, waits, shows the guest
+    kernel log and running guest processes, then stops everything."""
+    pkg = pkg_name(None)
+    log = f"files/{CONTAINER}/log/kmsg.log"
+    flags = (["--trace"] if args.trace else []) + (["--trace-binder"] if args.trace_binder else [])
+    guest_start(pkg, flags, args.seconds)
+    print("--- guest processes")
+    print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
+               "sed -E 's#[^ ]*libnb_loader(_32)?\\.so [0-9]+:##' | cut -c1-150", check=False).rstrip())
+    print("--- kmsg.log")
+    out = sh(f"run-as {pkg} cat {log}", check=False)
+    lines = out.splitlines()
+    print("\n".join(lines if args.all else lines[-args.lines:]))
+    print("--- runner output")
+    print(sh(f"run-as {pkg} cat files/test-out/boot.out", check=False).rstrip()[-args.out:])
+    if not args.keep:
+        guest_stop(pkg)
+    return 0
+
+
+def cmd_guest_sh(_args) -> int:
+    """Interactive guest shell. Uses run-as, so the SELinux domain is
+    runas_app rather than untrusted_app; use `guest run` for faithful tests."""
+    pkg = pkg_name(None)
+    nd = native_dir(pkg)
+    return run([adb_path(), "shell", "-t", f"run-as {pkg} {nd}/libnb_run.so run files/{CONTAINER} "
+                f"-- /system/bin/sh"], check=False).returncode
+
+
+def cmd_test(args) -> int:
+    modes = ["shell", "app"] if args.mode == "both" else [args.mode]
+    abis = list(ABIS) if args.abi == "both" else [args.abi]
+    all_ok = True
+    for mode in modes:
+        for abi in abis:
+            if mode == "shell":
+                text, code = run_shell_mode(args.program, abi, args.extra, args.timeout)
+            else:
+                text, code = run_app_mode(args.program, abi, args.extra, args.timeout,
+                                          args.target_sdk, args.service)
+            label = f"{args.program} [{mode}/{abi}" + \
+                    (f"/t{args.target_sdk}]" if args.target_sdk and mode == "app" else "]")
+            all_ok &= report(label, text, code)
+    return 0 if all_ok else 1
+
+
+# --------------------------------------------------------------------------
+# rootfs (development images, never redistributed)
+# --------------------------------------------------------------------------
+
+# AOSP emulator system images from Google's SDK repository. They are under the
+# Android SDK licence: usable locally for development, not redistributable.
+SYS_IMG_URL = "https://dl.google.com/android/repository/sys-img/android/{name}.zip"
+SYS_IMAGES = {
+    "25": ("arm64-v8a-25_r02", "arm64-v8a"),
+}
+ROOTFS_DIR = ROOT / "rootfs"
+
+
+def cmd_rootfs_fetch(args) -> int:
+    """Download an emulator image and turn it into a rootfs tar.
+
+    The ext4 image is unpacked on the phone (root, loop mount) because that
+    preserves owners, modes and symlinks, which Windows cannot. Result:
+    rootfs/rootfs-<api>.tar on the PC and the same file in DEVICE_TMP.
+    """
+    import urllib.request
+    import zipfile
+
+    api = args.api
+    if api not in SYS_IMAGES:
+        die(f"no image known for API {api}; known: {', '.join(SYS_IMAGES)}")
+    name, subdir = SYS_IMAGES[api]
+    dl = ROOTFS_DIR / "dl"
+    dl.mkdir(parents=True, exist_ok=True)
+    zpath = dl / f"{name}.zip"
+    if not zpath.exists():
+        print(f"downloading {name}.zip ...")
+        urllib.request.urlretrieve(SYS_IMG_URL.format(name=name), zpath)
+    img_dir = dl / subdir
+    if not (img_dir / "system.img").exists():
+        with zipfile.ZipFile(zpath) as z:
+            z.extractall(dl)
+
+    dev = f"{DEVICE_TMP}/img{api}"
+    stage = f"{DEVICE_TMP}/stage{api}"
+    tar = f"{DEVICE_TMP}/rootfs-{api}.tar"
+    sh(f"mkdir -p {dev}")
+    for f in ("system.img", "ramdisk.img"):
+        print(f"pushing {f} ...")
+        adb("push", str(img_dir / f), f"{dev}/{f}", capture=False)
+    print("unpacking on device ...")
+    script = (
+        f"set -e; umount {stage}/system 2>/dev/null || true; rm -rf {stage}; mkdir -p {stage}; cd {stage}; "
+        f"gzip -dc {dev}/ramdisk.img | cpio -i 2>/dev/null; mkdir -p system; "
+        f"mount -t ext4 -o loop,ro {dev}/system.img {stage}/system; "
+        f"tar -cf {tar} -C {stage} .; "
+        f"umount {stage}/system; rm -rf {stage} {dev}; chmod 644 {tar}; ls -la {tar}"
+    )
+    print(root(script, timeout=1800))
+    out = ROOTFS_DIR / f"rootfs-{api}.tar"
+    adb("pull", tar, str(out), capture=False)
+    write_manifest(out)
+    return 0
+
+
+def write_manifest(tar_path: Path) -> None:
+    """One line per entry: type mode uid gid path [-> link target]."""
+    import tarfile
+
+    kinds = {tarfile.REGTYPE: "f", tarfile.AREGTYPE: "f", tarfile.DIRTYPE: "d",
+             tarfile.SYMTYPE: "l", tarfile.LNKTYPE: "h", tarfile.CHRTYPE: "c",
+             tarfile.BLKTYPE: "b", tarfile.FIFOTYPE: "p"}
+    counts: dict[str, int] = {}
+    out = tar_path.with_suffix(".manifest.txt")
+    with tarfile.open(tar_path) as t, open(out, "w", encoding="utf-8", newline="\n") as m:
+        for e in t:
+            k = kinds.get(e.type, "?")
+            counts[k] = counts.get(k, 0) + 1
+            link = f" -> {e.linkname}" if k in "lh" else ""
+            m.write(f"{k} {e.mode:04o} {e.uid} {e.gid} {e.name}{link}\n")
+    print(f"manifest: {out}  entries by type: {counts}")
+
+
+# --------------------------------------------------------------------------
+# misc
+# --------------------------------------------------------------------------
+
+def cmd_logcat(_args) -> int:
+    return run([adb_path(), "logcat", "-v", "threadtime"], check=False).returncode
+
+
+def cmd_shell(_args) -> int:
+    return run([adb_path(), "shell"], check=False).returncode
+
+
+def cmd_root(args) -> int:
+    print(root(" ".join(args.command), check=False), end="")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="nb.py", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
+
+    b = sub.add_parser("build")
+    b.add_argument("--target-sdk", type=int)
+    b.add_argument("--no-apk", action="store_true")
+    b.set_defaults(fn=cmd_build)
+
+    i = sub.add_parser("install")
+    i.set_defaults(fn=cmd_install)
+
+    t = sub.add_parser("test")
+    t.add_argument("program")
+    t.add_argument("--mode", choices=["shell", "app", "both"], default="both")
+    t.add_argument("--abi", choices=["arm64", "arm32", "both"], default="both")
+    t.add_argument("--target-sdk", type=int)
+    t.add_argument("--service", action="store_true",
+                   help="run through the foreground service (long tests)")
+    t.add_argument("--timeout", type=int, default=60)
+    t.add_argument("extra", nargs="*", help="arguments for the program (after --)")
+    t.set_defaults(fn=cmd_test)
+
+    rf = sub.add_parser("rootfs")
+    rfsub = rf.add_subparsers(dest="rootfs_cmd", required=True)
+    f = rfsub.add_parser("fetch")
+    f.add_argument("api")
+    f.set_defaults(fn=cmd_rootfs_fetch)
+
+    g = sub.add_parser("guest")
+    gsub = g.add_subparsers(dest="guest_cmd", required=True)
+    gs = gsub.add_parser("setup")
+    gs.add_argument("--api", default="25")
+    gs.set_defaults(fn=cmd_guest_setup)
+    gr = gsub.add_parser("run")
+    gr.add_argument("--trace", action="store_true")
+    gr.add_argument("--timeout", type=int, default=120)
+    gr.add_argument("command", nargs="+")
+    gr.set_defaults(fn=cmd_guest_run)
+    gt = gsub.add_parser("test")
+    gt.add_argument("suite")
+    gt.add_argument("--timeout", type=int, default=300)
+    gt.add_argument("--boot", type=int, nargs="?", const=14, default=0, metavar="SECONDS",
+                    help="boot the guest first and stop it afterwards (default wait: 14 s)")
+    gt.set_defaults(fn=cmd_guest_test)
+    gsub.add_parser("stop").set_defaults(fn=cmd_guest_stop)
+    for name, usage in (("tap", "X Y"), ("swipe", "X1 Y1 X2 Y2 [MS]"), ("key", "LINUX_KEY_CODE")):
+        gi = gsub.add_parser(name, help=usage)
+        gi.add_argument("values", nargs="+", type=int, metavar="N")
+        gi.set_defaults(fn=cmd_guest_input)
+    gf = gsub.add_parser("fps")
+    gf.add_argument("seconds", nargs="?", type=int, default=5)
+    gf.set_defaults(fn=cmd_guest_fps)
+    gsub.add_parser("uitest").set_defaults(fn=cmd_guest_uitest)
+    gss = gsub.add_parser("screenshot")
+    gss.add_argument("out", nargs="?", default="guest.png")
+    gss.set_defaults(fn=cmd_guest_screenshot)
+    gsc = gsub.add_parser("script")
+    gsc.add_argument("file")
+    gsc.add_argument("--timeout", type=int, default=120)
+    gsc.set_defaults(fn=cmd_guest_script)
+    gb = gsub.add_parser("boot")
+    gb.add_argument("--seconds", type=int, default=10)
+    gb.add_argument("--lines", type=int, default=60)
+    gb.add_argument("--all", action="store_true")
+    gb.add_argument("--trace", action="store_true")
+    gb.add_argument("--out", type=int, default=3000, help="characters of runner output to show")
+    gb.add_argument("--trace-binder", action="store_true", help="log every binder transaction")
+    gb.add_argument("--keep", action="store_true", help="leave the guest running")
+    gb.set_defaults(fn=cmd_guest_boot)
+    gsub.add_parser("sh").set_defaults(fn=cmd_guest_sh)
+
+    sub.add_parser("logcat").set_defaults(fn=cmd_logcat)
+    sub.add_parser("shell").set_defaults(fn=cmd_shell)
+    r = sub.add_parser("root")
+    r.add_argument("command", nargs="+")
+    r.set_defaults(fn=cmd_root)
+
+    args = ap.parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

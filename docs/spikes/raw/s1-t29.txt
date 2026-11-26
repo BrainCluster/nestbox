@@ -1,0 +1,25 @@
+--- spike_s1 [app/arm64/t29]
+# FACT target_sdk = 29
+# FACT arch = aarch64
+# FACT selinux_context = u:r:untrusted_app_29:s0:c62,c256,c512,c768
+# FACT execve_native_lib_dir = ok
+# FACT execve_app_data = FAIL exit 113 (100+errno)
+# FACT execve_system_linker_with_app_data_file = ok
+# FACT memfd_create = ok
+# FACT execve_memfd = FAIL exit 113 (100+errno)
+# FACT mmap_memfd_rx = ok
+# FACT mmap_app_data_file_rx = ok
+# FACT mmap_app_data_file_r = ok
+# FACT mprotect_app_data_file_r_to_rx = ok
+# FACT mmap_app_data_file_rw_private = ok
+# FACT mprotect_modified_file_page_to_rx (execmod) = FAIL Permission denied (os error 13)
+# FACT mmap_app_data_file_rwx_private = ok
+# FACT mmap_native_lib_rw_private = ok
+# FACT mprotect_modified_native_lib_page_to_rx (execmod) = FAIL Permission denied (os error 13)
+# FACT mmap_anon_rwx (execmem) = ok
+# FACT mprotect_anon_rw_to_rx = ok
+# FACT mprotect_anon_rx_to_rw = ok
+# FACT mprotect_anon_rw_to_rx_again = ok
+ok 1 - spike completed
+1..1
+=== spike_s1 [app/arm64/t29]: PASS 1 ok, 0 not ok

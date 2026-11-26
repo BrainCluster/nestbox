@@ -1,0 +1,305 @@
+//! Constants and wire structures shared by the loader, shim and supervisor.
+//! Must stay `no_std` and dependency-free.
+//!
+//! Specs: docs/specs/address-space.md (SP1), metadb.md (SP4).
+#![no_std]
+
+pub mod bipc;
+pub mod devipc;
+pub mod nr_arm;
+pub mod nr_arm64;
+
+/// Syscall numbers of the architecture this crate is compiled for. On
+/// non-ARM hosts (unit tests) this is the arm64 table.
+#[cfg(target_arch = "arm")]
+pub use nr_arm as nr;
+#[cfg(not(target_arch = "arm"))]
+pub use nr_arm64 as nr;
+
+pub const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+pub const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
+
+// ---------------------------------------------------------------------------
+// Zone layout (SP1 sections 1 and 2)
+// ---------------------------------------------------------------------------
+
+pub const ZONE_BASE_ARM64: u64 = 0x20_0000_0000;
+pub const ZONE_BASE_ARM: u64 = 0xBF00_0000;
+pub const ZONE_SIZE: u64 = 0x100_0000;
+
+#[cfg(target_arch = "arm")]
+pub const ZONE_BASE: usize = ZONE_BASE_ARM as usize;
+#[cfg(not(target_arch = "arm"))]
+pub const ZONE_BASE: usize = ZONE_BASE_ARM64 as usize;
+
+pub const ENTRY_TABLE_OFFSET: usize = 0x40_0000;
+pub const ENTRY_TABLE_SIZE: usize = 0x1_0000;
+pub const STATE_OFFSET: usize = 0x80_0000;
+pub const STATE_AREA_SIZE: usize = 0x10_0000;
+
+/// Value the loader stores in the guest's `AT_FLAGS` auxv entry so patched
+/// guest libraries can detect the entry table.
+pub const AT_FLAGS_NESTBOX: usize = 0x6E62;
+
+// ---------------------------------------------------------------------------
+// errno values (identical on arm and arm64)
+// ---------------------------------------------------------------------------
+
+pub mod errno {
+    pub const EPERM: i32 = 1;
+    pub const ENOENT: i32 = 2;
+    pub const EINTR: i32 = 4;
+    pub const EIO: i32 = 5;
+    pub const ENOEXEC: i32 = 8;
+    pub const EBADF: i32 = 9;
+    pub const EAGAIN: i32 = 11;
+    pub const ENOMEM: i32 = 12;
+    pub const EACCES: i32 = 13;
+    pub const EPROTONOSUPPORT: i32 = 93;
+    pub const EFAULT: i32 = 14;
+    pub const EEXIST: i32 = 17;
+    pub const ENOTDIR: i32 = 20;
+    pub const EISDIR: i32 = 21;
+    pub const EINVAL: i32 = 22;
+    pub const ERANGE: i32 = 34;
+    pub const ENAMETOOLONG: i32 = 36;
+    pub const ENOSYS: i32 = 38;
+    pub const ELOOP: i32 = 40;
+    pub const ENODATA: i32 = 61;
+}
+
+// ---------------------------------------------------------------------------
+// Process state (SP1 section 4)
+// ---------------------------------------------------------------------------
+
+pub const STATE_MAGIC: u32 = 0x4E42_5354; // "NBST"
+pub const STATE_VERSION: u32 = 1;
+pub const MAX_BINDINGS: usize = 32;
+pub const MAX_GROUPS: usize = 64;
+
+/// Longest guest or host path the shim handles, excluding the NUL.
+pub const PATH_MAX: usize = 4095;
+
+/// Length-prefixed byte string with inline storage. Not NUL-terminated.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PathBuf<const N: usize> {
+    pub len: u16,
+    pub bytes: [u8; N],
+}
+
+impl<const N: usize> PathBuf<N> {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..(self.len as usize).min(N)]
+    }
+
+    /// Stores `s`; returns false (leaving the buffer unchanged) if it does not fit.
+    pub fn set(&mut self, s: &[u8]) -> bool {
+        if s.len() > N {
+            return false;
+        }
+        self.bytes[..s.len()].copy_from_slice(s);
+        self.len = s.len() as u16;
+        true
+    }
+}
+
+pub type ShortPath = PathBuf<254>;
+pub type LongPath = PathBuf<4094>;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Binding {
+    pub guest: ShortPath,
+    pub host: ShortPath,
+    pub flags: u32,
+}
+
+pub const BINDING_READ_ONLY: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Creds {
+    pub ruid: u32,
+    pub euid: u32,
+    pub suid: u32,
+    pub fsuid: u32,
+    pub rgid: u32,
+    pub egid: u32,
+    pub sgid: u32,
+    pub fsgid: u32,
+    pub ngroups: u32,
+    pub groups: [u32; MAX_GROUPS],
+    pub securebits: u32,
+    pub cap_effective: u64,
+    pub cap_permitted: u64,
+    pub cap_inheritable: u64,
+    pub cap_bounding: u64,
+}
+
+/// Guest-visible state of SIGSYS (SP2 section 10).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SigState {
+    pub handler: u64,
+    pub flags: u64,
+    pub restorer: u64,
+    pub mask: u64,
+    pub blocked: u32,
+    pub _pad: u32,
+}
+
+pub const PROFILE_GOLDFISH: u32 = 1 << 0;
+pub const PROFILE_ANON_COPY: u32 = 1 << 4;
+pub const PROFILE_TRACE: u32 = 1 << 5;
+
+pub const COUNTER_TRAPS: usize = 0;
+pub const COUNTER_UNHANDLED: usize = 1;
+
+/// One per guest process, at `ZONE_BASE + STATE_OFFSET`. Uses only
+/// fixed-width fields so the layout is identical for arm and arm64 and can be
+/// handed from a 64-bit process to a 32-bit loader unchanged.
+#[repr(C)]
+pub struct ProcState {
+    pub magic: u32,
+    pub version: u32,
+    pub used_len: u32,
+    pub filter_installed: u32,
+    // Container configuration, written once by the supervisor.
+    pub root: ShortPath,
+    pub links: ShortPath,
+    pub loader64: ShortPath,
+    pub loader32: ShortPath,
+    pub sock_dir: ShortPath,
+    pub init_pid: i32,
+    pub profile: u32,
+    pub n_bindings: u32,
+    pub bindings: [Binding; MAX_BINDINGS],
+    // Per-process, mutable.
+    pub creds: Creds,
+    pub umask: u32,
+    pub sig: SigState,
+    pub cwd: LongPath,
+    pub exe: LongPath,
+    pub counters: [u64; 16],
+}
+
+const _: () = assert!(core::mem::size_of::<ProcState>() <= STATE_AREA_SIZE);
+const _: () = assert!(core::mem::size_of::<ProcState>().is_multiple_of(8));
+const _: () = assert!(core::mem::size_of::<ShortPath>() == 256);
+const _: () = assert!(core::mem::size_of::<LongPath>() == 4096);
+const _: () = assert!(core::mem::size_of::<Creds>() == 36 + 4 * MAX_GROUPS + 4 + 32);
+
+// ---------------------------------------------------------------------------
+// File metadata xattr (SP4)
+// ---------------------------------------------------------------------------
+
+pub const META_XATTR: &core::ffi::CStr = c"user.nb";
+pub const META_LEN: usize = 20;
+pub const META_VERSION: u8 = 1;
+
+pub const META_KIND_REAL: u8 = 0;
+pub const META_KIND_CHR: u8 = 1;
+pub const META_KIND_BLK: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Meta {
+    pub kind: u8,
+    /// Permission bits including setuid, setgid and sticky (07777).
+    pub mode: u16,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u32,
+    /// 0 = report the real link count.
+    pub nlink: u32,
+}
+
+pub fn meta_encode(m: &Meta) -> [u8; META_LEN] {
+    let mut b = [0u8; META_LEN];
+    b[0] = META_VERSION;
+    b[1] = m.kind;
+    b[2..4].copy_from_slice(&(m.mode & 0o7777).to_le_bytes());
+    b[4..8].copy_from_slice(&m.uid.to_le_bytes());
+    b[8..12].copy_from_slice(&m.gid.to_le_bytes());
+    b[12..16].copy_from_slice(&m.rdev.to_le_bytes());
+    b[16..20].copy_from_slice(&m.nlink.to_le_bytes());
+    b
+}
+
+/// `None` for a wrong length or version (treated as "attribute absent").
+pub fn meta_decode(b: &[u8]) -> Option<Meta> {
+    if b.len() != META_LEN || b[0] != META_VERSION {
+        return None;
+    }
+    let u32at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    Some(Meta {
+        kind: b[1],
+        mode: u16::from_le_bytes([b[2], b[3]]) & 0o7777,
+        uid: u32at(4),
+        gid: u32at(8),
+        rdev: u32at(12),
+        nlink: u32at(16),
+    })
+}
+
+/// Mode bits the real file gets so the app can always use it (SP4 section 3).
+pub fn real_mode(guest_mode: u16, is_dir: bool) -> u16 {
+    (guest_mode & 0o777) | if is_dir { 0o700 } else { 0o600 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meta_round_trip() {
+        let m = Meta {
+            kind: META_KIND_CHR,
+            mode: 0o4755,
+            uid: 1000,
+            gid: 2000,
+            rdev: 0x103,
+            nlink: 2,
+        };
+        assert_eq!(meta_decode(&meta_encode(&m)), Some(m));
+    }
+
+    #[test]
+    fn meta_rejects_bad_input() {
+        let mut b = meta_encode(&Meta::default());
+        assert_eq!(meta_decode(&b[..19]), None);
+        b[0] = 2;
+        assert_eq!(meta_decode(&b), None);
+        assert_eq!(meta_decode(&[]), None);
+    }
+
+    #[test]
+    fn meta_masks_mode() {
+        let m = Meta {
+            mode: 0o170644,
+            ..Meta::default()
+        };
+        assert_eq!(meta_decode(&meta_encode(&m)).unwrap().mode, 0o0644);
+    }
+
+    #[test]
+    fn real_modes() {
+        assert_eq!(real_mode(0o000, false), 0o600);
+        assert_eq!(real_mode(0o750, false), 0o750);
+        assert_eq!(real_mode(0o4755, false), 0o755);
+        assert_eq!(real_mode(0o000, true), 0o700);
+        assert_eq!(real_mode(0o055, true), 0o755);
+    }
+
+    #[test]
+    fn pathbuf_set() {
+        let mut p = ShortPath {
+            len: 0,
+            bytes: [0; 254],
+        };
+        assert!(p.set(b"/system"));
+        assert_eq!(p.as_bytes(), b"/system");
+        assert!(!p.set(&[b'a'; 255]));
+        assert_eq!(p.as_bytes(), b"/system");
+    }
+}

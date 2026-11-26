@@ -1,0 +1,255 @@
+# SP7a — Display and input (software path)
+
+Status: implemented for M4 (2026-11-26).
+Code: `runtime/nb-abi/src/devipc.rs` (constants and structs),
+`runtime/nb-shim/src/fbdev.rs`, `runtime/nb-shim/src/dev.rs`,
+`runtime/nb-supervisor/src/devhub.rs`, `inputenc.rs`, `hostcli.rs`,
+`app/src/main/java/org/nestbox/app/GuestLink.kt`, `DisplayActivity.kt`,
+`InputEncoder.kt`.
+
+This is the path that exists: the guest renders in software into an
+emulated framebuffer, and the app shows that memory. The GPU path of the
+original plan (cards S6, G2–G4) would replace the display half and keep
+the input half.
+
+## 1. Parts
+
+```
+guest surfaceflinger ──mmap──► framebuffer memfd ◄──mmap── app DisplayActivity
+        │ FBIOPUT_VSCREENINFO            ▲ owns                   │ touch, keys
+        ▼ (shim writes the trailer)      │                        ▼
+guest EventHub ◄── run/dev ───────── supervisor ◄──────────── run/host
+   reads /dev/input/event0            (DevHub)
+```
+
+The supervisor creates the memfd at start. Nothing but pixels and input
+events crosses between the app and the guest; there is no AIDL yet (SP7
+proper, with the container manager in M5).
+
+## 2. Framebuffer memfd
+
+Name `nb-fb0`. Layout, for mode W×H (720×1280, fixed for now):
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | W·H·4 | screen 0, rows top to bottom, pixels R, G, B, X |
+| W·H·4 | W·H·4 | screen 1 |
+| `smem_len` = 2·W·H·4 | 4096 | trailer page |
+
+Trailer (`FbTrailer`, little-endian):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `yoffset`: first line of the front screen, 0 or H |
+| 4 | u32 | `frames`: page flips so far, wraps |
+
+The shim writes the trailer on every `FBIOPUT_VSCREENINFO` or
+`FBIOPAN_DISPLAY` (syscalls.md section 15.1). Only surfaceflinger flips.
+A reader copies the front screen when `frames` has changed. It may see a
+torn frame if the guest flips twice during the copy; with a 2 ms copy and
+a guest that flips at most 60 times a second this has not been observed.
+
+The fourth byte of a pixel is padding. Readers must not treat it as alpha.
+
+## 3. `run/dev`: shim to supervisor
+
+`SOCK_SEQPACKET`. The first packet from the shim names the device.
+
+| First packet | Then |
+|---|---|
+| `fb0` | the supervisor answers `FbInfo` with the memfd as `SCM_RIGHTS` and closes. The shim returns that descriptor from `open("/dev/graphics/fb0")` |
+| `input0:64`, `input0:32` | the connection is a reader of the input device, with 24-byte or 16-byte `struct input_event`. The shim returns the socket itself from `open("/dev/input/event0")` |
+| anything else | closed |
+
+`FbInfo` (16 bytes, little-endian): `magic` = `0x3142464e`, `width`,
+`height`, `smem_len`.
+
+Without a supervisor (a command started with `nb-run run` and no booted
+guest) `/dev/input/event0` does not exist and each open of the framebuffer
+gets a private memfd.
+
+## 4. `run/host`: app to supervisor
+
+`SOCK_SEQPACKET`. On connect the supervisor sends `FbInfo` with the memfd
+as `SCM_RIGHTS`. Any number of clients may be connected.
+
+Every packet from the client is a sequence of 8-byte events:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | Linux event type |
+| 2 | u16 | code |
+| 4 | i32 | value |
+
+A packet should hold whole reports (ending in `EV_SYN`/`SYN_REPORT`).
+The supervisor reads everything a client has sent, stamps all of it with
+one `CLOCK_MONOTONIC` time and sends it to every reader of the input
+device, at most 64 events per packet.
+
+The kernel queues only about ten packets on a connected `SOCK_SEQPACKET`
+socket. Towards a reader whose queue is full the supervisor waits, up to
+200 ms in total, and then drops the reader's connection: a lost report can
+be the one that lifts a finger. Clients block in `send` when the
+supervisor's queue is full; the app sends from a thread of its own.
+
+## 5. The input device
+
+One device, `nestbox-input`, bus `BUS_VIRTUAL`, vendor `0x4e42`, product 1.
+Property `INPUT_PROP_DIRECT`. The guest classifies it as a multi-touch
+touch screen and a keyboard, internal, with the `Generic.kl` key layout.
+
+| Axis | Range |
+|---|---|
+| `ABS_MT_SLOT` | 0–9 |
+| `ABS_MT_TRACKING_ID` | 0–65535 |
+| `ABS_MT_POSITION_X` | 0–W−1 |
+| `ABS_MT_POSITION_Y` | 0–H−1 |
+| `ABS_MT_TOUCH_MAJOR`, `ABS_MT_PRESSURE` | 0–255 |
+
+Keys: `BTN_TOUCH`, `KEY_BACK` (158), `KEY_HOMEPAGE` (172, Android HOME),
+`KEY_APPSELECT` (580, APP_SWITCH), `KEY_MENU` (139), `KEY_POWER` (116),
+`KEY_VOLUMEUP` (115), `KEY_VOLUMEDOWN` (114).
+
+Touch reports use multitouch protocol B:
+
+- finger down: `ABS_MT_SLOT`, `ABS_MT_TRACKING_ID` (new id), position,
+  `ABS_MT_TOUCH_MAJOR` 8, `ABS_MT_PRESSURE` 128; `BTN_TOUCH` 1 if it is the
+  first finger; `SYN_REPORT`
+- move: `ABS_MT_SLOT` and the axes that changed; `SYN_REPORT`
+- finger up: `ABS_MT_SLOT`, `ABS_MT_TRACKING_ID` −1; `BTN_TOUCH` 0 if it
+  was the last finger; `SYN_REPORT`
+
+Two encoders produce them: `InputEncoder.kt` (the app; unit test
+`InputEncoderTest`) and `inputenc.rs` (`nb-run input`; unit tests in the
+file).
+
+### 5.1 ioctls (shim, `dev.rs`)
+
+Every `ioctl` whose request has type `'E'` is trapped (a masked compare in
+the seccomp filter, `Cond::ArgMaskEq`); on a descriptor that is not a
+connection to `run/dev` it is passed to the kernel.
+
+| Request | Answer |
+|---|---|
+| `EVIOCGVERSION` | `0x010001` |
+| `EVIOCGID` | bus 6, vendor `0x4e42`, product 1, version 1 |
+| `EVIOCGNAME` | `nestbox-input` |
+| `EVIOCGPHYS`, `EVIOCGUNIQ` | `ENOENT` |
+| `EVIOCGPROP` | bit `INPUT_PROP_DIRECT` |
+| `EVIOCGBIT(0)` | `EV_SYN`, `EV_KEY`, `EV_ABS` |
+| `EVIOCGBIT(EV_KEY)`, `EVIOCGBIT(EV_ABS)` | the keys and axes above |
+| `EVIOCGBIT(other)`, `EVIOCGKEY`, `EVIOCGLED`, `EVIOCGSND`, `EVIOCGSW` | all zero |
+| `EVIOCGABS(axis)` | minimum 0, maximum from the table, the rest 0 |
+| `EVIOCGRAB`, `EVIOCREVOKE`, `EVIOCSCLOCKID` | 0 (the clock is always monotonic) |
+| any other write request | `EINVAL` |
+
+`read`, `poll` and `epoll` are the socket's own. What the guest writes to
+the device is read and dropped by the supervisor.
+
+## 6. The app's display
+
+`DisplayActivity` connects in `onStart` and disconnects in `onStop`; the
+guest keeps running and drawing meanwhile. Before disconnecting it lifts
+all fingers.
+
+A `HandlerThread` with its own `Choreographer` callback checks `frames`
+every host vsync. When it changed, the front screen is copied into an
+`ARGB_8888` bitmap marked as having no alpha and drawn with a hardware
+canvas into the `SurfaceView`, scaled to the largest centred rectangle
+with the guest's aspect ratio. Touch positions are mapped back through the
+same rectangle and clamped to the guest's screen.
+
+Below the picture are three buttons for the guest's Back, Home and
+Recents keys. The phone's own Back and volume keys also go to the guest.
+
+Debuggable builds draw a statistics line (guest flips per second, frames
+shown, host time per frame) and log it with tag `Nestbox`.
+
+## 7. Measurements (POCO F3, 2026-11-26)
+
+| What | Result |
+|---|---|
+| Host cost per shown frame (copy and draw) | 2–3 ms |
+| Scrolling the guest's Settings list | 58–60 flips per second |
+| Opening the launcher's app drawer | 48 flips per second |
+| Idle screen | 0 flips: nothing is copied or drawn |
+| Touch, guest side | reports arrive 16 ms apart, as sent |
+
+## 8. Not done
+
+- Mode is fixed at 720×1280, 320 dpi; no rotation; no resize.
+- No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
+  timer, so guest and host frames beat against each other.
+- In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
+  start. GPU mode (section 9) is the default from the app.
+- No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
+
+## 9. GPU rendering
+
+Code: `renderer/` (see its README), `runtime/nb-supervisor/src/gfpipe.rs`,
+`app/src/main/java/org/nestbox/app/Renderer.kt`.
+
+```
+guest process ── libGLESv2_emulation ──► /dev/goldfish_pipe "pipe:opengles"
+                                              │ stream socket
+                              supervisor ─────┤ names the service, then hands
+                                              │ the socket over (SCM_RIGHTS)
+app process: Renderer ◄── run/gl ─────────────┘
+   one thread per guest connection decodes GLES 1/2 and render-control
+   calls onto the phone's GPU; posted frames go to the display Surface
+```
+
+### 9.1 Choosing the mode
+
+`nb-run run --boot --gpu` puts `qemu.gles=1` on the guest's kernel command
+line (`ro.kernel.qemu.gles`), which makes the guest's EGL loader pick the
+emulation libraries and `gralloc.ranchu` use host color buffers. Without
+the flag the guest renders in software as in sections 2 to 6.
+
+`VmService` passes `--gpu` unless its start intent carries `gpu=false` or
+`Renderer.start` fails. A running guest is in GPU mode when `run/gl`
+exists.
+
+### 9.2 `run/gl`
+
+`SOCK_SEQPACKET`, one client: the renderer (a new connection replaces the
+old one). The renderer sends nothing. For each guest connection to the
+pipe service `opengles` the supervisor sends a one-byte packet with the
+connection's descriptor as `SCM_RIGHTS` and closes its own copy; guest and
+renderer then talk directly over that stream socket. Connections that
+arrive before the renderer has connected wait in a queue, so the order of
+starting the two does not matter.
+
+The supervisor reads the service name and not a byte more: what follows
+(four bytes of client flags, then the command stream) belongs to the
+renderer.
+
+### 9.3 In the app
+
+`Renderer.start(width, height)` loads `libnbrender.so` and creates the
+renderer's framebuffer (an EGL display and a pbuffer context on the
+phone's GPU) once per process. `Renderer.connect(run/gl)` starts the
+thread that receives guest connections; each is passed to
+`nativeAddClient`, which serves it on a thread of its own until the guest
+closes it.
+
+`DisplayActivity` gives the renderer its `SurfaceView`'s `Surface` when
+the surface exists and takes it away when it is destroyed. The guest keeps
+rendering either way; a new surface gets the last posted frame at once.
+The surface view has the guest's aspect ratio and the renderer scales the
+guest's frame to the surface's own size, so the picture is at the phone's
+resolution scaled from 720×1280.
+
+Input is unchanged (sections 4 and 5).
+
+### 9.4 What the guest is told
+
+GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL
+extensions, EGL 1.4 with `EGL_KHR_image_base` and
+`EGL_KHR_gl_texture_2D_image`, 320 dpi, 60 Hz. The reasons are in
+`renderer/README.md`.
+
+### 9.5 Not done
+
+Frame-rate measurement, vsync from the host, screenshots and the UI test's
+drawer check in this mode (cards G10, G11); GLES 1 (G9); GLES 3.

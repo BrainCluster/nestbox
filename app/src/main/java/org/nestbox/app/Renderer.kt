@@ -1,0 +1,116 @@
+package org.nestbox.app
+
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import android.view.Surface
+import java.io.File
+import java.io.IOException
+import kotlin.concurrent.thread
+
+/**
+ * The GPU renderer (renderer/, libnbrender.so): replays the guest's
+ * OpenGL ES calls on the phone's GPU.
+ *
+ * It lives in the app's process for as long as the process does. The
+ * supervisor sends it one descriptor per guest GL connection over the
+ * container's `gl` socket (docs/specs/display-input.md section 9).
+ */
+object Renderer {
+    private const val TAG = "NestboxGL"
+
+    @Volatile
+    var started = false
+        private set
+
+    @Volatile
+    private var feeder: Thread? = null
+
+    @Volatile
+    private var feederSocket: LocalSocket? = null
+
+    private external fun nativeStart(width: Int, height: Int): Boolean
+    private external fun nativeAddClient(fd: Int): Boolean
+    private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int): Boolean
+    private external fun nativeRepaint()
+
+    /** Loads and starts the renderer. False if this phone cannot run it. */
+    @Synchronized
+    fun start(width: Int, height: Int): Boolean {
+        if (started) return true
+        started = try {
+            System.loadLibrary("nbrender")
+            nativeStart(width, height)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.e(TAG, "renderer library missing", e)
+            false
+        }
+        return started
+    }
+
+    /**
+     * Serves the guest whose supervisor listens on [glSocket], until
+     * [disconnect]. Waits for the socket to appear: the supervisor creates
+     * it a moment after it starts.
+     */
+    @Synchronized
+    fun connect(glSocket: File) {
+        disconnect()
+        feeder = thread(name = "nb-gl-feeder") {
+            val me = Thread.currentThread()
+            var socket: LocalSocket? = null
+            while (feeder === me && socket == null) {
+                val s = LocalSocket(LocalSocket.SOCKET_SEQPACKET)
+                try {
+                    s.connect(LocalSocketAddress(glSocket.path, LocalSocketAddress.Namespace.FILESYSTEM))
+                    socket = s
+                } catch (_: IOException) {
+                    s.close()
+                    Thread.sleep(50)
+                }
+            }
+            if (socket == null) return@thread
+            feederSocket = socket
+            Log.i(TAG, "connected to the supervisor")
+            val one = ByteArray(1)
+            try {
+                while (feeder === me) {
+                    if (socket.inputStream.read(one) <= 0) break
+                    val fds = socket.ancillaryFileDescriptors ?: continue
+                    for (fd in fds) {
+                        // The native side owns the descriptor from here on. Each
+                        // connection opens with a blocking read, so not on this thread.
+                        val raw = ParcelFileDescriptor.dup(fd).detachFd()
+                        thread(name = "nb-gl-accept") { nativeAddClient(raw) }
+                    }
+                }
+            } catch (e: IOException) {
+                if (feeder === me) Log.w(TAG, "supervisor connection lost: $e")
+            } finally {
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun disconnect() {
+        feeder = null
+        try {
+            feederSocket?.close()
+        } catch (_: IOException) {
+        }
+        feederSocket = null
+    }
+
+    /** Shows the guest on [surface], or detaches the display when null. */
+    fun setSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int): Boolean =
+        started && nativeSetSurface(surface, width, height, fbWidth, fbHeight)
+
+    fun repaint() {
+        if (started) nativeRepaint()
+    }
+}

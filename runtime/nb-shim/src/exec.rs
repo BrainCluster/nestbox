@@ -1,0 +1,328 @@
+//! `execve` through the loader. Spec: syscalls.md section 5, address-space.md
+//! sections 3 and 7.
+
+use crate::elf;
+use crate::fs::{GuestPath, HostPath, R, xlate, xlate_abs};
+use crate::path;
+use crate::sys;
+use crate::sys::*;
+use nb_abi::errno::*;
+use nb_abi::{PATH_MAX, ProcState, nr};
+
+const HDR: usize = 256;
+const MAX_SCRIPT_DEPTH: usize = 4;
+
+fn err(e: i32) -> isize {
+    -(e as isize)
+}
+
+/// Reads the first bytes of a host file.
+///
+/// Also replaces `g` with the file's canonical guest path (symlinks
+/// resolved), which is what `/proc/self/exe` must report.
+fn read_head(hp: &HostPath, buf: &mut [u8; HDR], g: &mut GuestPath) -> Result<usize, isize> {
+    // SAFETY: valid NUL-terminated path and buffers.
+    unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, hp.ptr(), O_RDONLY | O_CLOEXEC);
+        if fd < 0 {
+            return Err(fd);
+        }
+        let n = sys!(nr::READ, fd, buf.as_mut_ptr(), HDR);
+
+        let mut link = [0u8; 40];
+        let mut d = [0u8; 20];
+        let digits = fmt_dec(fd as u64, &mut d);
+        let prefix = b"/proc/self/fd/";
+        link[..prefix.len()].copy_from_slice(prefix);
+        link[prefix.len()..prefix.len() + digits.len()].copy_from_slice(digits);
+        let mut host = [0u8; PATH_MAX + 1];
+        let hn = sys!(
+            nr::READLINKAT,
+            AT_FDCWD,
+            link.as_ptr(),
+            host.as_mut_ptr(),
+            host.len()
+        );
+        sys!(nr::CLOSE, fd);
+        if hn > 0 {
+            let host = &host[..hn as usize];
+            // Keep the given name for files outside the guest namespace
+            // (for example an emulated hard link's store file).
+            let root = st().root.as_bytes();
+            if host.starts_with(root)
+                && host.get(root.len()) == Some(&b'/')
+                && let Ok(len) = path::to_guest(st(), host, &mut g.buf)
+            {
+                g.len = len;
+            }
+        }
+        if n < 0 { Err(n) } else { Ok(n as usize) }
+    }
+}
+
+/// Splits a `#!` line into interpreter and optional single argument.
+fn parse_shebang(head: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let line = head.strip_prefix(b"#!")?;
+    let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
+    fn trim(s: &[u8]) -> &[u8] {
+        let a = s
+            .iter()
+            .position(|b| !b" \t\r".contains(b))
+            .unwrap_or(s.len());
+        let z = s
+            .iter()
+            .rposition(|b| !b" \t\r".contains(b))
+            .map_or(a, |i| i + 1);
+        &s[a..z]
+    }
+    let line = trim(line);
+    if line.is_empty() {
+        return None;
+    }
+    match line.iter().position(|b| b" \t".contains(b)) {
+        Some(i) => {
+            let arg = trim(&line[i..]);
+            Some((&line[..i], if arg.is_empty() { None } else { Some(arg) }))
+        }
+        None => Some((line, None)),
+    }
+}
+
+/// Bump allocator over one anonymous mapping, used to build the new argv.
+struct Arena {
+    base: usize,
+    len: usize,
+    used: usize,
+}
+
+impl Arena {
+    fn new(len: usize) -> Result<Self, isize> {
+        let len = (len + 4095) & !4095;
+        // SAFETY: fresh anonymous mapping.
+        let p = unsafe {
+            mmap(
+                0,
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p < 0 {
+            Err(p)
+        } else {
+            Ok(Self {
+                base: p as usize,
+                len,
+                used: 0,
+            })
+        }
+    }
+    fn alloc(&mut self, n: usize) -> *mut u8 {
+        let n = (n + 15) & !15;
+        debug_assert!(self.used + n <= self.len);
+        let p = (self.base + self.used) as *mut u8;
+        self.used += n;
+        p
+    }
+    fn cstr(&mut self, parts: &[&[u8]]) -> *const u8 {
+        let n: usize = parts.iter().map(|p| p.len()).sum();
+        let dst = self.alloc(n + 1);
+        let mut o = 0;
+        for p in parts {
+            // SAFETY: dst has n + 1 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), dst.add(o), p.len()) };
+            o += p.len();
+        }
+        // SAFETY: within the allocation.
+        unsafe { *dst.add(n) = 0 };
+        dst
+    }
+    fn free(self) {
+        // SAFETY: unmapping our own mapping.
+        unsafe { sys!(nr::MUNMAP, self.base, self.len) };
+    }
+}
+
+/// Creates the state memfd for a new program image (SP1 sections 3 and 4).
+/// The live state is not modified, because a `vfork` child shares it with
+/// its parent.
+fn state_memfd(exe: &[u8]) -> Result<i32, isize> {
+    // SAFETY: plain syscalls on our own memory.
+    unsafe {
+        let fd = sys!(nr::MEMFD_CREATE, c"nb-state".as_ptr(), 0);
+        if fd < 0 {
+            return Err(fd);
+        }
+        let size = core::mem::size_of::<ProcState>();
+        let w = sys!(nr::WRITE, fd, st() as *const ProcState, size);
+        if w != size as isize {
+            sys!(nr::CLOSE, fd);
+            return Err(err(EIO));
+        }
+        // Patch the `exe` field in the copy.
+        let off = core::mem::offset_of!(ProcState, exe);
+        let mut field = st().exe;
+        field.set(exe);
+        let p = &field as *const _ as *const u8;
+        let w = sys!(
+            nr::PWRITE64,
+            fd,
+            p,
+            core::mem::size_of_val(&field),
+            pwrite_off_lo(off),
+            off,
+            0
+        );
+        if w < 0 {
+            sys!(nr::CLOSE, fd);
+            return Err(w);
+        }
+        Ok(fd as i32)
+    }
+}
+
+// pwrite64 takes a 64-bit offset: one register on arm64, an aligned register
+// pair (r4, r5) preceded by a pad (r3) on arm32.
+#[cfg(target_arch = "aarch64")]
+fn pwrite_off_lo(off: usize) -> usize {
+    off
+}
+#[cfg(target_arch = "arm")]
+fn pwrite_off_lo(_off: usize) -> usize {
+    0
+}
+
+/// # Safety
+/// `p`, `argv` and `envp` must be valid per the `execve` contract.
+pub unsafe fn execve(
+    dirfd: i32,
+    p: *const u8,
+    argv: *const *const u8,
+    envp: *const *const u8,
+) -> R {
+    let (mut hp, mut g) = (HostPath::new(), GuestPath::new());
+    // SAFETY: forwarded.
+    unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
+
+    // Resolve `#!` chains. `script_args` collects, innermost last, what must be
+    // inserted before the original arguments.
+    let mut head = [0u8; HDR];
+    let mut interp_store = [[0u8; HDR]; MAX_SCRIPT_DEPTH];
+    let mut inserted: [(usize, usize, usize); MAX_SCRIPT_DEPTH] = [(0, 0, 0); MAX_SCRIPT_DEPTH];
+    let mut depth = 0;
+    let mut script_guest = GuestPath::new();
+    let is64 = loop {
+        let n = read_head(&hp, &mut head, &mut g)?;
+        if elf::is_elf(&head[..n]) {
+            match elf::parse_header(&head[..n]) {
+                Ok(h) => break h.is64,
+                Err(_) => return Err(err(ENOEXEC)),
+            }
+        }
+        let Some((interp, arg)) = parse_shebang(&head[..n]) else {
+            return Err(err(ENOEXEC));
+        };
+        if depth == MAX_SCRIPT_DEPTH {
+            return Err(err(ELOOP));
+        }
+        if interp.first() != Some(&b'/') {
+            return Err(err(ENOENT));
+        }
+        // Remember "interp [arg]" and the script's own guest path for argv.
+        let store = &mut interp_store[depth];
+        store[..interp.len()].copy_from_slice(interp);
+        let arg_len = arg.map_or(0, |a| {
+            store[interp.len()..interp.len() + a.len()].copy_from_slice(a);
+            a.len()
+        });
+        inserted[depth] = (interp.len(), arg_len, 0);
+        if depth == 0 {
+            script_guest.buf[..g.len].copy_from_slice(g.bytes());
+            script_guest.len = g.len;
+        }
+        depth += 1;
+        let norm = path::normalize(interp, &mut g.buf).map_err(err)?;
+        g.len = norm.len;
+        xlate_abs(g.bytes(), &mut hp)?;
+    };
+
+    let s = st();
+    let loader = if is64 {
+        s.loader64.as_bytes()
+    } else {
+        s.loader32.as_bytes()
+    };
+    if loader.is_empty() {
+        return Err(err(ENOEXEC));
+    }
+
+    // Count the original arguments.
+    let mut argc = 0usize;
+    if !argv.is_null() {
+        // SAFETY: argv is NULL-terminated per the execve contract.
+        while unsafe { !(*argv.add(argc)).is_null() } {
+            argc += 1;
+        }
+    }
+
+    let fd = state_memfd(g.bytes())?;
+    let word = core::mem::size_of::<usize>();
+    let mut arena =
+        match Arena::new((argc + 3 * depth + 8) * word + 3 * (PATH_MAX + 64) + depth * 2 * HDR) {
+            Ok(a) => a,
+            Err(e) => {
+                // SAFETY: closing our own fd.
+                unsafe { sys!(nr::CLOSE, fd) };
+                return Err(e);
+            }
+        };
+
+    let mut d = [0u8; 20];
+    let loader_c = arena.cstr(&[loader]);
+    let spec_c = arena.cstr(&[fmt_dec(fd as u64, &mut d), b":", g.bytes()]);
+    let new_argv = arena.alloc((argc + 2 * depth + 4) * word) as *mut *const u8;
+    let mut i = 0;
+    let mut put = |v: *const u8| {
+        // SAFETY: the array was sized for every entry written below.
+        unsafe { *new_argv.add(i) = v };
+        i += 1;
+    };
+    put(loader_c);
+    put(spec_c);
+    if depth == 0 {
+        for k in 0..argc {
+            // SAFETY: k < argc.
+            put(unsafe { *argv.add(k) });
+        }
+        if argc == 0 {
+            put(spec_c); // some argv[0] must exist; never dereferenced as a path
+        }
+    } else {
+        // Kernel rule: argv = [interp, arg?, script path, original argv[1..]],
+        // applied from the outermost script inwards.
+        for level in (0..depth).rev() {
+            let (il, al, _) = inserted[level];
+            let store = &interp_store[level];
+            put(arena.cstr(&[&store[..il]]));
+            if al > 0 {
+                put(arena.cstr(&[&store[il..il + al]]));
+            }
+        }
+        put(arena.cstr(&[script_guest.bytes()]));
+        for k in 1..argc {
+            // SAFETY: k < argc.
+            put(unsafe { *argv.add(k) });
+        }
+    }
+    put(core::ptr::null());
+
+    // SAFETY: loader path, argv and envp are valid NUL-terminated arrays.
+    let r = unsafe { sys!(nr::EXECVE, loader_c, new_argv, envp) };
+    // Only reached on failure.
+    // SAFETY: closing our own fd.
+    unsafe { sys!(nr::CLOSE, fd) };
+    arena.free();
+    Err(r)
+}

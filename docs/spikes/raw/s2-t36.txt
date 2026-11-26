@@ -1,0 +1,176 @@
+--- spike_s2 [shell/arm64]
+# FACT arch = aarch64
+# FACT status_before = NoNewPrivs:	0 Seccomp:	0
+# FACT probe_mount = errno 14 (Bad address (os error 14))
+# FACT probe_umount2 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_chroot = errno 14 (Bad address (os error 14))
+# FACT probe_pivot_root = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newns = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newuser = errno 22 (Invalid argument (os error 22))
+# FACT probe_setns = errno 9 (Bad file descriptor (os error 9))
+# FACT probe_setuid_0 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_setgid_0 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_setgroups = errno 1 (Operation not permitted (os error 1))
+# FACT probe_sethostname = errno 1 (Operation not permitted (os error 1))
+# FACT probe_swapon = errno 1 (Operation not permitted (os error 1))
+# FACT probe_init_module = errno 1 (Operation not permitted (os error 1))
+# FACT probe_mknodat_chr = errno 14 (Bad address (os error 14))
+# FACT probe_ptrace_traceme = returned success
+# FACT probe_memfd_create = returned success
+# FACT probe_userfaultfd = errno 1 (Operation not permitted (os error 1))
+# FACT probe_bpf = errno 13 (Permission denied (os error 13))
+# FACT probe_perf_event_open = errno 22 (Invalid argument (os error 22))
+# FACT probe_setpriority_neg = returned success
+# FACT probe_capset = errno 14 (Bad address (os error 14))
+# FACT probe_acct = errno 38 (Function not implemented (os error 38))
+# FACT probe_settimeofday = errno 14 (Bad address (os error 14))
+# FACT probe_syslog = errno 13 (Permission denied (os error 13))
+# FACT getppid_direct = 210 ns/call
+# FACT sigaction_sigsys = ok
+# FACT prctl_no_new_privs = ok
+# FACT prctl_set_seccomp_filter = ok
+ok 1 - second seccomp filter can be installed
+# FACT status_after = NoNewPrivs:	1 Seccomp:	2
+ok 2 - trapped call returns the handler's value
+ok 3 - call from the allowed IP range is not trapped
+# FACT getppid_trapped = 1006 ns/call
+# FACT getppid_allowed_by_ip_range = 123 ns/call
+# FACT trap_overhead = 797 ns
+# FACT platform_trapped_setuid_with_handler = FAIL Operation not permitted (os error 1)
+ok 4 - filter and handler apply to new threads
+ok 5 - filter and handler survive fork
+# FACT trap_while_sigsys_blocked = KILLED signal 31
+1..5
+=== spike_s2 [shell/arm64]: PASS 5 ok, 0 not ok
+--- spike_s2 [shell/arm32]
+# FACT arch = arm
+# FACT status_before = NoNewPrivs:	0 Seccomp:	0
+# FACT probe_mount = errno 14 (Bad address (os error 14))
+# FACT probe_umount2 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_chroot = errno 14 (Bad address (os error 14))
+# FACT probe_pivot_root = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newns = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newuser = errno 22 (Invalid argument (os error 22))
+# FACT probe_setns = errno 9 (Bad file descriptor (os error 9))
+# FACT probe_setuid_0 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_setgid_0 = errno 1 (Operation not permitted (os error 1))
+# FACT probe_setgroups = errno 1 (Operation not permitted (os error 1))
+# FACT probe_sethostname = errno 1 (Operation not permitted (os error 1))
+# FACT probe_swapon = errno 1 (Operation not permitted (os error 1))
+# FACT probe_init_module = errno 1 (Operation not permitted (os error 1))
+# FACT probe_mknodat_chr = errno 14 (Bad address (os error 14))
+# FACT probe_ptrace_traceme = returned success
+# FACT probe_memfd_create = returned success
+# FACT probe_userfaultfd = errno 1 (Operation not permitted (os error 1))
+# FACT probe_bpf = errno 13 (Permission denied (os error 13))
+# FACT probe_perf_event_open = errno 22 (Invalid argument (os error 22))
+# FACT probe_setpriority_neg = returned success
+# FACT probe_capset = errno 14 (Bad address (os error 14))
+# FACT probe_acct = errno 38 (Function not implemented (os error 38))
+# FACT probe_settimeofday = errno 14 (Bad address (os error 14))
+# FACT probe_syslog = errno 13 (Permission denied (os error 13))
+# FACT getppid_direct = 204 ns/call
+# FACT sigaction_sigsys = ok
+# FACT prctl_no_new_privs = ok
+# FACT prctl_set_seccomp_filter = ok
+ok 1 - second seccomp filter can be installed
+# FACT status_after = NoNewPrivs:	1 Seccomp:	2
+ok 2 - trapped call returns the handler's value
+ok 3 - call from the allowed IP range is not trapped
+# FACT getppid_trapped = 1038 ns/call
+# FACT getppid_allowed_by_ip_range = 128 ns/call
+# FACT trap_overhead = 834 ns
+# FACT platform_trapped_setuid_with_handler = FAIL Operation not permitted (os error 1)
+ok 4 - filter and handler apply to new threads
+ok 5 - filter and handler survive fork
+# FACT trap_while_sigsys_blocked = KILLED signal 31
+1..5
+=== spike_s2 [shell/arm32]: PASS 5 ok, 0 not ok
+--- spike_s2 [app/arm64]
+# FACT arch = aarch64
+# FACT status_before = NoNewPrivs:	0 Seccomp:	2
+# FACT probe_mount = KILLED signal 31
+# FACT probe_umount2 = KILLED signal 31
+# FACT probe_chroot = KILLED signal 31
+# FACT probe_pivot_root = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newns = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newuser = errno 22 (Invalid argument (os error 22))
+# FACT probe_setns = errno 9 (Bad file descriptor (os error 9))
+# FACT probe_setuid_0 = KILLED signal 31
+# FACT probe_setgid_0 = KILLED signal 31
+# FACT probe_setgroups = KILLED signal 31
+# FACT probe_sethostname = KILLED signal 31
+# FACT probe_swapon = KILLED signal 31
+# FACT probe_init_module = KILLED signal 31
+# FACT probe_mknodat_chr = errno 14 (Bad address (os error 14))
+# FACT probe_ptrace_traceme = returned success
+# FACT probe_memfd_create = returned success
+# FACT probe_userfaultfd = errno 1 (Operation not permitted (os error 1))
+# FACT probe_bpf = errno 13 (Permission denied (os error 13))
+# FACT probe_perf_event_open = errno 22 (Invalid argument (os error 22))
+# FACT probe_setpriority_neg = returned success
+# FACT probe_capset = errno 14 (Bad address (os error 14))
+# FACT probe_acct = KILLED signal 31
+# FACT probe_settimeofday = KILLED signal 31
+# FACT probe_syslog = KILLED signal 31
+# FACT getppid_direct = 353 ns/call
+# FACT sigaction_sigsys = ok
+# FACT prctl_no_new_privs = ok
+# FACT prctl_set_seccomp_filter = ok
+ok 1 - second seccomp filter can be installed
+# FACT status_after = NoNewPrivs:	1 Seccomp:	2
+ok 2 - trapped call returns the handler's value
+ok 3 - call from the allowed IP range is not trapped
+# FACT getppid_trapped = 3972 ns/call
+# FACT getppid_allowed_by_ip_range = 389 ns/call
+# FACT trap_overhead = 3618 ns
+# FACT platform_trapped_setuid_with_handler = handled by our SIGSYS handler
+ok 4 - filter and handler apply to new threads
+ok 5 - filter and handler survive fork
+# FACT trap_while_sigsys_blocked = KILLED signal 31
+1..5
+=== spike_s2 [app/arm64]: PASS 5 ok, 0 not ok
+--- spike_s2 [app/arm32]
+# FACT arch = arm
+# FACT status_before = NoNewPrivs:	0 Seccomp:	2
+# FACT probe_mount = KILLED signal 31
+# FACT probe_umount2 = KILLED signal 31
+# FACT probe_chroot = KILLED signal 31
+# FACT probe_pivot_root = KILLED signal 31
+# FACT probe_unshare_newns = errno 1 (Operation not permitted (os error 1))
+# FACT probe_unshare_newuser = errno 22 (Invalid argument (os error 22))
+# FACT probe_setns = errno 9 (Bad file descriptor (os error 9))
+# FACT probe_setuid_0 = KILLED signal 31
+# FACT probe_setgid_0 = KILLED signal 31
+# FACT probe_setgroups = KILLED signal 31
+# FACT probe_sethostname = KILLED signal 31
+# FACT probe_swapon = KILLED signal 31
+# FACT probe_init_module = KILLED signal 31
+# FACT probe_mknodat_chr = errno 14 (Bad address (os error 14))
+# FACT probe_ptrace_traceme = returned success
+# FACT probe_memfd_create = returned success
+# FACT probe_userfaultfd = errno 1 (Operation not permitted (os error 1))
+# FACT probe_bpf = errno 13 (Permission denied (os error 13))
+# FACT probe_perf_event_open = errno 22 (Invalid argument (os error 22))
+# FACT probe_setpriority_neg = returned success
+# FACT probe_capset = errno 14 (Bad address (os error 14))
+# FACT probe_acct = KILLED signal 31
+# FACT probe_settimeofday = KILLED signal 31
+# FACT probe_syslog = KILLED signal 31
+# FACT getppid_direct = 362 ns/call
+# FACT sigaction_sigsys = ok
+# FACT prctl_no_new_privs = ok
+# FACT prctl_set_seccomp_filter = ok
+ok 1 - second seccomp filter can be installed
+# FACT status_after = NoNewPrivs:	1 Seccomp:	2
+ok 2 - trapped call returns the handler's value
+ok 3 - call from the allowed IP range is not trapped
+# FACT getppid_trapped = 4986 ns/call
+# FACT getppid_allowed_by_ip_range = 394 ns/call
+# FACT trap_overhead = 4624 ns
+# FACT platform_trapped_setuid_with_handler = handled by our SIGSYS handler
+ok 4 - filter and handler apply to new threads
+ok 5 - filter and handler survive fork
+# FACT trap_while_sigsys_blocked = KILLED signal 31
+1..5
+=== spike_s2 [app/arm32]: PASS 5 ok, 0 not ok

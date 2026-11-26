@@ -1,0 +1,338 @@
+//! Unix-domain socket address translation. Spec: paths.md section 8.
+//!
+//! Outgoing addresses (`bind`, `connect`, `sendto`) are rewritten, and so
+//! are the ones `getsockname` and `getpeername` report. Addresses reported
+//! by `accept` and `recvfrom` still show host paths; see syscalls.md
+//! section 12.
+
+use crate::fs::{GuestPath, HostPath, R, xlate};
+use crate::sys;
+use crate::sys::*;
+use nb_abi::errno::*;
+use nb_abi::nr;
+
+const AF_UNIX: u16 = 1;
+const SUN_PATH: usize = 108;
+const O_PATH: u32 = 0o10000000;
+
+/// `struct sockaddr_un`.
+#[repr(C)]
+struct SockaddrUn {
+    family: u16,
+    path: [u8; SUN_PATH],
+}
+
+/// A rewritten address plus the directory fd that must stay open while it is used.
+struct Rewritten {
+    addr: SockaddrUn,
+    len: usize,
+    dirfd: isize,
+}
+
+impl Rewritten {
+    fn close(&self) {
+        if self.dirfd >= 0 {
+            // SAFETY: closing an fd this module opened.
+            unsafe { sys!(nr::CLOSE, self.dirfd) };
+        }
+    }
+}
+
+/// Translates a pathname `AF_UNIX` address. Returns `None` when the address
+/// is not one (other family, abstract or unnamed) and must pass unchanged.
+///
+/// # Safety
+/// `addr` must be readable for `len` bytes.
+unsafe fn rewrite(addr: *const u8, len: usize) -> Result<Option<Rewritten>, isize> {
+    if addr.is_null() || len < 3 || len > core::mem::size_of::<SockaddrUn>() {
+        return Ok(None);
+    }
+    // SAFETY: at least 3 readable bytes.
+    let family = unsafe { addr.cast::<u16>().read_unaligned() };
+    // SAFETY: as above.
+    if family != AF_UNIX || unsafe { *addr.add(2) } == 0 {
+        return Ok(None);
+    }
+    // The guest path is not necessarily NUL-terminated inside `len`.
+    let mut guest = [0u8; SUN_PATH + 1];
+    // SAFETY: len was bounded above.
+    let raw = unsafe { core::slice::from_raw_parts(addr.add(2), len - 2) };
+    let n = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    guest[..n].copy_from_slice(&raw[..n]);
+
+    let (mut hp, mut g) = (HostPath::new(), GuestPath::new());
+    // SAFETY: guest is a NUL-terminated local buffer.
+    unsafe { xlate(AT_FDCWD, guest.as_ptr(), &mut hp, &mut g)? };
+    let host = hp.bytes();
+
+    let mut out = Rewritten {
+        addr: SockaddrUn {
+            family: AF_UNIX,
+            path: [0; SUN_PATH],
+        },
+        len: 0,
+        dirfd: -1,
+    };
+    if host.len() < SUN_PATH {
+        out.addr.path[..host.len()].copy_from_slice(host);
+        out.len = 2 + host.len() + 1;
+        return Ok(Some(out));
+    }
+
+    // Too long for sun_path: address the socket through its directory's fd.
+    let slash = host.iter().rposition(|&b| b == b'/').unwrap_or(0);
+    let (dir, base) = (&host[..slash.max(1)], &host[slash + 1..]);
+    let mut dirz = [0u8; nb_abi::PATH_MAX + 264];
+    dirz[..dir.len()].copy_from_slice(dir);
+    // SAFETY: dirz is NUL-terminated.
+    let dfd = unsafe {
+        sys!(
+            nr::OPENAT,
+            AT_FDCWD,
+            dirz.as_ptr(),
+            O_PATH | O_DIRECTORY | O_CLOEXEC
+        )
+    };
+    if dfd < 0 {
+        return Err(dfd);
+    }
+    let mut d = [0u8; 20];
+    let digits = fmt_dec(dfd as u64, &mut d);
+    let prefix = b"/proc/self/fd/";
+    let total = prefix.len() + digits.len() + 1 + base.len();
+    if total >= SUN_PATH {
+        // SAFETY: closing the fd opened above.
+        unsafe { sys!(nr::CLOSE, dfd) };
+        return Err(-(ENAMETOOLONG as isize));
+    }
+    let p = &mut out.addr.path;
+    p[..prefix.len()].copy_from_slice(prefix);
+    let mut o = prefix.len();
+    p[o..o + digits.len()].copy_from_slice(digits);
+    o += digits.len();
+    p[o] = b'/';
+    p[o + 1..o + 1 + base.len()].copy_from_slice(base);
+    out.len = 2 + total + 1;
+    out.dirfd = dfd;
+    Ok(Some(out))
+}
+
+/// `bind` / `connect` (address at `a[1]`, length at `a[2]`) and `sendto`
+/// (address at `a[4]`, length at `a[5]`).
+///
+/// # Safety
+/// Guest pointers must be valid per the syscall's contract.
+pub unsafe fn with_addr(n: u32, a: &[usize; 6], idx: usize) -> R {
+    // SAFETY: forwarded.
+    match unsafe { rewrite(a[idx] as *const u8, a[idx + 1])? } {
+        None => Ok(unsafe { raw(n as usize, a) }),
+        Some(rw) => {
+            let mut b = *a;
+            b[idx] = &rw.addr as *const SockaddrUn as usize;
+            b[idx + 1] = rw.len;
+            // SAFETY: the rewritten address outlives the call.
+            let r = unsafe { raw(n as usize, &b) };
+            rw.close();
+            Ok(r)
+        }
+    }
+}
+
+/// `getsockname` / `getpeername`: a pathname address inside the container
+/// is reported as the guest path. (Zygote compares its socket's name with
+/// `/dev/socket/zygote` before every fork.)
+///
+/// # Safety
+/// Guest pointers must be valid per the syscall's contract.
+pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
+    let (addr, lenp) = (a[1] as *mut u8, a[2] as *mut u32);
+    if addr.is_null() || lenp.is_null() {
+        // SAFETY: the guest's own call, unchanged.
+        return unsafe { raw(n as usize, a) };
+    }
+    // SAFETY: the guest passed a readable length.
+    let cap = unsafe { lenp.read_unaligned() } as usize;
+    // SAFETY: the guest's own call, unchanged.
+    let r = unsafe { raw(n as usize, a) };
+    // SAFETY: the kernel wrote the full length of the address.
+    let full = unsafe { lenp.read_unaligned() } as usize;
+    if r != 0 || full < 4 || full > cap || full > core::mem::size_of::<SockaddrUn>() {
+        return r;
+    }
+    // SAFETY: the kernel filled `full` bytes at addr.
+    let bytes = unsafe { core::slice::from_raw_parts(addr, full) };
+    if u16::from_ne_bytes([bytes[0], bytes[1]]) != AF_UNIX || bytes[2] != b'/' {
+        return r;
+    }
+    let host = &bytes[2..];
+    let host = &host[..host.iter().position(|&b| b == 0).unwrap_or(host.len())];
+    let mut out = [0u8; nb_abi::PATH_MAX + 1];
+    let Ok(len) = crate::path::to_guest(st(), host, &mut out) else {
+        return r;
+    };
+    if len < host.len() {
+        // SAFETY: the guest path is shorter than what the kernel wrote.
+        unsafe {
+            core::ptr::copy_nonoverlapping(out.as_ptr(), addr.add(2), len);
+            *addr.add(2 + len) = 0;
+            lenp.write_unaligned((2 + len + 1) as u32);
+        }
+    }
+    r
+}
+
+const AF_NETLINK: u16 = 16;
+const SOCK_DGRAM: usize = 2;
+const SOL_SOCKET: usize = 1;
+const SO_DOMAIN: usize = 39;
+const NETLINK_SELINUX: usize = 7;
+const NETLINK_AUDIT: usize = 9;
+const NETLINK_KOBJECT_UEVENT: usize = 15;
+
+/// `socket(AF_NETLINK, ...)`. Kernel-event protocols an app may not open are
+/// replaced by an unconnected unix datagram socket, which never becomes
+/// readable (SP2 section 6). Other protocols pass through.
+///
+/// # Safety
+/// None; kept `unsafe` for uniformity with the other handlers.
+pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
+    // SAFETY: plain syscalls.
+    unsafe {
+        match a[2] {
+            NETLINK_KOBJECT_UEVENT | NETLINK_SELINUX | NETLINK_AUDIT => {
+                // Keep the guest's SOCK_CLOEXEC / SOCK_NONBLOCK flags.
+                sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
+            }
+            _ => {
+                // Protocols the app may not open at all (netfilter, nflog,
+                // ...) get the same stand-in.
+                let r = raw(nr::SOCKET as usize, a);
+                if r == -(EACCES as isize)
+                    || r == -(EPERM as isize)
+                    || r == -(EPROTONOSUPPORT as isize)
+                {
+                    sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
+                } else {
+                    r
+                }
+            }
+        }
+    }
+}
+
+/// `bind` with a netlink address on a real netlink socket. An app may open
+/// a route socket but not bind it; the guest's `netd` treats that as fatal.
+/// Report success. The socket still works for requests; no multicast events
+/// arrive on it.
+///
+/// The socket must end up with an address all the same: `ip` compares the
+/// port id of each reply with what `getsockname` reported after `bind`, and
+/// waits forever if they differ. Connecting to the kernel (port 0) makes
+/// the kernel assign one, exactly as a bind with port 0 would.
+///
+/// # Safety
+/// `a` holds the guest's `bind` arguments.
+pub unsafe fn bind(a: &[usize; 6]) -> R {
+    // SAFETY: forwarded.
+    let r = unsafe { with_addr(nr::BIND, a, 1)? };
+    let addr = a[1] as *const u8;
+    if (r == -(EACCES as isize) || r == -(EPERM as isize))
+        && !addr.is_null()
+        && a[2] >= 2
+        // SAFETY: at least 2 readable bytes.
+        && unsafe { addr.cast::<u16>().read_unaligned() } == AF_NETLINK
+    {
+        let kernel = [AF_NETLINK as u32, 0, 0];
+        // SAFETY: valid 12-byte struct sockaddr_nl.
+        unsafe { sys!(nr::CONNECT, a[0], kernel.as_ptr(), 12usize) };
+        return Ok(0);
+    }
+    Ok(r)
+}
+
+/// True if the guest is binding a netlink address on one of our stand-in
+/// sockets; such a bind is reported as successful.
+///
+/// # Safety
+/// `addr` must be readable for `len` bytes.
+pub unsafe fn is_fake_netlink_bind(fd: i32, addr: *const u8, len: usize) -> bool {
+    if addr.is_null() || len < 2 {
+        return false;
+    }
+    // SAFETY: at least 2 readable bytes; getsockopt writes to local variables.
+    unsafe {
+        if addr.cast::<u16>().read_unaligned() != AF_NETLINK {
+            return false;
+        }
+        let mut domain = 0i32;
+        let mut size = 4u32;
+        let r = sys!(
+            nr::GETSOCKOPT,
+            fd,
+            SOL_SOCKET,
+            SO_DOMAIN,
+            &mut domain as *mut i32,
+            &mut size as *mut u32
+        );
+        r == 0 && domain == AF_UNIX as i32
+    }
+}
+
+const SO_PEERCRED: usize = 17;
+
+/// Reads the virtual credentials of another guest process straight from its
+/// state area, which sits at a fixed address in every guest process (SP1).
+fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
+    let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
+    let size = core::mem::size_of::<nb_abi::Creds>();
+    let offset = nb_abi::STATE_OFFSET + core::mem::offset_of!(nb_abi::ProcState, creds);
+    // The peer may be a 64-bit or a 32-bit process.
+    for base in [nb_abi::ZONE_BASE_ARM64, nb_abi::ZONE_BASE_ARM] {
+        let Ok(remote_addr) = usize::try_from(base) else {
+            continue;
+        };
+        let local = [creds.as_mut_ptr() as usize, size];
+        let remote = [remote_addr + offset, size];
+        // SAFETY: valid iovecs; the kernel validates the remote range.
+        let n = unsafe {
+            sys!(
+                nr::PROCESS_VM_READV,
+                pid,
+                local.as_ptr(),
+                1,
+                remote.as_ptr(),
+                1,
+                0
+            )
+        };
+        if n == size as isize {
+            // SAFETY: fully initialised by the kernel; Creds is plain data.
+            return Some(unsafe { creds.assume_init() });
+        }
+    }
+    None
+}
+
+/// `getsockopt(SO_PEERCRED)`: report the peer's guest uid and gid instead of
+/// the host app's.
+///
+/// # Safety
+/// Guest pointers must be valid per the syscall's contract.
+pub unsafe fn getsockopt(a: &[usize; 6]) -> isize {
+    // SAFETY: forwarded unchanged.
+    let r = unsafe { raw(nr::GETSOCKOPT as usize, a) };
+    if r != 0 || a[1] != SOL_SOCKET || a[2] != SO_PEERCRED || a[3] == 0 {
+        return r;
+    }
+    // struct ucred { pid_t pid; uid_t uid; gid_t gid; }
+    let ucred = a[3] as *mut u32;
+    // SAFETY: the kernel just filled the guest's buffer.
+    unsafe {
+        let pid = ucred.read_unaligned() as i32;
+        if let Some(c) = peer_creds(pid) {
+            ucred.add(1).write_unaligned(c.euid);
+            ucred.add(2).write_unaligned(c.egid);
+        }
+    }
+    r
+}

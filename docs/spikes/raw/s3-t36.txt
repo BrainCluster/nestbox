@@ -1,0 +1,196 @@
+--- spike_s3 [shell/arm64]
+# FACT statfs_type = 0xf2f52010
+# FACT name_max = 255
+# FACT symlink_relative = ok
+# FACT symlink_absolute_dangling = ok
+# FACT symlink_target_4000_bytes = ok
+# FACT hardlink = FAIL Permission denied (os error 13)
+# FACT hardlink_nlink = 1
+# FACT mkfifo = FAIL Permission denied (os error 13)
+# FACT mknod_chr_1_3 = FAIL Operation not permitted (os error 1)
+# FACT mknod_regular = ok
+# FACT setxattr_user = ok
+# FACT getxattr_user = ok
+# FACT lsetxattr_user_on_symlink = FAIL Operation not permitted (os error 1)
+# FACT setxattr_user_on_dir = ok
+# FACT unix_socket_path_fits_sun_path = true (len 26)
+# FACT unix_socket_bind = FAIL Permission denied (os error 13)
+# FACT unix_socket_listen = FAIL Invalid argument (os error 22)
+# FACT unix_socket_connect = FAIL No such file or directory (os error 2)
+# FACT unix_seqpacket_socket = ok
+# FACT unix_socket_bind_abstract = ok
+# FACT memfd_create = ok
+# FACT sendmsg_scm_rights_memfd = ok
+# FACT recvmsg_scm_rights = ok fd_received=true
+# FACT so_peercred = ok pid_matches=true
+# FACT mmap_shared_rw_data_file = ok
+# FACT sparse_1GiB_blocks_used = 0
+# FACT fallocate = ok
+# FACT flock = ok
+# FACT o_tmpfile = ok
+# FACT chown_to_self = ok
+# FACT chown_to_root = FAIL Operation not permitted (os error 1)
+# FACT chown_to_other_app_uid = FAIL Operation not permitted (os error 1)
+# FACT chmod_000 = ok
+# FACT open_after_chmod_000 = FAIL Permission denied (os error 13)
+# FACT chmod_setuid_4755 = ok
+# FACT mode_after_4755 = 4755
+# FACT uid_gid = 2000 2000
+# FACT name_255_bytes = ok
+# FACT name_256_bytes = FAIL File name too long (os error 36)
+# FACT name_with_colon_backslash = ok
+# FACT name_utf8 = ok
+# FACT case_sensitive = true
+# FACT deep_path_reached = 4011 bytes (190 levels)
+# FACT rename_over_existing = ok
+# FACT inode_stable_u64 = 181139
+ok 1 - spike completed
+1..1
+=== spike_s3 [shell/arm64]: PASS 1 ok, 0 not ok
+--- spike_s3 [shell/arm32]
+# FACT statfs_type = 0xf2f52010
+# FACT name_max = 255
+# FACT symlink_relative = ok
+# FACT symlink_absolute_dangling = ok
+# FACT symlink_target_4000_bytes = ok
+# FACT hardlink = FAIL Permission denied (os error 13)
+# FACT hardlink_nlink = 1
+# FACT mkfifo = FAIL Permission denied (os error 13)
+# FACT mknod_chr_1_3 = FAIL Operation not permitted (os error 1)
+# FACT mknod_regular = ok
+# FACT setxattr_user = ok
+# FACT getxattr_user = ok
+# FACT lsetxattr_user_on_symlink = FAIL Operation not permitted (os error 1)
+# FACT setxattr_user_on_dir = ok
+# FACT unix_socket_path_fits_sun_path = true (len 26)
+# FACT unix_socket_bind = FAIL Permission denied (os error 13)
+# FACT unix_socket_listen = FAIL Invalid argument (os error 22)
+# FACT unix_socket_connect = FAIL No such file or directory (os error 2)
+# FACT unix_seqpacket_socket = ok
+# FACT unix_socket_bind_abstract = ok
+# FACT memfd_create = ok
+# FACT sendmsg_scm_rights_memfd = ok
+# FACT recvmsg_scm_rights = ok fd_received=true
+# FACT so_peercred = ok pid_matches=true
+# FACT mmap_shared_rw_data_file = ok
+# FACT sparse_1GiB_blocks_used = 0
+# FACT fallocate = ok
+# FACT flock = ok
+# FACT o_tmpfile = ok
+# FACT chown_to_self = ok
+# FACT chown_to_root = FAIL Operation not permitted (os error 1)
+# FACT chown_to_other_app_uid = FAIL Operation not permitted (os error 1)
+# FACT chmod_000 = ok
+# FACT open_after_chmod_000 = FAIL Permission denied (os error 13)
+# FACT chmod_setuid_4755 = ok
+# FACT mode_after_4755 = 4755
+# FACT uid_gid = 2000 2000
+# FACT name_255_bytes = ok
+# FACT name_256_bytes = FAIL File name too long (os error 36)
+# FACT name_with_colon_backslash = ok
+# FACT name_utf8 = ok
+# FACT case_sensitive = true
+# FACT deep_path_reached = 4011 bytes (190 levels)
+# FACT rename_over_existing = ok
+# FACT inode_stable_u64 = 175704
+ok 1 - spike completed
+1..1
+=== spike_s3 [shell/arm32]: PASS 1 ok, 0 not ok
+--- spike_s3 [app/arm64]
+# FACT statfs_type = 0xf2f52010
+# FACT name_max = 255
+# FACT symlink_relative = ok
+# FACT symlink_absolute_dangling = ok
+# FACT symlink_target_4000_bytes = ok
+# FACT hardlink = FAIL Permission denied (os error 13)
+# FACT hardlink_nlink = 1
+# FACT mkfifo = ok
+# FACT mknod_chr_1_3 = FAIL Operation not permitted (os error 1)
+# FACT mknod_regular = ok
+# FACT setxattr_user = ok
+# FACT getxattr_user = ok
+# FACT lsetxattr_user_on_symlink = FAIL Operation not permitted (os error 1)
+# FACT setxattr_user_on_dir = ok
+# FACT unix_socket_path_fits_sun_path = true (len 42)
+# FACT unix_socket_bind = ok
+# FACT unix_socket_listen = ok
+# FACT unix_socket_connect = ok
+# FACT unix_seqpacket_socket = ok
+# FACT unix_socket_bind_abstract = ok
+# FACT memfd_create = ok
+# FACT sendmsg_scm_rights_memfd = ok
+# FACT recvmsg_scm_rights = ok fd_received=true
+# FACT so_peercred = ok pid_matches=true
+# FACT mmap_shared_rw_data_file = ok
+# FACT sparse_1GiB_blocks_used = 0
+# FACT fallocate = ok
+# FACT flock = ok
+# FACT o_tmpfile = ok
+# FACT chown_to_self = ok
+# FACT chown_to_root = FAIL Operation not permitted (os error 1)
+# FACT chown_to_other_app_uid = FAIL Operation not permitted (os error 1)
+# FACT chmod_000 = ok
+# FACT open_after_chmod_000 = FAIL Permission denied (os error 13)
+# FACT chmod_setuid_4755 = ok
+# FACT mode_after_4755 = 4755
+# FACT uid_gid = 10055 10055
+# FACT name_255_bytes = ok
+# FACT name_256_bytes = FAIL File name too long (os error 36)
+# FACT name_with_colon_backslash = ok
+# FACT name_utf8 = ok
+# FACT case_sensitive = true
+# FACT deep_path_reached = 4006 bytes (189 levels)
+# FACT rename_over_existing = ok
+# FACT inode_stable_u64 = 153456
+ok 1 - spike completed
+1..1
+=== spike_s3 [app/arm64]: PASS 1 ok, 0 not ok
+--- spike_s3 [app/arm32]
+# FACT statfs_type = 0xf2f52010
+# FACT name_max = 255
+# FACT symlink_relative = ok
+# FACT symlink_absolute_dangling = ok
+# FACT symlink_target_4000_bytes = ok
+# FACT hardlink = FAIL Permission denied (os error 13)
+# FACT hardlink_nlink = 1
+# FACT mkfifo = ok
+# FACT mknod_chr_1_3 = FAIL Operation not permitted (os error 1)
+# FACT mknod_regular = ok
+# FACT setxattr_user = ok
+# FACT getxattr_user = ok
+# FACT lsetxattr_user_on_symlink = FAIL Operation not permitted (os error 1)
+# FACT setxattr_user_on_dir = ok
+# FACT unix_socket_path_fits_sun_path = true (len 42)
+# FACT unix_socket_bind = ok
+# FACT unix_socket_listen = ok
+# FACT unix_socket_connect = ok
+# FACT unix_seqpacket_socket = ok
+# FACT unix_socket_bind_abstract = ok
+# FACT memfd_create = ok
+# FACT sendmsg_scm_rights_memfd = ok
+# FACT recvmsg_scm_rights = ok fd_received=true
+# FACT so_peercred = ok pid_matches=true
+# FACT mmap_shared_rw_data_file = ok
+# FACT sparse_1GiB_blocks_used = 0
+# FACT fallocate = ok
+# FACT flock = ok
+# FACT o_tmpfile = ok
+# FACT chown_to_self = ok
+# FACT chown_to_root = FAIL Operation not permitted (os error 1)
+# FACT chown_to_other_app_uid = FAIL Operation not permitted (os error 1)
+# FACT chmod_000 = ok
+# FACT open_after_chmod_000 = FAIL Permission denied (os error 13)
+# FACT chmod_setuid_4755 = ok
+# FACT mode_after_4755 = 4755
+# FACT uid_gid = 10055 10055
+# FACT name_255_bytes = ok
+# FACT name_256_bytes = FAIL File name too long (os error 36)
+# FACT name_with_colon_backslash = ok
+# FACT name_utf8 = ok
+# FACT case_sensitive = true
+# FACT deep_path_reached = 4006 bytes (189 levels)
+# FACT rename_over_existing = ok
+# FACT inode_stable_u64 = 177504
+ok 1 - spike completed
+1..1
+=== spike_s3 [app/arm32]: PASS 1 ok, 0 not ok

@@ -1,0 +1,24 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+.kotlin/
+.cxx/
+.idea/
+*.iml
+
+# Native outputs copied in by tools/nb.py
+app/src/main/jniLibs/
+
+# Rust
+runtime/target/
+
+# Python
+__pycache__/
+
+# Local guest images (SDK-licensed or large; never commit)
+rootfs/
+*.img
+*.tar.zst

@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "nb-abi",
+    "nb-loader",
+    "nb-mem",
+    "nb-shim",
+    "nb-binder",
+    "nb-supervisor",
+    "nb-host",
+    "nb-testbins",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+nb-abi = { path = "nb-abi" }
+nb-mem = { path = "nb-mem" }
+nb-shim = { path = "nb-shim" }
+nb-binder = { path = "nb-binder" }
+libc = "0.2"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# The loader and shim are freestanding, so unwinding is never available.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = 0
+strip = true
+
+[workspace.lints.clippy]
+new_without_default = "allow"
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+collapsible_if = "allow"

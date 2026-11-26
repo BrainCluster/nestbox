@@ -1,0 +1,725 @@
+//! Development launcher (cards U1 and U2).
+//!
+//!   nb-run extract <rootfs.tar> <container-dir>
+//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu]
+//!              -- <guest program> [args...]
+//!
+//!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
+//!   nb-run fbinfo <container-dir> [SECONDS]
+//!
+//! `input` and `fbinfo` talk to a running guest's supervisor the way the
+//! app's display does (`nb_supervisor::hostcli`).
+//!
+//! `extract` unpacks a rootfs archive per docs/specs/container-layout.md and
+//! metadb.md. `run` builds the initial process state and starts the guest
+//! program through the loader.
+//!
+//! With `--boot` the command starts a fresh guest and stays as its
+//! supervisor: it forks, the child becomes the guest's first process, and
+//! the parent runs the binder broker until that process exits
+//! (`nb_supervisor::broker`). Without it the command replaces itself with the
+//! guest program, which joins whatever guest is already running.
+
+#[cfg(not(target_os = "android"))]
+fn main() {}
+
+#[cfg(target_os = "android")]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let r = match args.get(1).map(String::as_str) {
+        Some("extract") if args.len() == 4 => android::extract(&args[2], &args[3]),
+        Some("run") if args.len() >= 5 => android::run(&args[2..]),
+        Some("input") if args.len() >= 4 => nb_supervisor::hostcli::input(&args[2], &args[3..]),
+        Some("fbinfo") if args.len() >= 3 => nb_supervisor::hostcli::fbinfo(&args[2], &args[3..]),
+        _ => Err("usage: nb-run extract <tar> <dir> | nb-run run <dir> [--uid N] [--trace] -- <program> [args...] \
+                  | nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE | nb-run fbinfo <dir> [SECONDS]"
+            .into()),
+    };
+    if let Err(e) = r {
+        eprintln!("nb-run: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use nb_abi::*;
+    use std::ffi::{CString, OsStr};
+    use std::fs;
+    use std::io::{self, Read};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Component, Path, PathBuf};
+
+    type Res<T> = Result<T, String>;
+
+    fn ctx<T>(r: io::Result<T>, what: &str, p: &Path) -> Res<T> {
+        r.map_err(|e| format!("{what} {}: {e}", p.display()))
+    }
+
+    fn cpath(p: &Path) -> CString {
+        CString::new(p.as_os_str().as_bytes()).expect("path contains NUL")
+    }
+
+    fn set_meta(p: &Path, m: &Meta) -> Res<()> {
+        let b = meta_encode(m);
+        // SAFETY: valid path, name and value buffers.
+        let r = unsafe {
+            libc::lsetxattr(
+                cpath(p).as_ptr(),
+                META_XATTR.as_ptr(),
+                b.as_ptr().cast(),
+                b.len(),
+                0,
+            )
+        };
+        if r != 0 {
+            return Err(format!(
+                "setxattr {}: {}",
+                p.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Guest paths that are served by the host (SP3 section 4).
+    const HOST_BINDINGS: &[&str] = &[
+        "/proc",
+        "/sys",
+        "/dev/null",
+        "/dev/zero",
+        "/dev/full",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts",
+    ];
+
+    /// Joins an archive entry name onto `root`, rejecting anything that could escape it.
+    fn safe_join(root: &Path, name: &Path) -> Res<PathBuf> {
+        let mut out = root.to_path_buf();
+        for c in name.components() {
+            match c {
+                Component::CurDir => {}
+                Component::Normal(s) => out.push(s),
+                _ => return Err(format!("unsafe path in archive: {}", name.display())),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lexically normalises an absolute guest path and maps it to the host.
+    fn guest_to_host(root: &Path, guest: &[u8]) -> PathBuf {
+        let mut norm = [0u8; PATH_MAX + 1];
+        let n = match nb_shim::path::normalize(guest, &mut norm) {
+            Ok(n) => n.len,
+            Err(_) => return PathBuf::from(OsStr::from_bytes(guest)),
+        };
+        let g = &norm[..n];
+        let s = std::str::from_utf8(g).unwrap_or("");
+        if HOST_BINDINGS
+            .iter()
+            .any(|b| s == *b || s.starts_with(&format!("{b}/")))
+        {
+            return PathBuf::from(OsStr::from_bytes(g));
+        }
+        if g == b"/" {
+            return root.to_path_buf();
+        }
+        let mut p = root.as_os_str().as_bytes().to_vec();
+        p.extend_from_slice(g);
+        PathBuf::from(OsStr::from_bytes(&p))
+    }
+
+    pub fn extract(tar_path: &str, dir: &str) -> Res<()> {
+        let dir = Path::new(dir);
+        ctx(fs::create_dir_all(dir), "create", dir)?;
+        let dir = ctx(fs::canonicalize(dir), "resolve", dir)?;
+        let root = dir.join("root");
+        if root.exists() {
+            return Err(format!(
+                "{} already exists; delete the container first",
+                root.display()
+            ));
+        }
+        for sub in ["root", "links", "run", "log"] {
+            ctx(fs::create_dir_all(dir.join(sub)), "create", &dir.join(sub))?;
+        }
+        // The process umask must not strip bits from the modes set below.
+        // SAFETY: umask has no preconditions.
+        unsafe { libc::umask(0) };
+
+        let file = ctx(fs::File::open(tar_path), "open", Path::new(tar_path))?;
+        let mut ar = tar::Archive::new(io::BufReader::with_capacity(1 << 20, file));
+        let (mut files, mut dirs, mut links) = (0u32, 0u32, 0u32);
+        let entries = ar.entries().map_err(|e| format!("read archive: {e}"))?;
+        for entry in entries {
+            let mut e = entry.map_err(|e| format!("read archive: {e}"))?;
+            let h = e.header().clone();
+            let name = e.path().map_err(|e| format!("bad name: {e}"))?.into_owned();
+            let dst = safe_join(&root, &name)?;
+            let mode = (h.mode().unwrap_or(0o644) & 0o7777) as u16;
+            let mut meta = Meta {
+                kind: META_KIND_REAL,
+                mode,
+                uid: h.uid().unwrap_or(0) as u32,
+                gid: h.gid().unwrap_or(0) as u32,
+                rdev: 0,
+                nlink: 0,
+            };
+            use tar::EntryType as T;
+            match h.entry_type() {
+                T::Directory => {
+                    ctx(fs::create_dir_all(&dst), "mkdir", &dst)?;
+                    let rm = real_mode(mode, true) as u32;
+                    ctx(
+                        fs::set_permissions(&dst, fs::Permissions::from_mode(rm)),
+                        "chmod",
+                        &dst,
+                    )?;
+                    set_meta(&dst, &meta)?;
+                    dirs += 1;
+                }
+                T::Regular | T::Continuous => {
+                    let mut out = ctx(fs::File::create(&dst), "create", &dst)?;
+                    io::copy(&mut e, &mut out)
+                        .map_err(|x| format!("write {}: {x}", dst.display()))?;
+                    let rm = real_mode(mode, false) as u32;
+                    ctx(
+                        fs::set_permissions(&dst, fs::Permissions::from_mode(rm)),
+                        "chmod",
+                        &dst,
+                    )?;
+                    set_meta(&dst, &meta)?;
+                    files += 1;
+                }
+                T::Symlink => {
+                    let target = h.link_name_bytes().ok_or("symlink without target")?;
+                    // Absolute targets are stored as host paths (SP3 section 5).
+                    let stored = if target.first() == Some(&b'/') {
+                        guest_to_host(&root, &target)
+                    } else {
+                        PathBuf::from(OsStr::from_bytes(&target))
+                    };
+                    let _ = fs::remove_file(&dst);
+                    ctx(symlink(&stored, &dst), "symlink", &dst)?;
+                    links += 1;
+                }
+                T::Char | T::Block => {
+                    // Placeholder file carrying the device identity (SP4 section 6).
+                    ctx(fs::File::create(&dst), "create", &dst)?;
+                    meta.kind = if h.entry_type() == T::Char {
+                        META_KIND_CHR
+                    } else {
+                        META_KIND_BLK
+                    };
+                    let (maj, min) = (
+                        h.device_major().ok().flatten().unwrap_or(0),
+                        h.device_minor().ok().flatten().unwrap_or(0),
+                    );
+                    meta.rdev = (min & 0xff) | (maj << 8) | ((min & !0xff) << 12);
+                    set_meta(&dst, &meta)?;
+                    files += 1;
+                }
+                T::Fifo => {
+                    // SAFETY: valid path.
+                    unsafe {
+                        libc::mkfifo(cpath(&dst).as_ptr(), real_mode(mode, false) as libc::mode_t)
+                    };
+                    set_meta(&dst, &meta)?;
+                }
+                T::Link => {
+                    return Err(format!(
+                        "hard link entries are not supported yet: {}",
+                        name.display()
+                    ));
+                }
+                T::XGlobalHeader | T::XHeader | T::GNULongName | T::GNULongLink => {}
+                other => {
+                    return Err(format!(
+                        "unsupported entry type {other:?}: {}",
+                        name.display()
+                    ));
+                }
+            }
+        }
+
+        // Mount points the guest expects, then the host-served ones as symlinks
+        // so kernel-resolved paths land in the same place (SP3 section 4).
+        for d in [
+            "dev",
+            "proc",
+            "sys",
+            "data",
+            "cache",
+            "mnt",
+            "storage",
+            "dev/socket",
+            "tmp",
+        ] {
+            let p = root.join(d);
+            if !p.exists() {
+                ctx(fs::create_dir_all(&p), "mkdir", &p)?;
+                set_meta(
+                    &p,
+                    &Meta {
+                        mode: 0o755,
+                        ..Meta::default()
+                    },
+                )?;
+            }
+        }
+        for b in HOST_BINDINGS {
+            let p = root.join(&b[1..]);
+            if let Ok(md) = fs::symlink_metadata(&p) {
+                if md.is_dir() {
+                    let _ = fs::remove_dir(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+            if fs::symlink_metadata(&p).is_err() {
+                ctx(symlink(b, &p), "symlink", &p)?;
+            }
+        }
+        println!(
+            "extracted {files} files, {dirs} directories, {links} symlinks into {}",
+            root.display()
+        );
+        Ok(())
+    }
+
+    /// Removes everything inside `p` without following symlinks.
+    fn empty_dir(p: &Path) -> Res<()> {
+        let Ok(entries) = fs::read_dir(p) else {
+            return Ok(());
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                // Directories the guest made unreadable for itself.
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                empty_dir(&path)?;
+                ctx(fs::remove_dir(&path), "remove", &path)?;
+            } else {
+                ctx(fs::remove_file(&path), "remove", &path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn short(p: &mut ShortPath, v: &[u8], what: &str) -> Res<()> {
+        if p.set(v) {
+            Ok(())
+        } else {
+            Err(format!("{what} path is too long ({} bytes)", v.len()))
+        }
+    }
+
+    pub fn run(args: &[String]) -> Res<()> {
+        let dir = ctx(fs::canonicalize(&args[0]), "resolve", Path::new(&args[0]))?;
+        let sep = args
+            .iter()
+            .position(|a| a == "--")
+            .ok_or("missing -- before the guest program")?;
+        let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
+        let mut gpu = false;
+        let mut i = 1;
+        while i < sep {
+            match args[i].as_str() {
+                "--uid" => {
+                    i += 1;
+                    uid = args
+                        .get(i)
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--uid needs a number")?;
+                }
+                "--trace" => trace = true,
+                "--trace-binder" => trace_binder = true,
+                // The guest renders through the host's GPU: its GL calls go
+                // to the renderer in the app. Without it the guest renders
+                // in software into the framebuffer device.
+                "--gpu" => gpu = true,
+                // Start a fresh guest: reset what a reboot would reset.
+                // Without it the command joins whatever is already running.
+                "--boot" => boot = true,
+                other => return Err(format!("unknown option {other}")),
+            }
+            i += 1;
+        }
+        let guest_args = &args[sep + 1..];
+        if guest_args.is_empty() {
+            return Err("missing guest program".into());
+        }
+        if boot {
+            // Returns in the child only; the parent stays as supervisor.
+            nb_supervisor::broker::supervise(&dir, trace_binder, gpu)?;
+        }
+
+        // The loaders live next to this program in nativeLibraryDir. In shell
+        // test mode they are plain files in the same directory.
+        let me = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        let native = std::env::var_os("NB_NATIVE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or(me.parent().unwrap().into());
+        let pick = |names: &[&str]| names.iter().map(|n| native.join(n)).find(|p| p.exists());
+        let loader64 = pick(&["libnb_loader.so", "nb-loader"]).ok_or("64-bit loader not found")?;
+        let loader32 = pick(&["libnb_loader_32.so", "nb-loader_32"]);
+
+        // SAFETY: ProcState is plain data; all-zero is a valid value.
+        let mut st: Box<ProcState> = unsafe { Box::new_zeroed().assume_init() };
+        st.magic = STATE_MAGIC;
+        st.version = STATE_VERSION;
+        st.used_len = std::mem::size_of::<ProcState>() as u32;
+        short(
+            &mut st.root,
+            dir.join("root").as_os_str().as_bytes(),
+            "root",
+        )?;
+        short(
+            &mut st.links,
+            dir.join("links").as_os_str().as_bytes(),
+            "links",
+        )?;
+        short(
+            &mut st.sock_dir,
+            dir.join("run").as_os_str().as_bytes(),
+            "run",
+        )?;
+        short(&mut st.loader64, loader64.as_os_str().as_bytes(), "loader")?;
+        if let Some(l) = &loader32 {
+            short(&mut st.loader32, l.as_os_str().as_bytes(), "loader")?;
+        }
+        st.profile = PROFILE_GOLDFISH | if trace { PROFILE_TRACE } else { 0 };
+        for (i, b) in HOST_BINDINGS.iter().enumerate() {
+            st.bindings[i].guest.set(b.as_bytes());
+            st.bindings[i].host.set(b.as_bytes());
+        }
+        let mut n = HOST_BINDINGS.len();
+        // Guest kernel log goes to a file (the shim opens it in append mode).
+        // The host's selinuxfs is hidden behind an empty directory so the
+        // guest sees a permissive fake instead (files below, plus the shim's
+        // transaction files).
+        let kmsg = dir.join("log").join("kmsg.log");
+        let selinuxfs = dir.join("selinuxfs");
+        ctx(
+            fs::create_dir_all(dir.join("log")),
+            "create",
+            &dir.join("log"),
+        )?;
+        ctx(fs::create_dir_all(&selinuxfs), "create", &selinuxfs)?;
+        let _ = fs::OpenOptions::new().create(true).append(true).open(&kmsg);
+        // Plain files of the fake selinuxfs: permissive, and with no class
+        // definitions, so every access check is "unknown class, allowed".
+        // The transaction files are emulated by the shim.
+        for (name, value) in [
+            ("enforce", "0"),
+            ("policyvers", "30"),
+            ("mls", "1"),
+            ("deny_unknown", "0"),
+            ("reject_unknown", "0"),
+            ("checkreqprot", "0"),
+        ] {
+            ctx(
+                fs::write(selinuxfs.join(name), value),
+                "write",
+                &selinuxfs.join(name),
+            )?;
+        }
+        ctx(
+            fs::write(selinuxfs.join("status"), [0u8; 4096]),
+            "write",
+            &selinuxfs.join("status"),
+        )?;
+        ctx(
+            fs::create_dir_all(selinuxfs.join("class")),
+            "create",
+            &selinuxfs.join("class"),
+        )?;
+        // What a boot loader would pass on the kernel command line.
+        let cmdline = dir.join("cmdline");
+        ctx(
+            fs::write(
+                &cmdline,
+                format!(
+                    "androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1{}\n",
+                    // Becomes ro.kernel.qemu.gles, which the guest's EGL
+                    // loader and gralloc read.
+                    if gpu { " qemu.gles=1" } else { "" }
+                ),
+            ),
+            "write",
+            &cmdline,
+        )?;
+        if boot {
+            let _ = fs::remove_dir_all(dir.join("procsys"));
+        }
+        // Init opens these for reading before it writes them.
+        let vm = dir.join("procsys").join("vm");
+        ctx(fs::create_dir_all(&vm), "create", &vm)?;
+        for (name, value) in [
+            (
+                "mmap_rnd_bits",
+                "24
+",
+            ),
+            (
+                "mmap_rnd_compat_bits",
+                "16
+",
+            ),
+        ] {
+            ctx(fs::write(vm.join(name), value), "write", &vm.join(name))?;
+        }
+        // SAFETY: getpid has no preconditions. exec keeps the pid, so this is
+        // the pid of the container's first process.
+        let init_pid_file = dir.join("init.pid");
+        st.init_pid = if boot {
+            let pid = unsafe { libc::getpid() };
+            ctx(
+                fs::write(&init_pid_file, pid.to_string()),
+                "write",
+                &init_pid_file,
+            )?;
+            pid
+        } else {
+            fs::read_to_string(&init_pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        // The image's fstab waits for emulator block devices. Replace it with
+        // one harmless entry: an empty fstab counts as an error, and init only
+        // continues to the later boot stages after a successful mount_all.
+        let fstab = dir.join("fstab");
+        ctx(
+            fs::write(
+                &fstab,
+                "tmpfs /mnt/nbox tmpfs defaults defaults
+",
+            ),
+            "write",
+            &fstab,
+        )?;
+        // The guest's view of mounts and filesystems (static until the
+        // virtual mount table of card C4 exists).
+        let mounts = dir.join("mounts");
+        ctx(
+            fs::write(
+                &mounts,
+                "rootfs / rootfs ro,seclabel 0 0\n\
+                 tmpfs /dev tmpfs rw,seclabel,nosuid,relatime,mode=755 0 0\n\
+                 devpts /dev/pts devpts rw,seclabel,relatime,mode=600 0 0\n\
+                 proc /proc proc rw,relatime 0 0\n\
+                 sysfs /sys sysfs rw,seclabel,relatime 0 0\n\
+                 /dev/block/vda /system ext4 ro,seclabel,relatime,data=ordered 0 0\n\
+                 /dev/block/vdb /cache ext4 rw,seclabel,nosuid,nodev,noatime,data=ordered 0 0\n\
+                 /dev/block/vdc /data ext4 rw,seclabel,nosuid,nodev,noatime,data=ordered 0 0\n",
+            ),
+            "write",
+            &mounts,
+        )?;
+        let filesystems = dir.join("filesystems");
+        ctx(
+            fs::write(
+                &filesystems,
+                "nodev\tsysfs\nnodev\trootfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n\
+                 \text4\n\tvfat\nnodev\tselinuxfs\nnodev\tfuse\nnodev\tsdcardfs\n",
+            ),
+            "write",
+            &filesystems,
+        )?;
+        for (g, h) in [
+            // The guest's adbd would listen on TCP 5555 of the phone and hand a
+            // guest root shell to anyone on the network. Hide the binary so
+            // the service cannot start.
+            ("/sbin/adbd", &dir.join("disabled")),
+            // The emulator's sensors HAL reads its sensor list from the
+            // emulator over a pipe and crashes system_server when nothing
+            // answers. With the libraries hidden the guest has no sensors
+            // (card D5 brings them back).
+            ("/system/lib64/hw/sensors.ranchu.so", &dir.join("disabled")),
+            (
+                "/system/lib64/hw/sensors.goldfish.so",
+                &dir.join("disabled"),
+            ),
+            ("/proc/mounts", &mounts),
+            ("/proc/self/mounts", &mounts),
+            ("/proc/filesystems", &filesystems),
+            ("/dev/kmsg", &kmsg),
+            ("/sys/fs/selinux", &selinuxfs),
+            ("/proc/cmdline", &cmdline),
+            ("/fstab.ranchu-noencrypt", &fstab),
+            ("/fstab.ranchu", &fstab),
+            // Without host GPU emulation the image's gralloc falls back to
+            // the software one, but looks for it under a name the image
+            // does not ship.
+            (
+                "/system/lib64/hw/gralloc.goldfish.default.so",
+                &dir.join("root/system/lib64/hw/gralloc.default.so"),
+            ),
+        ] {
+            st.bindings[n].guest.set(g.as_bytes());
+            short(
+                &mut st.bindings[n].host,
+                h.as_os_str().as_bytes(),
+                "binding",
+            )?;
+            n += 1;
+        }
+        st.n_bindings = n as u32;
+
+        if boot {
+            // /mnt and /storage are tmpfs on a real device: empty after a
+            // reboot. This also drops the mount points of the last run
+            // (symlinks ending in "/.", nb_shim::fs::mount).
+            for top in ["mnt", "storage"] {
+                empty_dir(&dir.join("root").join(top))?;
+            }
+            // Emulated storage without FUSE: the guest's sdcard daemon
+            // mounts sdcardfs when it is told the kernel has it, and the
+            // shim turns those mounts into directory bindings.
+            let props = dir.join("root/data/property");
+            if fs::symlink_metadata(&props).is_err() {
+                ctx(fs::create_dir_all(&props), "mkdir", &props)?;
+                set_meta(
+                    &props,
+                    &Meta {
+                        mode: 0o700,
+                        ..Meta::default()
+                    },
+                )?;
+            }
+            let prop = props.join("persist.sys.sdcardfs");
+            ctx(fs::write(&prop, "force_on"), "write", &prop)?;
+            set_meta(
+                &prop,
+                &Meta {
+                    mode: 0o600,
+                    ..Meta::default()
+                },
+            )?;
+        }
+        // What the guest's first-stage init or a reboot would have reset.
+        let devroot = dir.join("root").join("dev");
+        let stale_entries: &[&str] = if boot {
+            &["socket", "__properties__", ".booting", "goldfish_pipe"]
+        } else {
+            &[]
+        };
+        for stale in stale_entries {
+            let p = devroot.join(stale);
+            let _ = fs::remove_dir_all(&p);
+            let _ = fs::remove_file(&p);
+        }
+        // So that the guest can see the nodes. Opening them is handled by
+        // the shim (nb_shim::binder, nb_shim::ashmem), never by these files.
+        // "input": the guest's input reader watches it for devices to appear.
+        for d in ["socket", "pts", "input"] {
+            let p = devroot.join(d);
+            if fs::symlink_metadata(&p).is_err() {
+                ctx(fs::create_dir_all(&p), "mkdir", &p)?;
+                set_meta(
+                    &p,
+                    &Meta {
+                        mode: 0o755,
+                        ..Meta::default()
+                    },
+                )?;
+            }
+        }
+        let graphics = devroot.join("graphics");
+        if fs::symlink_metadata(&graphics).is_err() {
+            ctx(fs::create_dir_all(&graphics), "mkdir", &graphics)?;
+            set_meta(
+                &graphics,
+                &Meta {
+                    mode: 0o755,
+                    ..Meta::default()
+                },
+            )?;
+        }
+        for (name, rdev) in [
+            ("binder", 10 << 8 | 60),
+            ("ashmem", 10 << 8 | 61),
+            ("graphics/fb0", 29 << 8),
+            ("goldfish_pipe", 10 << 8 | 62),
+            ("input/event0", 13 << 8 | 64),
+        ] {
+            let node = devroot.join(name);
+            if fs::symlink_metadata(&node).is_err() {
+                ctx(fs::File::create(&node), "create", &node)?;
+                set_meta(
+                    &node,
+                    &Meta {
+                        kind: META_KIND_CHR,
+                        mode: 0o666,
+                        rdev,
+                        ..Meta::default()
+                    },
+                )?;
+            }
+        }
+        let c = &mut st.creds;
+        (c.ruid, c.euid, c.suid, c.fsuid) = (uid, uid, uid, uid);
+        (c.rgid, c.egid, c.sgid, c.fsgid) = (uid, uid, uid, uid);
+        if uid == 0 {
+            (c.cap_effective, c.cap_permitted, c.cap_bounding) = (!0, !0, !0);
+        }
+        st.umask = 0o022;
+
+        // State memfd, inherited by the loader (SP1 section 3).
+        // SAFETY: plain syscalls with valid arguments.
+        let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"nb-state".as_ptr(), 0) } as i32;
+        if fd < 0 {
+            return Err(format!("memfd_create: {}", io::Error::last_os_error()));
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&*st as *const ProcState).cast::<u8>(),
+                std::mem::size_of::<ProcState>(),
+            )
+        };
+        // SAFETY: bytes is a valid buffer.
+        if unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) } != bytes.len() as isize {
+            return Err(format!("write state: {}", io::Error::last_os_error()));
+        }
+
+        ctx(
+            std::env::set_current_dir(dir.join("root")),
+            "chdir",
+            &dir.join("root"),
+        )?;
+
+        let c = |s: &str| CString::new(s).unwrap();
+        let mut argv = vec![cpath(&loader64), c(&format!("{fd}:{}", guest_args[0]))];
+        argv.extend(guest_args.iter().map(|a| c(a)));
+        let term = std::env::var("TERM").unwrap_or_else(|_| "xterm".into());
+        let env = [
+            c("PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin"),
+            c("ANDROID_ROOT=/system"),
+            c("ANDROID_DATA=/data"),
+            c("HOME=/data"),
+            c("INIT_SECOND_STAGE=true"),
+            c(&format!("TERM={term}")),
+        ];
+        let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+        argv_p.push(std::ptr::null());
+        let mut env_p: Vec<*const libc::c_char> = env.iter().map(|a| a.as_ptr()).collect();
+        env_p.push(std::ptr::null());
+        // SAFETY: valid NUL-terminated arrays.
+        unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
+        Err(format!(
+            "exec {}: {}",
+            loader64.display(),
+            io::Error::last_os_error()
+        ))
+    }
+
+    // Keep `Read` imported for io::copy on tar entries across tar versions.
+    #[allow(dead_code)]
+    fn _assert_read<T: Read>(_: &T) {}
+}

@@ -1,0 +1,65 @@
+//! `/dev/goldfish_pipe` (also `/dev/qemu_pipe`, `/dev/android_pipe`): the
+//! emulator's channel between guest programs and host services (card G1; so far only the connection, no services).
+//!
+//! Opening the device connects a stream socket to the supervisor's `pipe`
+//! socket. As on the emulator, the guest's first write names the service
+//! (`pipe:<name>\0`); what happens then is the supervisor's business
+//! (`nb_supervisor::gfpipe`). The descriptor needs no further emulation.
+
+use crate::sys;
+use crate::sys::*;
+use nb_abi::errno::*;
+use nb_abi::nr;
+
+const AF_UNIX: usize = 1;
+const SOCK_STREAM: usize = 1;
+const O_NONBLOCK: u32 = 0o4000;
+
+/// File name of the supervisor's socket in the container's `run` directory.
+pub const SOCK_NAME: &[u8] = b"pipe";
+
+/// The guest paths that name the device.
+pub fn is_device(guest: &[u8]) -> bool {
+    matches!(
+        guest,
+        b"/dev/goldfish_pipe" | b"/dev/qemu_pipe" | b"/dev/android_pipe"
+    )
+}
+
+#[repr(C)]
+struct SockaddrUn {
+    family: u16,
+    path: [u8; 108],
+}
+
+/// `open` of the device. Without a supervisor (a command run outside a
+/// booted guest) the device does not exist.
+pub fn open(flags: u32) -> isize {
+    let dir = st().sock_dir.as_bytes();
+    let mut addr = SockaddrUn {
+        family: AF_UNIX as u16,
+        path: [0; 108],
+    };
+    let n = dir.len() + 1 + SOCK_NAME.len();
+    if n >= addr.path.len() {
+        return -(ENAMETOOLONG as isize);
+    }
+    addr.path[..dir.len()].copy_from_slice(dir);
+    addr.path[dir.len()] = b'/';
+    addr.path[dir.len() + 1..n].copy_from_slice(SOCK_NAME);
+    // SOCK_CLOEXEC and SOCK_NONBLOCK have the values of the open flags.
+    let kind = SOCK_STREAM | (flags & (O_CLOEXEC | O_NONBLOCK)) as usize;
+    // SAFETY: plain syscalls on local data.
+    unsafe {
+        let fd = sys!(nr::SOCKET, AF_UNIX, kind, 0);
+        if fd < 0 {
+            return fd;
+        }
+        let r = sys!(nr::CONNECT, fd, &addr as *const SockaddrUn, 2 + n + 1);
+        if r < 0 {
+            sys!(nr::CLOSE, fd);
+            return -(ENOENT as isize);
+        }
+        fd
+    }
+}

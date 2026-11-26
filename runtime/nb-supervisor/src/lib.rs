@@ -1,0 +1,11 @@
+//! Supervisor-side code: the guest's parent process and the binder broker.
+
+#[cfg(target_os = "android")]
+pub mod broker;
+#[cfg(target_os = "android")]
+pub mod devhub;
+#[cfg(target_os = "android")]
+pub mod gfpipe;
+#[cfg(target_os = "android")]
+pub mod hostcli;
+pub mod inputenc;

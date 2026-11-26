@@ -1,0 +1,606 @@
+use super::*;
+
+const BASE: u64 = 0x7000_0000;
+const MAP: usize = 64 * 1024;
+
+#[derive(Default)]
+struct Fake {
+    /// Guest memory per pid, addressed from 0.
+    mem: HashMap<i32, Vec<u8>>,
+    bufs: HashMap<ProcId, Vec<u8>>,
+}
+
+impl Host for Fake {
+    type Fd = u32;
+    fn copy_in(&mut self, from_pid: i32, addr: u64, to: ProcId, off: usize, len: usize) -> bool {
+        let Some(src) = self.mem.get(&from_pid) else {
+            return false;
+        };
+        let a = addr as usize;
+        if a.checked_add(len).is_none_or(|end| end > src.len()) {
+            return false;
+        }
+        self.bufs.get_mut(&to).unwrap()[off..off + len].copy_from_slice(&src[a..a + len]);
+        true
+    }
+    fn buf(&mut self, p: ProcId) -> &mut [u8] {
+        self.bufs.get_mut(&p).unwrap()
+    }
+    fn take_fd(&mut self, fd: u32) -> Option<u32> {
+        (fd < 100).then_some(fd + 1000)
+    }
+}
+
+/// A completion: process, thread, status, decoded read data, descriptors.
+type Done = (ProcId, i32, i32, Vec<Br>, Vec<(u32, u32)>);
+
+struct World {
+    b: Binder<u32>,
+    h: Fake,
+}
+
+/// One decoded command from a read buffer.
+#[derive(Debug, PartialEq, Clone)]
+enum Br {
+    Simple(u32),
+    Ptr(u32, u64, u64),
+    Death(u32, u64),
+    Txn {
+        cmd: u32,
+        ptr: u64,
+        cookie: u64,
+        code: u32,
+        pid: i32,
+        euid: u32,
+        data: Vec<u8>,
+        offsets: Vec<u64>,
+        buffer: u64,
+    },
+}
+
+impl World {
+    fn new() -> Self {
+        World {
+            b: Binder::new(),
+            h: Fake::default(),
+        }
+    }
+
+    fn proc(&mut self, pid: i32) -> ProcId {
+        let p = self.b.open(pid);
+        self.h.mem.insert(pid, Vec::new());
+        self.h.bufs.insert(p, vec![0; MAP]);
+        assert_eq!(self.b.set_map(p, BASE, MAP), 0);
+        p
+    }
+
+    /// Stores bytes in the guest memory of `pid` and returns their address.
+    fn put(&mut self, pid: i32, bytes: &[u8]) -> u64 {
+        let m = self.h.mem.get_mut(&pid).unwrap();
+        let at = m.len();
+        m.extend_from_slice(bytes);
+        at as u64
+    }
+
+    fn txn(
+        &mut self,
+        pid: i32,
+        cmd: u32,
+        handle: u32,
+        code: u32,
+        flags: u32,
+        data: &[u8],
+        offsets: &[u64],
+    ) -> Vec<u8> {
+        let d = self.put(pid, data);
+        let ob: Vec<u8> = offsets.iter().flat_map(|o| o.to_le_bytes()).collect();
+        let o = self.put(pid, &ob);
+        let mut w = cmd.to_le_bytes().to_vec();
+        w.extend_from_slice(&(handle as u64).to_le_bytes());
+        w.extend_from_slice(&0u64.to_le_bytes());
+        w.extend_from_slice(&code.to_le_bytes());
+        w.extend_from_slice(&flags.to_le_bytes());
+        w.extend_from_slice(&[0; 8]);
+        w.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        w.extend_from_slice(&(ob.len() as u64).to_le_bytes());
+        w.extend_from_slice(&d.to_le_bytes());
+        w.extend_from_slice(&o.to_le_bytes());
+        w
+    }
+
+    /// Writes `w`, reads, and returns what completed for anyone.
+    fn wr(&mut self, p: ProcId, tid: i32, w: &[u8]) -> Vec<Done> {
+        self.b
+            .write_read(&mut self.h, p, tid, 1000 + tid as u32, w, 0, 256, 0);
+        self.done()
+    }
+
+    /// A new pool thread starts waiting. The first ioctl of a thread never
+    /// blocks (the driver's NEED_RETURN), so it takes two.
+    fn enter(&mut self, p: ProcId, tid: i32) {
+        let r = self.wr(p, tid, &BC_ENTER_LOOPER.to_le_bytes());
+        assert_eq!(only(&r).3, vec![Br::Simple(BR_NOOP)]);
+        assert!(self.wr(p, tid, &[]).is_empty());
+    }
+
+    /// Writes `w` without reading.
+    fn w(&mut self, p: ProcId, tid: i32, w: &[u8]) {
+        self.b.write_read(&mut self.h, p, tid, 0, w, 0, 0, 0);
+        let r = self.done();
+        assert!(r.iter().any(|x| x.0 == p && x.1 == tid && x.2 == 0));
+    }
+
+    fn done(&mut self) -> Vec<Done> {
+        let mut out = Vec::new();
+        for c in self.b.take_completions() {
+            let cmds = self.decode(c.proc, &c.data);
+            out.push((c.proc, c.tid, c.status, cmds, c.fds));
+        }
+        out
+    }
+
+    fn decode(&self, p: ProcId, d: &[u8]) -> Vec<Br> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < d.len() {
+            let cmd = u32le(d, i);
+            let sz = ((cmd >> 16) & 0x3fff) as usize;
+            let a = &d[i + 4..i + 4 + sz];
+            out.push(match cmd {
+                BR_TRANSACTION | BR_REPLY => {
+                    let (ds, os) = (
+                        u64le(a, TR_DATA_SIZE) as usize,
+                        u64le(a, TR_OFFSETS_SIZE) as usize,
+                    );
+                    let buffer = u64le(a, TR_DATA_PTR);
+                    let (bo, oo) = (
+                        (buffer - BASE) as usize,
+                        (u64le(a, TR_OFFSETS_PTR) - BASE) as usize,
+                    );
+                    let mem = &self.h.bufs[&p];
+                    Br::Txn {
+                        cmd,
+                        ptr: u64le(a, TR_TARGET),
+                        cookie: u64le(a, TR_COOKIE),
+                        code: u32le(a, TR_CODE),
+                        pid: u32le(a, TR_SENDER_PID) as i32,
+                        euid: u32le(a, TR_SENDER_EUID),
+                        data: mem[bo..bo + ds].to_vec(),
+                        offsets: (0..os / 8).map(|k| u64le(mem, oo + k * 8)).collect(),
+                        buffer,
+                    }
+                }
+                BR_INCREFS | BR_ACQUIRE | BR_RELEASE | BR_DECREFS => {
+                    Br::Ptr(cmd, u64le(a, 0), u64le(a, 8))
+                }
+                BR_DEAD_BINDER | BR_CLEAR_DEATH_NOTIFICATION_DONE => Br::Death(cmd, u64le(a, 0)),
+                _ => Br::Simple(cmd),
+            });
+            i += 4 + sz;
+        }
+        out
+    }
+}
+
+fn obj(ty: u32, flags: u32, val: u64, cookie: u64) -> Vec<u8> {
+    let mut o = ty.to_le_bytes().to_vec();
+    o.extend_from_slice(&flags.to_le_bytes());
+    o.extend_from_slice(&val.to_le_bytes());
+    o.extend_from_slice(&cookie.to_le_bytes());
+    o
+}
+
+fn cmd32(cmd: u32, v: u32) -> Vec<u8> {
+    [cmd.to_le_bytes(), v.to_le_bytes()].concat()
+}
+
+fn cmd64(cmd: u32, v: u64) -> Vec<u8> {
+    let mut o = cmd.to_le_bytes().to_vec();
+    o.extend_from_slice(&v.to_le_bytes());
+    o
+}
+
+fn ptr_cookie(cmd: u32, ptr: u64, cookie: u64) -> Vec<u8> {
+    let mut o = cmd64(cmd, ptr);
+    o.extend_from_slice(&cookie.to_le_bytes());
+    o
+}
+
+fn death(cmd: u32, handle: u32, cookie: u64) -> Vec<u8> {
+    let mut o = cmd32(cmd, handle);
+    o.extend_from_slice(&cookie.to_le_bytes());
+    o
+}
+
+fn only<T: Clone>(v: &[T]) -> T {
+    assert_eq!(v.len(), 1, "expected exactly one completion");
+    v[0].clone()
+}
+
+fn txn_of(cmds: &[Br]) -> Br {
+    cmds.iter()
+        .find(|c| matches!(c, Br::Txn { .. }))
+        .expect("a transaction")
+        .clone()
+}
+
+/// Starts a service manager (pid 10, thread 10) that waits in its loop.
+fn with_manager(w: &mut World) -> ProcId {
+    let sm = w.proc(10);
+    assert_eq!(w.b.set_context_mgr(sm, 10), 0);
+    assert_eq!(w.b.set_context_mgr(sm, 10), -EBUSY);
+    let r = w.wr(sm, 10, &BC_ENTER_LOOPER.to_le_bytes());
+    assert!(r.is_empty(), "the manager has nothing to read yet");
+    sm
+}
+
+#[test]
+fn call_and_reply() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let c = w.proc(20);
+
+    let t = w.txn(20, BC_TRANSACTION, 0, 7, 0, b"hello", &[]);
+    let r = w.wr(c, 21, &t);
+    assert_eq!(r.len(), 2);
+    // The caller learns its call was queued; the manager receives it.
+    let caller = r.iter().find(|x| x.0 == c).unwrap();
+    assert_eq!(
+        caller.3,
+        vec![Br::Simple(BR_NOOP), Br::Simple(BR_TRANSACTION_COMPLETE)]
+    );
+    let got = r.iter().find(|x| x.0 == sm).unwrap();
+    let Br::Txn {
+        cmd,
+        code,
+        pid,
+        euid,
+        data,
+        buffer,
+        ..
+    } = txn_of(&got.3)
+    else {
+        unreachable!()
+    };
+    assert_eq!((cmd, code, pid, euid), (BR_TRANSACTION, 7, 20, 1021));
+    assert_eq!(data, b"hello");
+
+    // The caller now waits for the reply.
+    assert!(w.wr(c, 21, &[]).is_empty());
+    assert!(!w.b.poll_ready(sm) && !w.b.poll_ready(c));
+
+    let mut reply = cmd64(BC_FREE_BUFFER, buffer);
+    reply.extend(w.txn(10, BC_REPLY, 0, 0, 0, b"ok", &[]));
+    let r = w.wr(sm, 10, &reply);
+    let caller = r.iter().find(|x| x.0 == c).unwrap();
+    let Br::Txn { cmd, data, pid, .. } = txn_of(&caller.3) else {
+        unreachable!()
+    };
+    assert_eq!((cmd, data.as_slice(), pid), (BR_REPLY, &b"ok"[..], 0));
+    let mgr = r.iter().find(|x| x.0 == sm).unwrap();
+    assert_eq!(
+        mgr.3,
+        vec![Br::Simple(BR_NOOP), Br::Simple(BR_TRANSACTION_COMPLETE)]
+    );
+    assert_eq!(w.b.counts().2, 0, "no transaction left behind");
+}
+
+/// Registers a service object of process `svc` with the manager and hands it
+/// to process `cl`. Returns the handle `cl` got.
+fn publish(w: &mut World, sm: ProcId, svc: (ProcId, i32), cl: (ProcId, i32)) -> u32 {
+    let o = obj(TYPE_BINDER, FLAG_ACCEPTS_FDS | 0x7f, 0xAAAA, 0xBBBB);
+    let t = w.txn(svc.1, BC_TRANSACTION, 0, 3, 0, &o, &[0]);
+    let r = w.wr(svc.0, svc.1, &t);
+    // The owner is told to take references on its object.
+    let owner = r.iter().find(|x| x.0 == svc.0).unwrap();
+    assert!(owner.3.contains(&Br::Ptr(BR_INCREFS, 0xAAAA, 0xBBBB)));
+    assert!(owner.3.contains(&Br::Ptr(BR_ACQUIRE, 0xAAAA, 0xBBBB)));
+    let mgr = r.iter().find(|x| x.0 == sm).unwrap();
+    let Br::Txn { data, buffer, .. } = txn_of(&mgr.3) else {
+        unreachable!()
+    };
+    assert_eq!(u32le(&data, 0), TYPE_HANDLE);
+    let h = u64le(&data, 8) as u32;
+    assert_eq!(h, 1);
+
+    // The manager keeps the handle, frees the buffer and replies.
+    let mut wb = cmd32(BC_ACQUIRE, h);
+    wb.extend(cmd64(BC_FREE_BUFFER, buffer));
+    wb.extend(w.txn(10, BC_REPLY, 0, 0, 0, &[], &[]));
+    w.wr(sm, 10, &wb);
+    assert!(w.wr(sm, 10, &[]).is_empty());
+    let mut done = ptr_cookie(BC_INCREFS_DONE, 0xAAAA, 0xBBBB);
+    done.extend(ptr_cookie(BC_ACQUIRE_DONE, 0xAAAA, 0xBBBB));
+    let r = w.wr(svc.0, svc.1, &done);
+    let Br::Txn { buffer, .. } = txn_of(&r.iter().find(|x| x.0 == svc.0).unwrap().3) else {
+        unreachable!()
+    };
+    w.w(svc.0, svc.1, &cmd64(BC_FREE_BUFFER, buffer));
+
+    // A client asks the manager, which answers with its handle.
+    let t = w.txn(cl.1, BC_TRANSACTION, 0, 1, 0, b"name", &[]);
+    let r = w.wr(cl.0, cl.1, &t);
+    let Br::Txn { buffer, .. } = txn_of(&r.iter().find(|x| x.0 == sm).unwrap().3) else {
+        unreachable!()
+    };
+    let mut wb = cmd64(BC_FREE_BUFFER, buffer);
+    wb.extend(w.txn(
+        10,
+        BC_REPLY,
+        0,
+        0,
+        0,
+        &obj(TYPE_HANDLE, 0, h as u64, 0),
+        &[0],
+    ));
+    w.wr(sm, 10, &wb);
+    assert!(w.wr(sm, 10, &[]).is_empty());
+    let r = w.wr(cl.0, cl.1, &[]);
+    let Br::Txn { data, buffer, .. } = txn_of(&only(&r).3) else {
+        unreachable!()
+    };
+    assert_eq!(u32le(&data, 0), TYPE_HANDLE);
+    let ch = u64le(&data, 8) as u32;
+    let mut wb = cmd32(BC_ACQUIRE, ch);
+    wb.extend(cmd64(BC_FREE_BUFFER, buffer));
+    w.w(cl.0, cl.1, &wb);
+    ch
+}
+
+#[test]
+fn objects_travel_as_handles_and_come_home_as_pointers() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+    assert_eq!(
+        h, 1,
+        "the first handle in a process that is not the manager"
+    );
+
+    // A service thread waits; the client calls the object.
+    w.enter(svc, 31);
+    let t = w.txn(40, BC_TRANSACTION, h, 99, 0, b"ping", &[]);
+    let r = w.wr(cl, 40, &t);
+    let got = r.iter().find(|x| x.0 == svc).unwrap();
+    assert_eq!(got.1, 31);
+    let Br::Txn {
+        cmd,
+        ptr,
+        cookie,
+        code,
+        pid,
+        ..
+    } = txn_of(&got.3)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (cmd, ptr, cookie, code, pid),
+        (BR_TRANSACTION, 0xAAAA, 0xBBBB, 99, 40)
+    );
+
+    // Sending the handle back to its owner turns it into the pointer again.
+    let mut w2 = World::new();
+    let sm2 = with_manager(&mut w2);
+    let svc2 = w2.proc(30);
+    let cl2 = w2.proc(40);
+    let h2 = publish(&mut w2, sm2, (svc2, 30), (cl2, 40));
+    w2.enter(svc2, 31);
+    let t = w2.txn(
+        40,
+        BC_TRANSACTION,
+        h2,
+        5,
+        0,
+        &obj(TYPE_HANDLE, 0, h2 as u64, 0),
+        &[0],
+    );
+    let r = w2.wr(cl2, 40, &t);
+    let Br::Txn { data, .. } = txn_of(&r.iter().find(|x| x.0 == svc2).unwrap().3) else {
+        unreachable!()
+    };
+    assert_eq!(u32le(&data, 0), TYPE_BINDER);
+    assert_eq!((u64le(&data, 8), u64le(&data, 16)), (0xAAAA, 0xBBBB));
+}
+
+#[test]
+fn death_is_reported_and_calls_to_the_dead_fail() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+
+    assert!(
+        w.wr(cl, 40, &death(BC_REQUEST_DEATH_NOTIFICATION, h, 0xD1))
+            .is_empty()
+    );
+    // A second client thread is in the middle of a call when the service dies.
+    w.enter(svc, 31);
+    let t = w.txn(40, BC_TRANSACTION, h, 1, 0, b"x", &[]);
+    w.wr(cl, 41, &t);
+    assert!(w.wr(cl, 41, &[]).is_empty());
+
+    w.b.release(svc);
+    let r = w.done();
+    let t40 = r.iter().find(|x| x.1 == 40).unwrap();
+    assert!(t40.3.contains(&Br::Death(BR_DEAD_BINDER, 0xD1)));
+    let t41 = r.iter().find(|x| x.1 == 41).unwrap();
+    assert!(t41.3.contains(&Br::Simple(BR_DEAD_REPLY)));
+
+    // A new call to the dead object fails at once.
+    let t = w.txn(40, BC_TRANSACTION, h, 1, 0, b"x", &[]);
+    let r = w.wr(cl, 41, &t);
+    assert!(only(&r).3.contains(&Br::Simple(BR_DEAD_REPLY)));
+
+    // Acknowledge, drop every reference: nothing may be left.
+    let mut wb = cmd64(BC_DEAD_BINDER_DONE, 0xD1);
+    wb.extend(death(BC_CLEAR_DEATH_NOTIFICATION, h, 0xD1));
+    wb.extend(cmd32(BC_RELEASE, h));
+    let r = w.wr(cl, 40, &wb);
+    assert!(
+        only(&r)
+            .3
+            .contains(&Br::Death(BR_CLEAR_DEATH_NOTIFICATION_DONE, 0xD1))
+    );
+    w.b.release(cl);
+    w.b.release(sm);
+    assert_eq!(w.b.counts(), (0, 0, 0));
+    assert!(w.b.deaths.is_empty());
+}
+
+#[test]
+fn descriptors_are_handed_over() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+    w.enter(svc, 31);
+
+    let mut data = vec![0u8; 8];
+    data.extend(obj(TYPE_FD, 0, 5, 0));
+    let t = w.txn(40, BC_TRANSACTION, h, 1, TF_ACCEPT_FDS, &data, &[8]);
+    let r = w.wr(cl, 40, &t);
+    let got = r.iter().find(|x| x.0 == svc).unwrap();
+    let Br::Txn { buffer, .. } = txn_of(&got.3) else {
+        unreachable!()
+    };
+    // Descriptor 5 of the sender, to be stored in the object's handle field.
+    assert_eq!(got.4, vec![((buffer - BASE) as u32 + 8 + 8, 1005)]);
+
+    // A descriptor the sender does not have fails the call.
+    let t = w.txn(40, BC_TRANSACTION, h, 1, 0, &obj(TYPE_FD, 0, 500, 0), &[0]);
+    let r = w.wr(cl, 41, &t);
+    assert!(only(&r).3.contains(&Br::Simple(BR_FAILED_REPLY)));
+}
+
+#[test]
+fn one_way_calls_to_one_object_are_serialised() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+
+    assert!(!w.b.poll_ready(svc));
+    w.b.take_touched();
+    for code in [1, 2] {
+        let t = w.txn(40, BC_TRANSACTION, h, code, TF_ONE_WAY, b"x", &[]);
+        w.wr(cl, 40, &t);
+    }
+    // Nobody is reading in the service: its descriptor polls readable.
+    assert!(w.b.poll_ready(svc));
+    assert!(w.b.take_touched().contains(&svc));
+    // Two idle service threads, but only the first call is delivered.
+    let r1 = w.wr(svc, 31, &BC_ENTER_LOOPER.to_le_bytes());
+    let Br::Txn {
+        code, buffer, pid, ..
+    } = txn_of(&only(&r1).3)
+    else {
+        unreachable!()
+    };
+    assert_eq!((code, pid), (1, 0));
+    w.enter(svc, 32);
+    // Freeing the first buffer releases the second call to the same thread.
+    let r = w.wr(svc, 31, &cmd64(BC_FREE_BUFFER, buffer));
+    let Br::Txn { code, .. } = txn_of(&r.iter().find(|x| x.1 == 31).unwrap().3) else {
+        unreachable!()
+    };
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn an_interrupted_read_is_cancelled_once() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    w.b.cancel(sm, 10);
+    let r = w.done();
+    assert_eq!(only(&r).2, -EINTR);
+    w.b.cancel(sm, 10);
+    assert!(w.done().is_empty());
+}
+
+#[test]
+fn closing_the_descriptor_wakes_every_waiting_thread() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let p = w.proc(2);
+    w.enter(p, 20);
+    w.enter(p, 21);
+    // A thread that is not waiting gets nothing.
+    let r = w.wr(p, 22, &BC_ENTER_LOOPER.to_le_bytes());
+    assert_eq!(only(&r).3, vec![Br::Simple(BR_NOOP)]);
+
+    w.b.wake_threads(p);
+    let mut r = w.done();
+    r.sort_by_key(|d| d.1);
+    assert_eq!(r.len(), 2);
+    assert_eq!((r[0].0, r[0].1, r[0].2), (p, 20, -EINTR));
+    assert_eq!((r[1].0, r[1].1, r[1].2), (p, 21, -EINTR));
+    // The other process is untouched, and the woken threads can wait again.
+    w.b.wake_threads(p);
+    assert!(w.done().is_empty());
+    assert!(w.wr(p, 20, &[]).is_empty());
+    w.b.cancel(sm, 10);
+    assert_eq!(only(&w.done()).2, -EINTR);
+}
+
+#[test]
+fn bad_input_does_not_panic() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let c = w.proc(20);
+    // Unknown handle, truncated command, wild pointers, absurd sizes.
+    let t = w.txn(20, BC_TRANSACTION, 77, 1, 0, b"x", &[]);
+    assert!(
+        only(&w.wr(c, 20, &t))
+            .3
+            .contains(&Br::Simple(BR_FAILED_REPLY))
+    );
+    assert_eq!(only(&w.wr(c, 20, &BC_TRANSACTION.to_le_bytes())).2, -EFAULT);
+    assert_eq!(only(&w.wr(c, 20, &0x63ffu32.to_le_bytes())).2, -EINVAL);
+    let mut t = w.txn(20, BC_TRANSACTION, 0, 1, 0, b"x", &[]);
+    t[4 + TR_DATA_PTR..4 + TR_DATA_PTR + 8].copy_from_slice(&u64::MAX.to_le_bytes()[..]);
+    t[4 + TR_DATA_SIZE..4 + TR_DATA_SIZE + 8].copy_from_slice(&64u64.to_le_bytes());
+    assert!(
+        only(&w.wr(c, 20, &t))
+            .3
+            .contains(&Br::Simple(BR_FAILED_REPLY))
+    );
+    t[4 + TR_DATA_SIZE..4 + TR_DATA_SIZE + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(
+        only(&w.wr(c, 20, &t))
+            .3
+            .contains(&Br::Simple(BR_FAILED_REPLY))
+    );
+    // An object offset outside the data.
+    let t = w.txn(
+        20,
+        BC_TRANSACTION,
+        0,
+        1,
+        0,
+        &obj(TYPE_BINDER, 0, 1, 1),
+        &[8],
+    );
+    assert!(
+        only(&w.wr(c, 20, &t))
+            .3
+            .contains(&Br::Simple(BR_FAILED_REPLY))
+    );
+    let mut junk = cmd32(BC_RELEASE, 9);
+    junk.extend(cmd64(BC_FREE_BUFFER, 12345));
+    junk.extend(cmd64(BC_DEAD_BINDER_DONE, 1));
+    junk.extend(ptr_cookie(BC_ACQUIRE_DONE, 1, 2));
+    w.b.write_read(&mut w.h, c, 20, 0, &junk, 0, 0, 0);
+    assert_eq!(only(&w.done()).2, 0);
+    w.b.thread_exit(c, 20);
+    w.b.thread_exit(c, 999);
+    w.b.release(c);
+    w.b.release(c);
+    w.b.release(sm);
+    assert_eq!(w.b.counts(), (0, 0, 0));
+}

@@ -1,0 +1,833 @@
+//! The supervisor: parent of the guest, and home of the binder broker.
+//! Specs: docs/specs/binder-wire.md (SP5), binder-semantics.md (SP6).
+//! Cards C10 and B1-B7.
+//!
+//! One thread, one epoll loop. It accepts connections from the shim's binder
+//! front end (`nb_shim::binder`), feeds what they send into the driver state
+//! machine (`nb_binder`), and sends the answers back. Transaction payloads
+//! are copied with `process_vm_readv` directly from the sender's memory into
+//! the receiver's buffer, a memfd the broker created and the receiver mapped.
+
+use nb_abi::bipc::*;
+use nb_abi::{ProcState, STATE_OFFSET, ShortPath, ZONE_BASE_ARM, ZONE_BASE_ARM64};
+use nb_binder::wire::{
+    BC_REPLY, BC_TRANSACTION, TR_DATA_PTR, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TYPE_FD,
+};
+use nb_binder::{Binder, Host, MAX_MAP, ProcId};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+/// Largest write buffer the broker reads in one request. libbinder's is a
+/// few hundred bytes; the rest is picked up by the caller's next ioctl.
+const MAX_WRITE: usize = 1 << 20;
+/// How often processes that vanished without closing their connection are
+/// looked for (a forked child can keep a dead parent's sockets open).
+const SWEEP_MS: i32 = 2000;
+
+fn os_err(what: &str) -> String {
+    format!("{what}: {}", io::Error::last_os_error())
+}
+
+/// Reads `buf.len()` bytes at `addr` in process `pid`.
+fn read_mem(pid: i32, addr: u64, buf: &mut [u8]) -> bool {
+    let mut done = 0;
+    while done < buf.len() {
+        let local = libc::iovec {
+            iov_base: buf[done..].as_mut_ptr().cast(),
+            iov_len: buf.len() - done,
+        };
+        let Some(at) = addr.checked_add(done as u64) else {
+            return false;
+        };
+        let remote = libc::iovec {
+            iov_base: at as usize as *mut libc::c_void,
+            iov_len: buf.len() - done,
+        };
+        // SAFETY: valid iovecs; the kernel validates the remote range.
+        let n = unsafe { libc::process_vm_readv(pid, &local, 1, &remote, 1, 0) };
+        if n <= 0 {
+            return false;
+        }
+        done += n as usize;
+    }
+    true
+}
+
+/// The broker's side of one guest process's receive buffer.
+struct ProcIo {
+    pid: i32,
+    memfd: OwnedFd,
+    map: *mut u8,
+    /// What the guest holds as its binder descriptor. Readable (counter
+    /// non-zero) while the process has work nobody is waiting for, so that
+    /// `poll` and `epoll` on it behave like on the real driver.
+    event: OwnedFd,
+    signalled: bool,
+}
+
+impl Drop for ProcIo {
+    fn drop(&mut self) {
+        // SAFETY: unmapping the mapping made in `ProcIo::new`.
+        unsafe { libc::munmap(self.map.cast(), MAX_MAP) };
+    }
+}
+
+impl ProcIo {
+    fn set_readable(&mut self, on: bool) {
+        if on == self.signalled {
+            return;
+        }
+        self.signalled = on;
+        let mut v = 1u64;
+        // SAFETY: an eventfd transfers exactly eight bytes.
+        unsafe {
+            if on {
+                libc::write(self.event.as_raw_fd(), (&v as *const u64).cast(), 8);
+            } else {
+                libc::read(self.event.as_raw_fd(), (&mut v as *mut u64).cast(), 8);
+            }
+        }
+    }
+
+    fn new(pid: i32) -> io::Result<ProcIo> {
+        // SAFETY: plain syscalls with valid arguments; results are checked.
+        unsafe {
+            let fd = libc::syscall(
+                libc::SYS_memfd_create,
+                c"nb-binder".as_ptr(),
+                libc::MFD_CLOEXEC,
+            ) as i32;
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let memfd = OwnedFd::from_raw_fd(fd);
+            // Sparse: pages exist only once a transaction touches them.
+            if libc::ftruncate(fd, MAX_MAP as libc::off_t) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                MAX_MAP,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            if map == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            let ev = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
+            if ev < 0 {
+                let e = io::Error::last_os_error();
+                libc::munmap(map, MAX_MAP);
+                return Err(e);
+            }
+            Ok(ProcIo {
+                pid,
+                memfd,
+                map: map.cast(),
+                event: OwnedFd::from_raw_fd(ev),
+                signalled: false,
+            })
+        }
+    }
+}
+
+#[derive(Default)]
+struct Io {
+    procs: HashMap<ProcId, ProcIo>,
+    /// Descriptors the current sender handed over, by its own numbers.
+    fds: HashMap<u32, OwnedFd>,
+}
+
+impl Host for Io {
+    type Fd = OwnedFd;
+
+    fn copy_in(&mut self, from_pid: i32, addr: u64, to: ProcId, off: usize, len: usize) -> bool {
+        let Some(p) = self.procs.get(&to) else {
+            return false;
+        };
+        if off.checked_add(len).is_none_or(|end| end > MAX_MAP) {
+            return false;
+        }
+        // SAFETY: inside the receiver's mapping, which nothing else borrows.
+        let dst = unsafe { std::slice::from_raw_parts_mut(p.map.add(off), len) };
+        len == 0 || read_mem(from_pid, addr, dst)
+    }
+
+    fn buf(&mut self, p: ProcId) -> &mut [u8] {
+        match self.procs.get(&p) {
+            // SAFETY: the mapping is MAX_MAP bytes and lives as long as the entry.
+            Some(p) => unsafe { std::slice::from_raw_parts_mut(p.map, MAX_MAP) },
+            None => &mut [],
+        }
+    }
+
+    fn take_fd(&mut self, fd: u32) -> Option<OwnedFd> {
+        self.fds.get(&fd)?.try_clone().ok()
+    }
+}
+
+enum Kind {
+    New,
+    Proc(ProcId),
+    Thread(ProcId, i32),
+}
+
+/// An `OP_WR` that waits for the sender's descriptors.
+struct Stalled {
+    req: Req,
+    wdata: Vec<u8>,
+    need: Vec<u32>,
+}
+
+struct Conn {
+    /// Held so the connection closes when the entry is dropped.
+    _fd: OwnedFd,
+    kind: Kind,
+    stalled: Option<Stalled>,
+}
+
+enum Msg {
+    Req(Req, Vec<OwnedFd>),
+    Again,
+    Closed,
+}
+
+fn recv_msg(fd: RawFd) -> Msg {
+    let mut req = Req::default();
+    let mut iov = libc::iovec {
+        iov_base: (&mut req as *mut Req).cast(),
+        iov_len: size_of::<Req>(),
+    };
+    let mut ctl = [0u64; (64 + 4 * MAX_FDS) / 8];
+    // SAFETY: msghdr is plain data; all pointers reference live locals.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctl.as_mut_ptr().cast();
+        msg.msg_controllen = size_of_val(&ctl) as _;
+        let n = libc::recvmsg(fd, &mut msg, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC);
+        if n < 0 {
+            return match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EAGAIN) | Some(libc::EINTR) => Msg::Again,
+                _ => Msg::Closed,
+            };
+        }
+        if n == 0 {
+            return Msg::Closed;
+        }
+        let mut fds = Vec::new();
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let count = ((*c).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize) / 4;
+                let data = libc::CMSG_DATA(c).cast::<i32>();
+                for i in 0..count {
+                    fds.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+        if (n as usize) < size_of::<Req>() {
+            return Msg::Again;
+        }
+        Msg::Req(req, fds)
+    }
+}
+
+/// Sends one answer: header, `fix` values, `data`, and descriptors.
+fn send_resp(fd: RawFd, status: i32, write_consumed: u64, fix: &[u32], data: &[u8], fds: &[RawFd]) {
+    let resp = Resp {
+        status,
+        nfix: fix.len() as u32,
+        write_consumed,
+        read_len: data.len() as u32,
+        _pad: 0,
+    };
+    let mut iov = [
+        libc::iovec {
+            iov_base: (&resp as *const Resp).cast_mut().cast(),
+            iov_len: size_of::<Resp>(),
+        },
+        libc::iovec {
+            iov_base: fix.as_ptr().cast_mut().cast(),
+            iov_len: 4 * fix.len(),
+        },
+        libc::iovec {
+            iov_base: data.as_ptr().cast_mut().cast(),
+            iov_len: data.len(),
+        },
+    ];
+    // SAFETY: msghdr is plain data; all pointers reference live buffers and
+    // the control buffer is sized with CMSG_SPACE.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = iov.as_mut_ptr();
+        msg.msg_iovlen = 3;
+        let space = libc::CMSG_SPACE(4 * fds.len() as u32) as usize;
+        let mut ctl = vec![0u64; space.div_ceil(8)];
+        if !fds.is_empty() {
+            msg.msg_control = ctl.as_mut_ptr().cast();
+            msg.msg_controllen = space as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(4 * fds.len() as u32) as _;
+            std::ptr::copy_nonoverlapping(
+                fds.as_ptr(),
+                libc::CMSG_DATA(c).cast::<i32>(),
+                fds.len(),
+            );
+        }
+        // A failure means the thread is gone; its connection closes next.
+        libc::sendmsg(fd, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL);
+    }
+}
+
+/// Descriptor numbers named by `BINDER_TYPE_FD` objects in the transactions
+/// of a write buffer. The broker has to ask the sender for them before the
+/// state machine can run.
+fn scan_fds(pid: i32, w: &[u8]) -> Vec<u32> {
+    let u64at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let mut need = Vec::new();
+    let mut pos = 0;
+    while pos + 4 <= w.len() {
+        let cmd = u32::from_le_bytes(w[pos..pos + 4].try_into().unwrap());
+        let sz = ((cmd >> 16) & 0x3fff) as usize;
+        if pos + 4 + sz > w.len() {
+            break;
+        }
+        let arg = &w[pos + 4..pos + 4 + sz];
+        pos += 4 + sz;
+        if cmd != BC_TRANSACTION && cmd != BC_REPLY {
+            continue;
+        }
+        let n = (u64at(arg, TR_OFFSETS_SIZE) / 8) as usize;
+        if n == 0 || n > MAX_MAP / 8 {
+            continue;
+        }
+        let mut offs = vec![0u8; n * 8];
+        if !read_mem(pid, u64at(arg, TR_OFFSETS_PTR), &mut offs) {
+            continue;
+        }
+        let data = u64at(arg, TR_DATA_PTR);
+        // The first 16 bytes of every object: type, flags, handle.
+        let mut heads = vec![0u8; n * 16];
+        for (chunk, head) in offs.chunks(8 * 512).zip(heads.chunks_mut(16 * 512)) {
+            let remote: Vec<libc::iovec> = chunk
+                .chunks(8)
+                .map(|o| libc::iovec {
+                    iov_base: data.wrapping_add(u64at(o, 0)) as usize as *mut libc::c_void,
+                    iov_len: 16,
+                })
+                .collect();
+            let local = libc::iovec {
+                iov_base: head.as_mut_ptr().cast(),
+                iov_len: head.len(),
+            };
+            // SAFETY: valid iovecs; the kernel validates the remote ranges.
+            // A short read leaves zeroes, which are not descriptor objects.
+            unsafe {
+                libc::process_vm_readv(pid, &local, 1, remote.as_ptr(), remote.len() as _, 0)
+            };
+        }
+        for h in heads.chunks(16) {
+            let fd = u64at(h, 8) as u32;
+            if u32::from_le_bytes(h[..4].try_into().unwrap()) == TYPE_FD
+                && !need.contains(&fd)
+                && need.len() < MAX_FDS
+            {
+                need.push(fd);
+            }
+        }
+    }
+    need
+}
+
+struct Broker {
+    core: Binder<OwnedFd>,
+    io: Io,
+    ep: RawFd,
+    conns: HashMap<RawFd, Conn>,
+    by_pid: HashMap<i32, ProcId>,
+    threads: HashMap<(ProcId, i32), RawFd>,
+}
+
+impl Broker {
+    fn watch(&self, fd: RawFd) {
+        let mut ev = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: fd as u64,
+        };
+        // SAFETY: valid epoll descriptor and event.
+        unsafe { libc::epoll_ctl(self.ep, libc::EPOLL_CTL_ADD, fd, &mut ev) };
+    }
+
+    fn accept(&mut self, listener: RawFd) {
+        loop {
+            // SAFETY: accepting on our own listening socket.
+            let fd = unsafe {
+                libc::accept4(
+                    listener,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                )
+            };
+            if fd < 0 {
+                return;
+            }
+            self.watch(fd);
+            self.conns.insert(
+                fd,
+                Conn {
+                    // SAFETY: a descriptor accept4 just returned.
+                    _fd: unsafe { OwnedFd::from_raw_fd(fd) },
+                    kind: Kind::New,
+                    stalled: None,
+                },
+            );
+        }
+    }
+
+    /// Sends every answer the state machine has produced.
+    fn deliver(&mut self) {
+        for c in self.core.take_completions() {
+            let Some(&fd) = self.threads.get(&(c.proc, c.tid)) else {
+                continue;
+            };
+            let fix: Vec<u32> = c.fds.iter().map(|f| f.0).collect();
+            let fds: Vec<RawFd> = c.fds.iter().map(|f| f.1.as_raw_fd()).collect();
+            send_resp(fd, c.status, c.write_consumed, &fix, &c.data, &fds);
+        }
+    }
+
+    fn release_proc(&mut self, p: ProcId) {
+        self.core.release(p);
+        if let Some(io) = self.io.procs.remove(&p)
+            && self.by_pid.get(&io.pid) == Some(&p)
+        {
+            self.by_pid.remove(&io.pid);
+        }
+        self.deliver();
+        // Thread connections of a dead process close by themselves; until
+        // then they must not receive anything.
+        self.threads.retain(|k, _| k.0 != p);
+    }
+
+    fn close(&mut self, fd: RawFd) {
+        let Some(conn) = self.conns.remove(&fd) else {
+            return;
+        };
+        match conn.kind {
+            Kind::New => {}
+            Kind::Proc(p) => self.release_proc(p),
+            Kind::Thread(p, tid) => {
+                if self.threads.get(&(p, tid)) == Some(&fd) {
+                    self.threads.remove(&(p, tid));
+                    self.core.thread_exit(p, tid);
+                    self.deliver();
+                }
+            }
+        }
+    }
+
+    fn on_readable(&mut self, fd: RawFd) {
+        match recv_msg(fd) {
+            Msg::Again => {}
+            Msg::Closed => self.close(fd),
+            Msg::Req(req, fds) => self.handle(fd, req, fds),
+        }
+        self.update_poll();
+    }
+
+    /// Brings the binder descriptors of the processes whose queues changed
+    /// in line with what the state machine says `poll` should report.
+    fn update_poll(&mut self) {
+        for p in self.core.take_touched() {
+            if let Some(io) = self.io.procs.get_mut(&p) {
+                io.set_readable(self.core.poll_ready(p));
+            }
+        }
+    }
+
+    fn handle(&mut self, fd: RawFd, req: Req, fds: Vec<OwnedFd>) {
+        let Some(conn) = self.conns.get_mut(&fd) else {
+            return;
+        };
+        if let Kind::New = conn.kind {
+            if req.op == OP_OPEN {
+                // A pid that opens again (after exec) starts from nothing.
+                if let Some(old) = self.by_pid.remove(&req.pid) {
+                    self.release_proc(old);
+                }
+                match ProcIo::new(req.pid) {
+                    Ok(io) => {
+                        let p = self.core.open(req.pid);
+                        send_resp(
+                            fd,
+                            0,
+                            0,
+                            &[],
+                            &[],
+                            &[io.memfd.as_raw_fd(), io.event.as_raw_fd()],
+                        );
+                        self.io.procs.insert(p, io);
+                        self.by_pid.insert(req.pid, p);
+                        self.conns.get_mut(&fd).unwrap().kind = Kind::Proc(p);
+                    }
+                    Err(e) => {
+                        eprintln!("nb-run: binder buffer for pid {}: {e}", req.pid);
+                        send_resp(fd, -libc::ENOMEM, 0, &[], &[], &[]);
+                    }
+                }
+                return;
+            }
+            let Some(&p) = self.by_pid.get(&req.pid) else {
+                send_resp(fd, -libc::EINVAL, 0, &[], &[], &[]);
+                return;
+            };
+            conn.kind = Kind::Thread(p, req.tid);
+            self.threads.insert((p, req.tid), fd);
+        }
+        if let Kind::Proc(p) = self.conns[&fd].kind
+            && req.op == OP_FLUSH
+        {
+            self.core.wake_threads(p);
+            self.deliver();
+            return;
+        }
+        let Kind::Thread(p, tid) = self.conns[&fd].kind else {
+            return;
+        };
+        let a = req.a;
+        match req.op {
+            OP_MAP => {
+                let st = self.core.set_map(p, a[0], a[1] as usize);
+                send_resp(fd, st, 0, &[], &[], &[]);
+            }
+            OP_SET_MAX_THREADS => {
+                let st = self.core.set_max_threads(p, tid, a[0] as u32);
+                send_resp(fd, st, 0, &[], &[], &[]);
+            }
+            OP_SET_CONTEXT_MGR => {
+                let st = self.core.set_context_mgr(p, tid);
+                send_resp(fd, st, 0, &[], &[], &[]);
+            }
+            OP_THREAD_EXIT => {
+                self.core.thread_exit(p, tid);
+                send_resp(fd, 0, 0, &[], &[], &[]);
+                self.deliver();
+            }
+            OP_CANCEL => {
+                self.core.cancel(p, tid);
+                self.deliver();
+            }
+            OP_WR => {
+                let Some(pid) = self.core.pid_of(p) else {
+                    send_resp(fd, -libc::EINVAL, a[2], &[], &[], &[]);
+                    return;
+                };
+                let len = (a[1].saturating_sub(a[2]) as usize).min(MAX_WRITE);
+                let mut wdata = vec![0u8; len];
+                if len > 0 && !read_mem(pid, a[0].wrapping_add(a[2]), &mut wdata) {
+                    send_resp(fd, -libc::EFAULT, a[2], &[], &[], &[]);
+                    return;
+                }
+                let need = scan_fds(pid, &wdata);
+                if need.is_empty() {
+                    self.write_read(p, tid, &req, &wdata);
+                } else {
+                    send_resp(fd, ST_NEED_FDS, 0, &need, &[], &[]);
+                    self.conns.get_mut(&fd).unwrap().stalled = Some(Stalled { req, wdata, need });
+                }
+            }
+            OP_FDS => {
+                let Some(st) = self.conns.get_mut(&fd).unwrap().stalled.take() else {
+                    return;
+                };
+                if a[0] == 0 {
+                    self.io.fds = st.need.iter().copied().zip(fds).collect();
+                }
+                self.write_read(p, tid, &st.req, &st.wdata);
+            }
+            _ => send_resp(fd, -libc::EINVAL, 0, &[], &[], &[]),
+        }
+    }
+
+    fn write_read(&mut self, p: ProcId, tid: i32, req: &Req, wdata: &[u8]) {
+        let a = req.a;
+        self.core.write_read(
+            &mut self.io,
+            p,
+            tid,
+            req.euid,
+            wdata,
+            a[2],
+            a[3] as usize,
+            a[4] as usize,
+        );
+        self.io.fds.clear();
+        self.deliver();
+    }
+
+    /// Releases processes that died while something else kept their
+    /// connection open.
+    fn sweep(&mut self) {
+        let dead: Vec<ProcId> = self
+            .io
+            .procs
+            .iter()
+            .filter(|(_, io)| !alive(io.pid))
+            .map(|(p, _)| *p)
+            .collect();
+        for p in dead {
+            self.release_proc(p);
+        }
+        self.update_poll();
+    }
+}
+
+/// False for a process that no longer exists or is a zombie.
+fn alive(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // "pid (comm) S ...": the state follows the last ')'.
+    !matches!(
+        stat.rsplit_once(')')
+            .and_then(|x| x.1.trim_start().chars().next()),
+        Some('Z') | Some('X') | None
+    )
+}
+
+/// The container root recorded in the state area of guest process `pid`.
+fn guest_root_of(pid: i32) -> Option<Vec<u8>> {
+    let off = (STATE_OFFSET + std::mem::offset_of!(ProcState, root)) as u64;
+    let mut raw = [0u8; size_of::<ShortPath>()];
+    for base in [ZONE_BASE_ARM64, ZONE_BASE_ARM] {
+        if read_mem(pid, base + off, &mut raw) {
+            let len = (u16::from_le_bytes([raw[0], raw[1]]) as usize).min(raw.len() - 2);
+            return Some(raw[2..2 + len].to_vec());
+        }
+    }
+    None
+}
+
+/// Kills every process of the container rooted at `root`.
+fn kill_guest(root: &Path) {
+    let me = std::process::id() as i32;
+    for _ in 0..20 {
+        let mut found = 0;
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return;
+        };
+        for e in dir.flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            if pid != me
+                && alive(pid)
+                && guest_root_of(pid).as_deref() == Some(root.as_os_str().as_bytes())
+            {
+                // SAFETY: signalling a process of this container.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                found += 1;
+            }
+        }
+        // SAFETY: reaping our own children.
+        while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+        if found == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Becomes the supervisor of a new guest.
+///
+/// Returns `Ok(())` in a forked child that is to become the guest's first
+/// process. The caller (the parent) never returns: it runs the broker until
+/// the first process exits or a termination signal arrives, then kills what
+/// is left of the guest and exits.
+/// A listening, non-blocking unix socket of type `kind` bound to `path`.
+fn listen_at(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
+    let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: plain syscalls with valid arguments; results are checked.
+    unsafe {
+        let listener = libc::socket(
+            libc::AF_UNIX,
+            kind | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        );
+        if listener < 0 {
+            return Err(os_err("socket"));
+        }
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as _;
+        let bytes = cpath.as_bytes_with_nul();
+        if bytes.len() > addr.sun_path.len() {
+            return Err(format!("socket path too long: {}", path.display()));
+        }
+        for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+            *d = *s as _;
+        }
+        let len =
+            (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len()) as libc::socklen_t;
+        if libc::bind(listener, (&addr as *const libc::sockaddr_un).cast(), len) != 0 {
+            return Err(os_err("bind"));
+        }
+        if libc::listen(listener, 256) != 0 {
+            return Err(os_err("listen"));
+        }
+        Ok(listener)
+    }
+}
+
+/// `gpu`: guest GL connections go to the renderer in the app
+/// (`gfpipe`), which connects to `run/gl`.
+pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String> {
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
+    let sock_path: PathBuf = run.join(std::ffi::OsStr::from_bytes(SOCK_NAME));
+    let _ = std::fs::remove_file(&sock_path);
+    let pipe_path = run.join("pipe");
+    let _ = std::fs::remove_file(&pipe_path);
+    let listener = listen_at(&sock_path, libc::SOCK_SEQPACKET)?;
+    let pipe_listener = listen_at(&pipe_path, libc::SOCK_STREAM)?;
+    let dev_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::DEV_SOCK));
+    let host_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::HOST_SOCK));
+    let _ = std::fs::remove_file(&dev_path);
+    let _ = std::fs::remove_file(&host_path);
+    let dev_listener = listen_at(&dev_path, libc::SOCK_SEQPACKET)?;
+    let gl_path = run.join("gl");
+    let _ = std::fs::remove_file(&gl_path);
+    let gl_listener = if gpu {
+        listen_at(&gl_path, libc::SOCK_SEQPACKET)?
+    } else {
+        -1
+    };
+    let host_listener = listen_at(&host_path, libc::SOCK_SEQPACKET)?;
+    // SAFETY: plain syscalls with valid arguments; results are checked.
+    let (sfd, child) = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::sigprocmask(libc::SIG_BLOCK, &set, &mut old);
+        let sfd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
+        if sfd < 0 {
+            return Err(os_err("signalfd"));
+        }
+        // Orphaned guest processes become our children, so none escapes.
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+
+        let child = libc::fork();
+        if child < 0 {
+            return Err(os_err("fork"));
+        }
+        if child == 0 {
+            libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+            libc::close(listener);
+            libc::close(pipe_listener);
+            libc::close(dev_listener);
+            if gl_listener >= 0 {
+                libc::close(gl_listener);
+            }
+            libc::close(host_listener);
+            libc::close(sfd);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            return Ok(());
+        }
+        (sfd, child)
+    };
+
+    let mut b = Broker {
+        core: Binder::new(),
+        io: Io::default(),
+        // SAFETY: no preconditions.
+        ep: unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) },
+        conns: HashMap::new(),
+        by_pid: HashMap::new(),
+        threads: HashMap::new(),
+    };
+    b.core.trace = trace_binder;
+    b.watch(listener);
+    b.watch(sfd);
+    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, b.ep);
+    pipes.trace = trace_binder;
+    let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, b.ep)?;
+
+    let root = dir.join("root");
+    let finish = |code: i32| -> ! {
+        kill_guest(&root);
+        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_file(&pipe_path);
+        let _ = std::fs::remove_file(&dev_path);
+        let _ = std::fs::remove_file(&gl_path);
+        let _ = std::fs::remove_file(&host_path);
+        std::process::exit(code)
+    };
+    let mut last_sweep = std::time::Instant::now();
+    loop {
+        // SAFETY: epoll_event is plain data.
+        let mut evs: [libc::epoll_event; 64] = unsafe { std::mem::zeroed() };
+        // SAFETY: valid buffer of 64 events.
+        let n = unsafe { libc::epoll_wait(b.ep, evs.as_mut_ptr(), 64, SWEEP_MS) };
+        for ev in evs.iter().take(n.max(0) as usize) {
+            let fd = ev.u64 as RawFd;
+            if fd == listener {
+                b.accept(listener);
+            } else if fd == sfd {
+                loop {
+                    // SAFETY: signalfd_siginfo is plain data; valid buffer.
+                    let mut si: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
+                    let r = unsafe {
+                        libc::read(
+                            sfd,
+                            (&mut si as *mut libc::signalfd_siginfo).cast(),
+                            size_of_val(&si),
+                        )
+                    };
+                    if r != size_of_val(&si) as isize {
+                        break;
+                    }
+                    if si.ssi_signo != libc::SIGCHLD as u32 {
+                        finish(128 + si.ssi_signo as i32);
+                    }
+                }
+                loop {
+                    let mut status = 0;
+                    // SAFETY: reaping our own children.
+                    let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+                    if pid <= 0 {
+                        break;
+                    }
+                    if pid == child {
+                        let code = if libc::WIFEXITED(status) {
+                            libc::WEXITSTATUS(status)
+                        } else {
+                            128 + libc::WTERMSIG(status)
+                        };
+                        eprintln!("nb-run: the guest's first process exited ({code})");
+                        finish(code);
+                    }
+                }
+            } else if !pipes.on_readable(fd) && !devs.on_readable(fd) {
+                b.on_readable(fd);
+            }
+        }
+        if last_sweep.elapsed().as_millis() as i32 >= SWEEP_MS {
+            b.sweep();
+            last_sweep = std::time::Instant::now();
+        }
+    }
+}
