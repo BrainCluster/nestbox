@@ -66,6 +66,17 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): audio
+
+Spec: `docs/specs/audio.md`.
+
+**X1 done** for output: the guest's sound plays on the phone.
+`python tools/nb.py guest audiotest` passes in both modes; with the app's
+player connected a 440 Hz tone from a guest app arrives at 440 Hz. The
+guest uses the image's legacy emulator HAL on an emulated `/dev/eac`; the
+supervisor paces the guest's mixer in real time even with no player, so
+idle CPU stays at 1%. Microphone: silence.
+
 ### M5 in progress (2026-11-26): APK install and shared folder
 
 Spec: `docs/specs/apps-and-files.md`.

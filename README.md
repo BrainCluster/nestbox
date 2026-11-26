@@ -10,8 +10,8 @@ renders with the phone's GPU (OpenGL ES 2.0, through the ported emulator
 renderer in `renderer/`), with the image's software renderer as fallback.
 The guest has internet through the phone's connection. Apps install into
 the guest from the phone ("Open with Nestbox", or Install app… in Nestbox),
-and the guest's `/sdcard/Shared` is a folder on the phone. No sound yet,
-and the guest system still has to be installed from the PC with
+and the guest's `/sdcard/Shared` is a folder on the phone. Sound plays on the
+phone. The guest system still has to be installed from the PC with
 `nb.py guest setup`.
 
 - [docs/PLAN.md](docs/PLAN.md): architecture and roadmap
@@ -41,6 +41,7 @@ python tools/nb.py guest test m5 --boot 2  # network: DNS, TCP, HTTP, framework 
 python tools/nb.py guest boot --keep  # leave a guest running; `guest stop` ends it
 python tools/nb.py guest uitest      # taps, keys and swipes against the running guest
 python tools/nb.py guest installtest # APK install from the phone, /sdcard/Shared
+python tools/nb.py guest audiotest   # a 440 Hz tone from a guest app (after installtest)
 python tools/nb.py guest tap 360 640 # also: swipe X1 Y1 X2 Y2 [MS], key CODE, fps [S]
 python tools/nb.py guest screenshot out.png   # needs adb root
 python tools/nb.py guest script file.sh       # run a shell script in the guest

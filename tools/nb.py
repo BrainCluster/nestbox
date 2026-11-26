@@ -610,6 +610,51 @@ def cmd_guest_installtest(args) -> int:
     return 0 if okc == len(results) else 1
 
 
+def cmd_guest_audiotest(_args) -> int:
+    """Card X1 against a running guest with testapps/hello installed (run
+    installtest first): plays a 3 s 440 Hz tone. Checks that it takes real
+    time (the guest's mixer is paced in both modes) and, when the app's
+    player is connected (GPU mode, started by VmService), that the phone
+    receives the tone at the right pitch. TAP output."""
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    pkg = pkg_name(None)
+    player = "audio" in sh(f"run-as {pkg} ls files/{CONTAINER}/run", check=False).split() and \
+        "gl" in sh(f"run-as {pkg} ls files/{CONTAINER}/run", check=False).split()
+    hal = guest_sh("dumpsys media.audio_flinger | grep -E 'Output thread|Sample rate' | head -2")
+    check("the guest's mixer has an output", "Output thread" in hal)
+    adb("logcat", "-c")
+    out = guest_sh(
+        f"sh /system/bin/am start -W -n {HELLO_PKG}/.ToneActivity --ei seconds 3 | grep Status; "
+        "t0=$(date +%s); while dumpsys activity activities | grep -q 'mFocusedActivity.*ToneActivity' "
+        "&& [ $(($(date +%s) - t0)) -lt 20 ]; do sleep 0.2; done; echo elapsed $(($(date +%s) - t0))", 60)
+    m = re.search(r"elapsed (\d+)", out)
+    elapsed = int(m.group(1)) if m else -1
+    print(f"# the 3 s tone played for about {elapsed} s")
+    check("the tone starts", "Status: ok" in out)
+    check("playing takes real time (2 to 6 s)", 2 <= elapsed <= 6)
+    if player:
+        levels = [ln for ln in adb("logcat", "-d", "-s", "NestboxAudio:D").splitlines() if "audio:" in ln]
+        tones = []
+        for ln in levels:
+            m = re.search(r"peak (\d+), about (\d+) Hz", ln)
+            if m and int(m.group(1)) > 2000:
+                tones.append(int(m.group(2)))
+        print(f"# seconds with sound on the phone: {len(tones)}, pitch {tones}")
+        check("the phone plays the guest's sound", len(tones) >= 2)
+        check("at the right pitch (430 to 450 Hz)", any(430 <= hz <= 450 for hz in tones))
+    else:
+        print("# no player connected (software-mode boot): phone-side checks skipped")
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest audiotest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
 def cmd_guest_boot(args) -> int:
     """Starts the guest's init in the app sandbox, waits, shows the guest
     kernel log and running guest processes, then stops everything."""
@@ -810,6 +855,7 @@ def main() -> int:
     gf.set_defaults(fn=cmd_guest_fps)
     gsub.add_parser("uitest").set_defaults(fn=cmd_guest_uitest)
     gsub.add_parser("installtest").set_defaults(fn=cmd_guest_installtest)
+    gsub.add_parser("audiotest").set_defaults(fn=cmd_guest_audiotest)
     gss = gsub.add_parser("screenshot")
     gss.add_argument("out", nargs="?", default="guest.png")
     gss.set_defaults(fn=cmd_guest_screenshot)

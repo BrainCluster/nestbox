@@ -31,6 +31,7 @@ pub struct DevHub {
     ep: RawFd,
     fb: OwnedFd,
     conns: HashMap<RawFd, Kind>,
+    audio: crate::audio::Audio,
 }
 
 fn fb_info() -> FbInfo {
@@ -112,7 +113,12 @@ fn send_all(fd: RawFd, buf: &[u8]) -> bool {
 impl DevHub {
     /// `dev_listener` and `host_listener` are listening, non-blocking
     /// `SOCK_SEQPACKET` sockets; `ep` the supervisor's epoll descriptor.
-    pub fn new(dev_listener: RawFd, host_listener: RawFd, ep: RawFd) -> Result<DevHub, String> {
+    pub fn new(
+        dev_listener: RawFd,
+        host_listener: RawFd,
+        audio_listener: RawFd,
+        ep: RawFd,
+    ) -> Result<DevHub, String> {
         // SAFETY: plain syscalls; results are checked.
         let fb = unsafe {
             let fd = libc::syscall(
@@ -145,6 +151,7 @@ impl DevHub {
             ep,
             fb,
             conns: HashMap::new(),
+            audio: crate::audio::Audio::new(audio_listener),
         };
         h.watch(dev_listener);
         h.watch(host_listener);
@@ -255,6 +262,16 @@ impl DevHub {
                     if packet == DEV_FB {
                         send_fb(fd, self.fb.as_raw_fd());
                         self.close(fd);
+                        break;
+                    } else if packet == DEV_EAC {
+                        // Sound runs on threads of its own (audio.rs).
+                        self.conns.remove(&fd);
+                        // SAFETY: valid epoll descriptor; null event allowed for DEL.
+                        unsafe {
+                            libc::epoll_ctl(self.ep, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut())
+                        };
+                        // SAFETY: the hub owned fd; ownership moves to the audio thread.
+                        self.audio.serve_guest(unsafe { OwnedFd::from_raw_fd(fd) });
                         break;
                     } else if packet == DEV_INPUT64 || packet == DEV_INPUT32 {
                         let wide = packet == DEV_INPUT64;

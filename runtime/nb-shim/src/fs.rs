@@ -651,6 +651,9 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if crate::gfpipe::is_device(g.bytes()) {
         return Ok(crate::gfpipe::open(flags));
     }
+    if g.bytes() == b"/dev/eac" {
+        return Ok(crate::dev::open_eac(flags));
+    }
     if crate::dev::is_input(g.bytes()) {
         return Ok(crate::dev::open_input(flags));
     }

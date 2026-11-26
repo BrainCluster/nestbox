@@ -561,6 +561,13 @@ mod android {
                 "/system/lib64/hw/gralloc.goldfish.default.so",
                 &dir.join("root/system/lib64/hw/gralloc.default.so"),
             ),
+            // Sound: the image's primary audio HAL drives an ALSA card; its
+            // legacy twin writes PCM to /dev/eac, which the supervisor
+            // serves (docs/specs/audio.md).
+            (
+                "/system/lib64/hw/audio.primary.goldfish.so",
+                &dir.join("root/system/lib64/hw/audio.primary.goldfish_legacy.so"),
+            ),
         ] {
             st.bindings[n].guest.set(g.as_bytes());
             short(
@@ -659,6 +666,7 @@ mod android {
             ("ashmem", 10 << 8 | 61),
             ("graphics/fb0", 29 << 8),
             ("goldfish_pipe", 10 << 8 | 62),
+            ("eac", 10 << 8 | 63),
             ("input/event0", 13 << 8 | 64),
         ] {
             let node = devroot.join(name);

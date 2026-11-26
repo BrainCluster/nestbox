@@ -35,6 +35,56 @@ pub const DEV_INPUT64: &[u8] = b"input0:64";
 /// The same for a 32-bit process (16-byte `struct input_event`).
 pub const DEV_INPUT32: &[u8] = b"input0:32";
 
+/// First packet: this connection is the guest's `/dev/eac`, the emulator's
+/// sound device (docs/specs/audio.md).
+pub const DEV_EAC: &[u8] = b"eac";
+
+/// Socket in the container's `run` directory for the app's audio player
+/// (`SOCK_SEQPACKET`): the supervisor sends the guest's sound as packets of
+/// raw PCM in the format of [`audio`].
+pub const AUDIO_SOCK: &[u8] = b"audio";
+
+/// The sound format of the guest's audio HAL (`audio.primary.goldfish_legacy`).
+pub mod audio {
+    /// Output: 48 kHz, stereo, signed 16-bit little-endian. The HAL takes
+    /// whatever rate the guest's mixer asks for, and the mixer picks the
+    /// highest rate in the image's audio_policy.conf: 48000 (measured: a
+    /// 440 Hz tone played at 44.1 kHz came out at 403 Hz).
+    pub const OUT_RATE: u32 = 48000;
+    pub const OUT_CHANNELS: usize = 2;
+    /// Input: 8 kHz, mono, signed 16-bit little-endian.
+    pub const IN_RATE: u32 = 8000;
+    /// Bytes of input per packet: 20 ms.
+    pub const IN_CHUNK: usize = 320;
+    /// How far output may run ahead of real time when nothing plays it,
+    /// like a sound card's FIFO.
+    pub const OUT_LEAD_US: u64 = 50_000;
+    /// Bytes of output the guest's socket may hold before `write` blocks
+    /// (about 43 ms).
+    pub const OUT_SOCKET_BUFFER: usize = 8192;
+
+    /// How long `bytes` of output take to play, in microseconds.
+    pub const fn out_duration_us(bytes: usize) -> u64 {
+        (bytes / (OUT_CHANNELS * 2)) as u64 * 1_000_000 / OUT_RATE as u64
+    }
+
+    /// How long `bytes` of input last, in microseconds.
+    pub const fn in_duration_us(bytes: usize) -> u64 {
+        (bytes / 2) as u64 * 1_000_000 / IN_RATE as u64
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn durations() {
+            // 48000 frames of 16-bit stereo are one second.
+            assert_eq!(super::out_duration_us(48000 * 4), 1_000_000);
+            assert_eq!(super::out_duration_us(4096), 21_333);
+            assert_eq!(super::in_duration_us(super::IN_CHUNK), 20_000);
+        }
+    }
+}
+
 /// Socket in the container's `run` directory for the host app
 /// (`SOCK_SEQPACKET`). On connect the supervisor sends [`FbInfo`] with the
 /// framebuffer memfd as `SCM_RIGHTS`. Every packet from the app is a

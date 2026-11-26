@@ -176,6 +176,30 @@ pub fn open_input(flags: u32) -> isize {
     connect(name, flags)
 }
 
+/// `open("/dev/eac")`: the emulator's sound device, served by the
+/// supervisor (docs/specs/audio.md). A small send buffer makes `write`
+/// block about as long as the sound takes to play, as the device's did.
+pub fn open_eac(flags: u32) -> isize {
+    let fd = connect(DEV_EAC, flags);
+    if fd >= 0 {
+        const SOL_SOCKET: usize = 1;
+        const SO_SNDBUF: usize = 7;
+        let size = audio::OUT_SOCKET_BUFFER as i32;
+        // SAFETY: valid option buffer.
+        unsafe {
+            sys!(
+                nr::SETSOCKOPT,
+                fd,
+                SOL_SOCKET,
+                SO_SNDBUF,
+                &size as *const i32,
+                4usize
+            )
+        };
+    }
+    fd
+}
+
 /// True if `fd` is a socket connected to the supervisor's device socket.
 fn is_dev_conn(fd: i32) -> bool {
     let Some((want, n)) = dev_addr() else {
