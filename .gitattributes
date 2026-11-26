@@ -1,0 +1,13 @@
+# Text files are stored and checked out with LF on every platform.
+# Shell scripts are copied into the guest and run there, and gradlew is
+# run by sh; both break with CRLF.
+* text=auto eol=lf
+
+# Windows command scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binaries, in case detection guesses wrong.
+*.jar binary
+*.png binary
+*.so binary
