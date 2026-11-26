@@ -32,20 +32,21 @@ pub struct DevHub {
     fb: OwnedFd,
     conns: HashMap<RawFd, Kind>,
     audio: crate::audio::Audio,
+    display: Display,
 }
 
-fn fb_info() -> FbInfo {
+fn fb_info(d: &Display) -> FbInfo {
     FbInfo {
         magic: FB_INFO_MAGIC,
-        width: FB_WIDTH,
-        height: FB_HEIGHT,
-        smem_len: FB_SMEM_LEN,
+        width: d.width,
+        height: d.height,
+        smem_len: d.smem_len(),
     }
 }
 
-/// Sends `info` with the descriptor `fd` attached.
-fn send_fb(sock: RawFd, fd: RawFd) {
-    let info = fb_info();
+/// Sends the framebuffer's description with the descriptor `fd` attached.
+fn send_fb(sock: RawFd, fd: RawFd, d: &Display) {
+    let info = fb_info(d);
     let mut iov = libc::iovec {
         iov_base: (&info as *const FbInfo).cast_mut().cast(),
         iov_len: size_of::<FbInfo>(),
@@ -118,6 +119,7 @@ impl DevHub {
         host_listener: RawFd,
         audio_listener: RawFd,
         ep: RawFd,
+        display: Display,
     ) -> Result<DevHub, String> {
         // SAFETY: plain syscalls; results are checked.
         let fb = unsafe {
@@ -135,7 +137,7 @@ impl DevHub {
             let fd = OwnedFd::from_raw_fd(fd);
             if libc::ftruncate(
                 fd.as_raw_fd(),
-                (FB_SMEM_LEN + FB_TRAILER_LEN) as libc::off_t,
+                (display.smem_len() + FB_TRAILER_LEN) as libc::off_t,
             ) != 0
             {
                 return Err(format!(
@@ -152,6 +154,7 @@ impl DevHub {
             fb,
             conns: HashMap::new(),
             audio: crate::audio::Audio::new(audio_listener),
+            display,
         };
         h.watch(dev_listener);
         h.watch(host_listener);
@@ -182,7 +185,7 @@ impl DevHub {
                 break;
             }
             if host {
-                send_fb(c, self.fb.as_raw_fd());
+                send_fb(c, self.fb.as_raw_fd(), &self.display);
                 self.conns.insert(c, Kind::Host);
             } else {
                 self.conns.insert(c, Kind::DevNew);
@@ -260,7 +263,7 @@ impl DevHub {
             match self.conns[&fd] {
                 Kind::DevNew => {
                     if packet == DEV_FB {
-                        send_fb(fd, self.fb.as_raw_fd());
+                        send_fb(fd, self.fb.as_raw_fd(), &self.display);
                         self.close(fd);
                         break;
                     } else if packet == DEV_EAC {

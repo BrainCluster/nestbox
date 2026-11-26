@@ -28,13 +28,13 @@ its `:vm` process (renderer, guest lifecycle) talk is host-ipc.md.
 
 ## 2. Framebuffer memfd
 
-Name `nb-fb0`. Layout, for mode W×H (720×1280, fixed for now):
+Name `nb-fb0`. Layout, for the container's mode W×H (section 10):
 
 | Offset | Size | Content |
 |---|---|---|
 | 0 | W·H·4 | screen 0, rows top to bottom, pixels R, G, B, X |
 | W·H·4 | W·H·4 | screen 1 |
-| `smem_len` = 2·W·H·4 | 4096 | trailer page |
+| `smem_len` = 2·W·H·4 rounded up to 4096 | 4096 | trailer page |
 
 Trailer (`FbTrailer`, little-endian):
 
@@ -50,6 +50,9 @@ torn frame if the guest flips twice during the copy; with a 2 ms copy and
 a guest that flips at most 60 times a second this has not been observed.
 
 The fourth byte of a pixel is padding. Readers must not treat it as alpha.
+The guest leaves it at 0; the app's display clears its canvas to black
+before drawing each frame, because the phone's hardware canvas blended
+the bitmap by that byte even though it was marked opaque.
 
 ## 3. `run/dev`: shim to supervisor
 
@@ -160,8 +163,14 @@ canvas into the `SurfaceView`, scaled to the largest centred rectangle
 with the guest's aspect ratio. Touch positions are mapped back through the
 same rectangle and clamped to the guest's screen.
 
-Below the picture are three buttons for the guest's Back, Home and
-Recents keys. The phone's own Back and volume keys also go to the guest.
+The activity uses the whole phone screen, under the camera cutout too
+(`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`, the phone's bars hidden and
+shown over it with a swipe), so a guest with the phone's own resolution
+fills it with no bars. The guest draws its own navigation bar (Back,
+Home, Recents): nb-run sets `qemu.hw.mainkeys=0` (section 10). Until
+2026-11-26 the app drew these three buttons in a strip beside the guest,
+which kept a full-resolution guest from filling the screen. The phone's
+own Back and volume keys also go to the guest.
 
 Debuggable builds draw a statistics line (guest flips per second, frames
 shown, host time per frame) and log it with tag `Nestbox`.
@@ -195,7 +204,8 @@ open.
 
 ## 8. Not done
 
-- Mode is fixed at 720×1280, 320 dpi; no rotation; no resize.
+- The mode is set per container at start (section 10); no rotation, no
+  resize while running.
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
@@ -270,9 +280,59 @@ does. Tools that count frames work in both modes.
 GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL
 extensions, EGL 1.4 with `EGL_KHR_image_base` and
 `EGL_KHR_gl_texture_2D_image`, 320 dpi, 60 Hz. The reasons are in
-`renderer/README.md`.
+`renderer/README.md`. The 320 dpi no longer decides the guest's density:
+`qemu.sf.lcd_density` (section 10) overrides it.
 
 ### 9.5 Not done
 
 Vsync from the host; screenshots and the UI test's drawer check in this
 mode (card G11); GLES 1 (G9); GLES 3; parallel decoding (G14).
+
+## 10. Display mode (card K8)
+
+Each container has its own mode, `nb_abi::devipc::Display`: width and
+height (even, 320–4096 pixels) and density (120–640 dpi). It is `display`
+in `container.json` (container-layout.md section 2), chosen when a
+virtual phone is created and changeable in its settings
+(settings-logs.md). The app offers:
+
+- this phone's own screen, upright, at the density in use (so the user's
+  display size setting counts; odd sides made even), when it is within
+  the limits above (`Library.Screen.host`). It is listed first, marked
+  "recommended", and preselected for a new virtual phone. On the POCO F3
+  that is 1080 × 2400 at 396 dpi (physical density 440, display size
+  setting larger), which boots and passes `displaytest`;
+- 720 × 1280 at 320 dpi (preselected when the phone's own screen is out
+  of range; also the mode of a container without one), 1080 × 1920 at
+  420, 1080 × 2340 at 440 and 1440 × 2560 at 560.
+
+A virtual phone at the phone's own resolution fills the phone's screen
+(section 6); the camera cutout covers a little of the guest's status bar,
+as it does for the phone's own full-screen apps.
+
+`VmService` starts the supervisor with `nb-run run --boot --display
+WxH@DPI`. Without the option the mode is the default. Then:
+
+| Where | What follows the mode |
+|---|---|
+| supervisor (`DevHub`) | the framebuffer memfd's size; `FbInfo` to the shim, the app and `nb-run input`/`fbinfo` |
+| every guest process (`ProcState.display`) | the shim's `FBIOGET_VSCREENINFO` (size; physical size in mm from the dpi), `FBIOGET_FSCREENINFO` (`smem_len`, line length), the page-flip bound, and the touch axes' maximum (`devipc::input::axis_max`) |
+| `<container>/display` | `WxH@DPI` of the running guest, written at boot; a command that joins it (`nb-run run` without `--boot`) reads it, and so does `nb.py` |
+| `<container>/default.prop`, bound over the guest's `/default.prop` | the image's file plus `qemu.sf.lcd_density=<dpi>` and `qemu.hw.mainkeys=0` (the guest's own navigation bar, section 6) |
+| the app's `:vm` process | the renderer's size (`Renderer.start`), the status's width and height, which `DisplayActivity` lays out by |
+
+Density: Android 7.1's surfaceflinger and the framework's
+`DisplayMetrics` both take `qemu.sf.lcd_density` before anything else, so
+it sets the density in both rendering modes. Init reads `/default.prop`
+before any service starts. The emulator sets the property through its
+`qemu-props` service instead (pipe service `qemud:boot-properties`), which
+races surfaceflinger; that service still gets "not available".
+
+A changed mode takes effect at the next start. Android lays its apps out
+again for the new size; nothing in the guest has to be reset.
+
+Test: `nb.py guest displaytest` against a booted guest of any mode:
+`wm size`, `wm density`, the touch axes (`dumpsys input`), the framebuffer
+size (software mode), and a tap at the centre of the Settings "Display"
+row as located by `uiautomator dump`. Boot a mode from the PC with `nb.py
+guest boot --display WxH@DPI` (software mode).

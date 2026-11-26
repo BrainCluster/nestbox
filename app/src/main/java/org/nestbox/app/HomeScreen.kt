@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,6 +45,8 @@ data class HomeState(
     val installStatus: String? = null,
     /** The phone check found a problem (card K6): what it is. */
     val checkProblem: String? = null,
+    /** This phone's screen, if a guest can have it (card K8): the recommended one. */
+    val hostScreen: Library.Screen? = null,
 )
 
 /** What the home screen asks for; the activity does it. */
@@ -51,7 +55,7 @@ interface HomeActions {
     fun stop()
     fun open()
     fun installApp()
-    fun create(romId: String, name: String)
+    fun create(romId: String, name: String, screen: Library.Screen)
     fun delete(containerId: String)
     fun importFile()
     fun importUrl(url: String)
@@ -123,6 +127,7 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                                 else -> "Stopping…"
                             },
                             rom,
+                            "${c.screen.width} × ${c.screen.height}",
                             size,
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
@@ -187,9 +192,9 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
     }
 
     if (creating) {
-        CreateDialog(state.roms, onDismiss = { creating = false }) { romId, name ->
+        CreateDialog(state.roms, state.hostScreen, onDismiss = { creating = false }) { romId, name, screen ->
             creating = false
-            actions.create(romId, name)
+            actions.create(romId, name, screen)
         }
     }
     deleting?.let { c ->
@@ -285,15 +290,54 @@ private fun JobBanner(state: HomeState, actions: HomeActions) {
     }
 }
 
+/**
+ * The screens as radio buttons (card K8), tagged `screen-WxH@DPI`: this
+ * phone's own screen first, marked recommended, when the guest can have
+ * it ([host]), then the presets. A screen that is neither (set by hand in
+ * `container.json`) is listed too, so that it stays selected.
+ */
 @Composable
-private fun CreateDialog(roms: List<Library.Rom>, onDismiss: () -> Unit, onCreate: (String, String) -> Unit) {
+fun ScreenChoice(selected: Library.Screen, host: Library.Screen?, onSelect: (Library.Screen) -> Unit) {
+    Column {
+        Text("Screen", style = MaterialTheme.typography.labelLarge)
+        val options = (listOfNotNull(host) + Library.Screen.PRESETS + selected).distinct()
+        for (o in options) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = o == selected, onClick = { onSelect(o) })
+                    .testTag("screen-${o.arg}"),
+            ) {
+                RadioButton(selected = o == selected, onClick = { onSelect(o) })
+                Text(if (o == host) "This phone's screen: ${o.label} (recommended)" else o.label)
+            }
+        }
+        Text(
+            "Larger screens look sharper but are slower when the GPU is off.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun CreateDialog(
+    roms: List<Library.Rom>,
+    host: Library.Screen?,
+    onDismiss: () -> Unit,
+    onCreate: (String, String, Library.Screen) -> Unit,
+) {
     var name by remember { mutableStateOf("") }
     var romId by remember { mutableStateOf(roms.firstOrNull()?.id) }
+    // The phone's own screen when the guest can have it.
+    var screen by remember { mutableStateOf(host ?: Library.Screen.DEFAULT) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New virtual phone") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(40) },
@@ -311,14 +355,11 @@ private fun CreateDialog(roms: List<Library.Rom>, onDismiss: () -> Unit, onCreat
                         Text(r.name + if (r.verified) "" else " (unverified)")
                     }
                 }
-                Text(
-                    "Screen: 720 × 1280, 320 dpi.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                ScreenChoice(screen, host) { screen = it }
             }
         },
         confirmButton = {
-            TextButton(enabled = romId != null, onClick = { onCreate(romId!!, name.trim()) }) { Text("Create") }
+            TextButton(enabled = romId != null, onClick = { onCreate(romId!!, name.trim(), screen) }) { Text("Create") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

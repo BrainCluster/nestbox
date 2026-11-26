@@ -99,7 +99,7 @@ class FakeVmService : Service() {
 
         override fun downloadRom(url: String, allowUnsigned: Boolean) = false
 
-        override fun createContainer(romId: String, name: String) = false
+        override fun createContainer(romId: String, name: String, width: Int, height: Int, dpi: Int) = false
 
         override fun deleteContainer(containerId: String) = false
 

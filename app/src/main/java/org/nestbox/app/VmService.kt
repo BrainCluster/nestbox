@@ -110,8 +110,9 @@ class VmService : Service() {
 
         override fun start(containerId: String, gpu: Boolean): Boolean {
             if (!Vm.isInstalled(this@VmService, containerId)) return false
+            val screen = Library.screen(Vm.containerDir(this@VmService, containerId))
             synchronized(lock) {
-                if (!machine.start(containerId, gpu, Vm.WIDTH, Vm.HEIGHT)) return false
+                if (!machine.start(containerId, gpu, screen.width, screen.height)) return false
             }
             publish()
             // Makes the service a started foreground service that outlives
@@ -160,7 +161,8 @@ class VmService : Service() {
 
         override fun downloadRom(url: String, allowUnsigned: Boolean) = jobStarted(jobs.downloadRom(url, allowUnsigned))
 
-        override fun createContainer(romId: String, name: String) = jobStarted(jobs.createContainer(romId, name))
+        override fun createContainer(romId: String, name: String, width: Int, height: Int, dpi: Int) =
+            jobStarted(jobs.createContainer(romId, name, Library.Screen(width, height, dpi)))
 
         override fun deleteContainer(containerId: String) = jobStarted(jobs.deleteContainer(containerId))
 
@@ -196,7 +198,8 @@ class VmService : Service() {
                     Log.e(Vm.TAG, "no container $id")
                     false
                 } else {
-                    machine.start(id, gpu, Vm.WIDTH, Vm.HEIGHT)
+                    val screen = Library.screen(Vm.containerDir(this, id))
+                    machine.start(id, gpu, screen.width, screen.height)
                 }
             } else {
                 machine.status.state == VmState.STARTING && process == null
@@ -305,6 +308,10 @@ class VmService : Service() {
         Log.i(Vm.TAG, "starting guest $id, rendering with ${if (gpu) "the GPU" else "software"}")
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
+        // The size the machine was started with (the renderer has it too),
+        // the density from the same container.json (card K8).
+        val screen = Library.screen(dir).copy(width = s.width, height = s.height)
+        command += listOf("--display", if (screen.isValid) screen.arg else Library.Screen.DEFAULT.arg)
         command += listOf("--", "/init", "--second-stage")
         // A socket left by a killed supervisor would be mistaken for this one's.
         Vm.glSocket(this, id).delete()

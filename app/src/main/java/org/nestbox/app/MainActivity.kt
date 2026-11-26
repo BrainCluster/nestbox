@@ -125,8 +125,8 @@ class MainActivity : ComponentActivity() {
                                 pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
                             }
 
-                            override fun create(romId: String, name: String) {
-                                if (!VmClient.createContainer(romId, name)) toast("It could not be created.")
+                            override fun create(romId: String, name: String, screen: Library.Screen) {
+                                if (!VmClient.createContainer(romId, name, screen)) toast("It could not be created.")
                             }
 
                             override fun delete(containerId: String) {
@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
                             jobDismissed = dismissedJob == job,
                             installStatus = installStatus,
                             checkProblem = checkProblem,
+                            hostScreen = Library.Screen.host(this@MainActivity),
                         ),
                         actions,
                         Modifier.safeDrawingPadding(),

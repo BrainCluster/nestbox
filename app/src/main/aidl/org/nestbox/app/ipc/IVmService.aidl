@@ -49,8 +49,11 @@ interface IVmService {
     /** Downloads a ROM package (https only) and imports it. */
     boolean downloadRom(String url, boolean allowUnsigned);
 
-    /** Makes a container called `name` from an installed ROM. */
-    boolean createContainer(String romId, String name);
+    /**
+     * Makes a container called `name` from an installed ROM, with a screen
+     * of `width` x `height` pixels at `dpi` (card K8).
+     */
+    boolean createContainer(String romId, String name, int width, int height, int dpi);
 
     /** Deletes a container that is not running. */
     boolean deleteContainer(String containerId);

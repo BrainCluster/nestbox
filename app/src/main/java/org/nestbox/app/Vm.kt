@@ -19,9 +19,9 @@ object Vm {
     fun isInstalled(context: Context, id: String = DEFAULT_CONTAINER) =
         File(containerDir(context, id), "root/system/build.prop").exists()
 
-    /** Guest display mode; must match nb-abi/src/devipc.rs. */
-    const val WIDTH = 720
-    const val HEIGHT = 1280
+    /** The default screen's size, for layout before the running guest's is known (card K8: [Library.Screen]). */
+    val WIDTH = Library.Screen.DEFAULT.width
+    val HEIGHT = Library.Screen.DEFAULT.height
 
     /**
      * The supervisor's socket for the GPU renderer. It exists while a guest

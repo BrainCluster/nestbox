@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasScrollAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,7 +41,9 @@ class HomeScreenTest {
         override fun stop() { calls += "stop" }
         override fun open() { calls += "open" }
         override fun installApp() { calls += "installApp" }
-        override fun create(romId: String, name: String) { calls += "create $romId $name" }
+        override fun create(romId: String, name: String, screen: Library.Screen) {
+            calls += "create $romId $name ${screen.arg}"
+        }
         override fun delete(containerId: String) { calls += "delete $containerId" }
         override fun importFile() { calls += "importFile" }
         override fun importUrl(url: String) { calls += "importUrl $url" }
@@ -58,7 +61,7 @@ class HomeScreenTest {
     )
     private val containers = listOf(
         Library.Container("main", "Main", null, 1),
-        Library.Container("work", "Work phone", "aosp-7-1", 2),
+        Library.Container("work", "Work phone", "aosp-7-1", 2, screen = Library.Screen(1080, 1920, 420)),
     )
 
     private fun show(state: HomeState) {
@@ -73,7 +76,7 @@ class HomeScreenTest {
     fun listsPhonesAndRoms() {
         show(HomeState(containers, mapOf("work" to (634L shl 20)), roms))
         rule.onNodeWithText("Main").assertExists()
-        rule.onNodeWithText("Stopped · Android 7.1 · 634 MB").assertExists()
+        rule.onNodeWithText("Stopped · Android 7.1 · 1080 × 1920 · 634 MB").assertExists()
         scrollTo("Custom build")
         rule.onNodeWithText("Android API 25 · unverified · 300 MB").assertExists()
     }
@@ -108,8 +111,31 @@ class HomeScreenTest {
         rule.onNodeWithText("New virtual phone").performClick()
         rule.onNodeWithTag("new-name").performTextInput("Games")
         rule.onNodeWithText("Custom build (unverified)").performClick()
+        // Card K8: the screen is chosen here; the default is the first.
+        rule.onNodeWithTag("screen-1080x1920@420").performScrollTo().performClick()
         rule.onNodeWithText("Create").performClick()
-        assertEquals(listOf("create custom Games"), calls)
+        assertEquals(listOf("create custom Games 1080x1920@420"), calls)
+    }
+
+    @Test
+    fun thePhonesScreenIsRecommended() {
+        // Card K8: when the guest can have the phone's own screen, a new
+        // virtual phone gets it unless another is chosen.
+        show(HomeState(containers, emptyMap(), roms, hostScreen = Library.Screen(1080, 2400, 396)))
+        scrollTo("New virtual phone")
+        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithText("This phone's screen: 1080 × 2400, 396 dpi (recommended)").performScrollTo().assertExists()
+        rule.onNodeWithText("Create").performClick()
+        assertEquals(listOf("create aosp-7-1  1080x2400@396"), calls)
+    }
+
+    @Test
+    fun withoutThePhonesScreenTheDefault() {
+        show(HomeState(containers, emptyMap(), roms, hostScreen = null))
+        scrollTo("New virtual phone")
+        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithText("Create").performClick()
+        assertEquals(listOf("create aosp-7-1  720x1280@320"), calls)
     }
 
     @Test

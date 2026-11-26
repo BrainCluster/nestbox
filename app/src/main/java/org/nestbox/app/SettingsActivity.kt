@@ -15,7 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlin.concurrent.thread
 
-/** One virtual phone's settings and its log export (card K7). */
+/** One virtual phone's settings (cards K7, K8) and its log export (K7). */
 class SettingsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CONTAINER = "container"
@@ -46,7 +46,11 @@ class SettingsActivity : ComponentActivity() {
             val c = Library.containers(filesDir).firstOrNull { it.id == id }
             val running = Vm.isRunning(this, id)
             runOnUiThread {
-                if (c == null) finish() else state = SettingsState(c, running, message = message)
+                if (c == null) {
+                    finish()
+                } else {
+                    state = SettingsState(c, running, message = message, hostScreen = Library.Screen.host(this))
+                }
             }
         }
     }
@@ -66,9 +70,9 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private val actions = object : SettingsActions {
-        override fun save(name: String, settings: Library.Settings) {
+        override fun save(name: String, settings: Library.Settings, screen: Library.Screen) {
             val message = try {
-                Library.updateContainer(Vm.containerDir(this@SettingsActivity, id), name, settings)
+                Library.updateContainer(Vm.containerDir(this@SettingsActivity, id), name, settings, screen)
                 "Saved."
             } catch (e: Exception) {
                 "Not saved: ${e.message}"

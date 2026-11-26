@@ -156,7 +156,8 @@ object VmClient {
 
     fun downloadRom(url: String, allowUnsigned: Boolean): Boolean = call(false) { it.downloadRom(url, allowUnsigned) }
 
-    fun createContainer(romId: String, name: String): Boolean = call(false) { it.createContainer(romId, name) }
+    fun createContainer(romId: String, name: String, screen: Library.Screen = Library.Screen.DEFAULT): Boolean =
+        call(false) { it.createContainer(romId, name, screen.width, screen.height, screen.dpi) }
 
     fun deleteContainer(id: String): Boolean = call(false) { it.deleteContainer(id) }
 

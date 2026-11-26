@@ -31,7 +31,54 @@ object Library {
         val romId: String?,
         val created: Long,
         val settings: Settings = Settings(),
+        val screen: Screen = Screen.DEFAULT,
     )
+
+    /**
+     * The virtual phone's screen (card K8): `display` in `container.json`,
+     * passed to the supervisor as `--display WxH@DPI` at every start. The
+     * limits are `nb_abi::devipc::Display`'s.
+     */
+    data class Screen(val width: Int, val height: Int, val dpi: Int) {
+        val isValid: Boolean
+            get() = width in 320..4096 && height in 320..4096 && width % 2 == 0 && height % 2 == 0 && dpi in 120..640
+
+        /** The `--display` argument. */
+        val arg: String get() = "${width}x$height@$dpi"
+
+        val label: String get() = "$width × $height, $dpi dpi"
+
+        companion object {
+            /** The only mode before card K8. */
+            val DEFAULT = Screen(720, 1280, 320)
+
+            /** What the screens offer: phone-like sizes, smallest (fastest in software) first. */
+            val PRESETS = listOf(
+                DEFAULT,
+                Screen(1080, 1920, 420),
+                Screen(1080, 2340, 440),
+                Screen(1440, 2560, 560),
+            )
+
+            /**
+             * A screen like this phone's, upright, for a phone of
+             * [width] x [height] pixels at [dpi] (the density in use, so
+             * the user's display size setting counts): odd sides are made
+             * even. Null if the guest cannot have it (outside the limits).
+             */
+            fun like(width: Int, height: Int, dpi: Int): Screen? {
+                val s = Screen(minOf(width, height) and 1.inv(), maxOf(width, height) and 1.inv(), dpi)
+                return s.takeIf { it.isValid }
+            }
+
+            /** [like] this phone's screen. */
+            fun host(context: android.content.Context): Screen? {
+                val bounds = context.getSystemService(android.view.WindowManager::class.java)
+                    .maximumWindowMetrics.bounds
+                return like(bounds.width(), bounds.height(), context.resources.displayMetrics.densityDpi)
+            }
+        }
+    }
 
     /**
      * Per virtual phone, chosen by the user (card K7); `settings` in
@@ -84,6 +131,7 @@ object Library {
                     romId = j?.optString("rom")?.takeIf { it.isNotEmpty() },
                     created = j?.optLong("created") ?: dir.lastModified(),
                     settings = parseSettings(j),
+                    screen = parseScreen(j),
                 )
             }
             .sortedBy { it.created }
@@ -93,8 +141,17 @@ object Library {
         return Settings(gpu = s.optBoolean("gpu", true), clipboard = s.optBoolean("clipboard", true))
     }
 
+    private fun parseScreen(j: JSONObject?): Screen {
+        val d = j?.optJSONObject("display") ?: return Screen.DEFAULT
+        val s = Screen(d.optInt("width"), d.optInt("height"), d.optInt("dpi"))
+        return if (s.isValid) s else Screen.DEFAULT
+    }
+
     /** The settings of the container in [dir]; defaults without `container.json`. */
     fun settings(dir: File): Settings = parseSettings(readJson(dir))
+
+    /** The screen of the container in [dir]; the default without `container.json`. */
+    fun screen(dir: File): Screen = parseScreen(readJson(dir))
 
     private fun readJson(dir: File): JSONObject? = try {
         File(dir, "container.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
@@ -103,16 +160,20 @@ object Library {
     }
 
     /**
-     * Changes a container's name and settings, keeping every other field.
-     * Makes `container.json` for a container that has none (`main` from
-     * `nb.py guest setup`).
+     * Changes a container's name, settings and screen, keeping every other
+     * field. Makes `container.json` for a container that has none (`main`
+     * from `nb.py guest setup`).
      */
-    fun updateContainer(dir: File, name: String, settings: Settings) {
+    fun updateContainer(dir: File, name: String, settings: Settings, screen: Screen) {
+        require(screen.isValid) { "bad screen $screen" }
         val j = readJson(dir) ?: JSONObject().put("version", 1).put("id", dir.name).put("created", dir.lastModified())
         j.put("name", name)
         j.put("settings", JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard))
+        j.put("display", displayJson(screen))
         writeJson(dir, j)
     }
+
+    private fun displayJson(s: Screen) = JSONObject().put("width", s.width).put("height", s.height).put("dpi", s.dpi)
 
     private fun writeJson(dir: File, j: JSONObject) {
         val tmp = File(dir, "container.json.tmp")
@@ -121,7 +182,7 @@ object Library {
     }
 
     /** Writes `container.json` (container-layout.md section 2). */
-    fun writeContainerJson(dir: File, id: String, name: String, romId: String, width: Int, height: Int, dpi: Int) {
+    fun writeContainerJson(dir: File, id: String, name: String, romId: String, screen: Screen) {
         val j = JSONObject()
             .put("version", 1)
             .put("id", id)
@@ -129,7 +190,7 @@ object Library {
             .put("rom", romId)
             .put("created", System.currentTimeMillis())
             .put("root_path", File(dir, "root").absolutePath)
-            .put("display", JSONObject().put("width", width).put("height", height).put("dpi", dpi))
+            .put("display", displayJson(screen))
         writeJson(dir, j)
     }
 

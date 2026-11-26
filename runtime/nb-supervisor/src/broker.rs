@@ -691,8 +691,14 @@ fn listen_at(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
 }
 
 /// `gpu`: guest GL connections go to the renderer in the app
-/// (`gfpipe`), which connects to `run/gl`.
-pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String> {
+/// (`gfpipe`), which connects to `run/gl`. `display`: the guest's screen,
+/// which sizes the framebuffer (card K8).
+pub fn supervise(
+    dir: &Path,
+    trace_binder: bool,
+    gpu: bool,
+    display: nb_abi::devipc::Display,
+) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
     let sock_path: PathBuf = run.join(std::ffi::OsStr::from_bytes(SOCK_NAME));
@@ -784,7 +790,7 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
     let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, b.ep);
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
-    let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, audio_listener, b.ep)?;
+    let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, audio_listener, b.ep, display)?;
     // Threads only now, in the parent: the guest's process was forked
     // from a single-threaded one.
     net.serve();

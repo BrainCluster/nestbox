@@ -65,6 +65,30 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): screen per virtual phone (K8)
+
+Spec: `docs/specs/display-input.md` section 10. **K8 done** (and with it
+G8): the screen is chosen when a virtual phone is created and can be
+changed in its settings; it is `display` in `container.json`. The list
+starts with the phone's own screen (here 1080 × 2400 at 396 dpi), marked
+recommended and preselected when the guest's limits allow it, then 720 ×
+1280 at 320 dpi, 1080 × 1920 at 420, 1080 × 2340 at 440 and 1440 × 2560 at
+560. The
+app passes it as `nb-run run --display WxH@DPI`; the framebuffer, the
+shim's framebuffer ioctls and touch axes (`ProcState.display`) and the
+renderer's size follow it, and the density reaches the guest as
+`qemu.sf.lcd_density` in a copy of its `/default.prop`. Exit check: `nb.py
+guest displaytest` passes at 1080 × 1920 / 420 dpi in software mode (7/7)
+and through the app's service with the GPU (6/6, no framebuffer check in
+that mode); a tap on the phone's own screen in the app's display opened
+the guest's Display settings; at the phone's own 1080 × 2400 / 396 dpi
+`displaytest` passes 7/7 too. The display now uses the whole screen
+(under the camera cutout too) and the guest draws its own navigation bar
+(`qemu.hw.mainkeys=0`) instead of the app's button strip, so a guest at
+the phone's resolution fills the screen; its Back and Home, tapped on the
+phone's screen, work. At the default size `displaytest`,
+`uitest` and `guest test m4` still pass.
+
 ### M5 in progress (2026-11-26): settings, logs, licences (K7)
 
 Spec: `docs/specs/settings-logs.md`. **K7 done**: each virtual phone has
@@ -108,8 +132,8 @@ from the development image.
 from an installed ROM. A new one is ready in about 5 s. Deleting never
 follows symlinks (`rmtree.rs`), so the phone's shared folder survives
 (`VmJobsTest`). `HomeScreenTest` drives the screen against fake data.
-Resolution, DPI and RAM cannot be chosen yet: the runtime fixes 720 × 1280
-at 320 dpi (new card K8).
+Resolution, DPI and RAM could not be chosen then: the runtime fixed 720 ×
+1280 at 320 dpi (card K8, since done; RAM still cannot be chosen).
 
 Imports, creation and deletion run in the `:vm` process as foreground jobs.
 A job started from a screen would otherwise be frozen by Android as soon as
@@ -302,7 +326,7 @@ Known problems:
 
 New cards:
 
-**G8 — Display mode from the container** `[S]` — Width, height and density from `container.json` instead of constants in `nb-abi/src/devipc.rs`; `ro.sf.lcd_density` to match. *Done when:* a container configured for 1080×1920 boots at that size.
+**G8 — Display mode from the container** `[S]` — **Done as part of K8 (2026-11-26).** Width, height and density from `container.json` instead of constants in `nb-abi/src/devipc.rs`; `ro.sf.lcd_density` to match. *Done when:* a container configured for 1080×1920 boots at that size.
 
 **N4 — Input extras** `[M]` — Hot-plug of input devices, a physical-keyboard device, text from the host IME. *Done when:* typing on the phone's keyboard enters text in a guest text field.
 

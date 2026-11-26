@@ -446,13 +446,24 @@ def cmd_guest_script(args) -> int:
     return 0 if code == "0" else 1
 
 
-FB_W, FB_H = 720, 1280  # nb-shim/src/fbdev.rs
+FB_W, FB_H = 720, 1280  # set by guest_frame from the guest's screen
+
+
+def guest_display() -> tuple[int, int, int]:
+    """The running (or last booted) guest's screen: width, height, dpi. The
+    supervisor writes it next to init.pid (card K8); 720x1280@320 before."""
+    text = sh(f"run-as {pkg_name(None)} cat files/{CONTAINER}/display", check=False).strip()
+    m = re.fullmatch(r"(\d+)x(\d+)@(\d+)", text)
+    return (int(m[1]), int(m[2]), int(m[3])) if m else (720, 1280, 320)
 
 
 def guest_frame() -> bytes:
     """The guest's front buffer as RGBX bytes, or b"" when nothing is running.
     Reads surfaceflinger's framebuffer memfd through /proc, which needs root
-    on the phone; the app will get the picture from the supervisor instead."""
+    on the phone; the app gets the picture from the supervisor instead.
+    Sets FB_W and FB_H to the guest's screen size."""
+    global FB_W, FB_H
+    FB_W, FB_H, _ = guest_display()
     raw_path = f"{DEVICE_TMP}/fb.raw"
     root("P=$(pgrep -f 'libnb_loader.so [0-9]+:/system/bin/surfaceflinger' | head -1); "
          f"rm -f {raw_path}; for f in /proc/$P/fd/*; do case $(readlink $f) in "
@@ -466,10 +477,13 @@ def guest_frame() -> bytes:
     raw = local.read_bytes()
     local.unlink()
     size = FB_W * FB_H * 4
-    if len(raw) < 2 * size + 4:
+    # Two screens, rounded up to a page; then the trailer page
+    # (nb_abi::devipc::Display::smem_len).
+    smem = (2 * size + 4095) // 4096 * 4096
+    if len(raw) < smem + 4:
         return b""
     # The page after the two screens holds the y offset of the front one.
-    yoff = struct.unpack_from("<I", raw, 2 * size)[0]
+    yoff = struct.unpack_from("<I", raw, smem)[0]
     start = min(yoff, FB_H) * FB_W * 4
     return raw[start:start + size]
 
@@ -611,6 +625,68 @@ def cmd_guest_uitest(args) -> int:
     print(f"1..{len(results)}")
     okc = sum(results)
     print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
+def cmd_guest_displaytest(args) -> int:
+    """Card K8 against a booted guest, at whatever screen it was started
+    with: the guest's display, density, touch axes and framebuffer match
+    it, and a tap lands on the control under it (located with uiautomator,
+    so the check works at any size). TAP output."""
+    w, h, dpi = guest_display()
+    print(f"# guest screen {w}x{h} at {dpi} dpi")
+    results = []
+
+    def check(name: str, good: bool, detail: str = "") -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+        if not good and detail:
+            print("# " + detail.strip().replace("\n", "\n# "))
+
+    def focused() -> str:
+        return guest_sh("dumpsys activity activities | grep mFocusedActivity")
+
+    def wait_focus(what: str, seconds: int = 10) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if what in focused():
+                return True
+        return False
+
+    size = guest_sh("wm size")
+    check("the guest's display is the container's size", f"Physical size: {w}x{h}" in size, size)
+    density = guest_sh("wm density")
+    check("the guest's density is the container's", f"Physical density: {dpi}" in density, density)
+    axes = guest_sh("dumpsys input | grep -A2 'Raw Touch Axes' | head -3")
+    check("the touch screen spans the display",
+          f"X: min=0, max={w - 1}," in axes and f"Y: min=0, max={h - 1}," in axes, axes)
+    gpu = "gl" in sh(f"run-as {pkg_name(None)} ls files/{CONTAINER}/run", check=False).split()
+    if gpu:
+        print("# GPU mode: framebuffer check skipped")
+    else:
+        frame = guest_frame()
+        colours = len(set(frame[i:i + 3] for i in range(0, len(frame), 4 * 251))) if frame else 0
+        check("the framebuffer holds a picture of that size", len(frame) == w * h * 4 and colours > 1,
+              f"{len(frame)} bytes, {colours} colours")
+
+    # A tap where uiautomator says the "Display" row of Settings is.
+    guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
+    check("settings opens", wait_focus("settings/.Settings "))
+    time.sleep(1)
+    # uiautomator needs EXTERNAL_STORAGE, which adb's shell would have set.
+    xml = guest_sh("export EXTERNAL_STORAGE=/sdcard; uiautomator dump /data/local/tmp/ui.xml >/dev/null; "
+                   "cat /data/local/tmp/ui.xml", 90)
+    m = re.search(r'text="Display"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    check("uiautomator finds the Display row", m is not None, xml[-300:])
+    if m:
+        x, y = (int(m[1]) + int(m[3])) // 2, (int(m[2]) + int(m[4])) // 2
+        print(f"# tapping the Display row at {x},{y}")
+        guest_input("tap", x, y)
+        check("the tap opens it", wait_focus("DisplaySettingsActivity"))
+    guest_input("key", 172)
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest displaytest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
     return 0 if okc == len(results) else 1
 
 
@@ -800,6 +876,10 @@ def cmd_guest_boot(args) -> int:
     pkg = pkg_name(None)
     log = f"files/{CONTAINER}/log/kmsg.log"
     flags = (["--trace"] if args.trace else []) + (["--trace-binder"] if args.trace_binder else [])
+    if args.display:
+        if args.gpu:
+            die("--display is for software boots; the app's service takes the screen from container.json")
+        flags += ["--display", args.display]
     guest_start(pkg, flags, args.seconds, gpu=args.gpu)
     print("--- guest processes")
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
@@ -1226,7 +1306,9 @@ def main() -> int:
     gb.add_argument("--keep", action="store_true", help="leave the guest running")
     gb.add_argument("--gpu", action="store_true",
                     help="start through the app's VmService with GPU rendering (needs adb root)")
+    gb.add_argument("--display", metavar="WxH@DPI", help="the guest's screen, e.g. 1080x1920@420 (card K8)")
     gb.set_defaults(fn=cmd_guest_boot)
+    gsub.add_parser("displaytest").set_defaults(fn=cmd_guest_displaytest)
     gsub.add_parser("sh").set_defaults(fn=cmd_guest_sh)
 
     sub.add_parser("licences", help="regenerate the app's licences screen data").set_defaults(fn=cmd_licences)

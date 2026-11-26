@@ -19,12 +19,12 @@ use crate::sys::*;
 use nb_abi::errno::*;
 use nb_abi::nr;
 
-use nb_abi::devipc::{
-    FB_BUFFERS as BUFFERS, FB_HEIGHT as HEIGHT, FB_MEMFD_NAME, FB_SMEM_LEN as SMEM_LEN,
-    FB_TRAILER_LEN, FB_WIDTH as WIDTH, FbTrailer,
-};
+use nb_abi::devipc::{Display, FB_BUFFERS as BUFFERS, FB_MEMFD_NAME, FB_TRAILER_LEN, FbTrailer};
 
-const LINE: u32 = WIDTH * 4;
+/// The container's screen (card K8), set by `nb-run` for every process.
+fn mode() -> Display {
+    sys::st().display.or_default()
+}
 
 const LINK_PREFIX: &[u8] = b"/memfd:nb-fb0";
 
@@ -80,7 +80,7 @@ pub fn open(flags: u32) -> isize {
         return fd;
     }
     // SAFETY: plain syscall on our new descriptor.
-    let r = unsafe { sys!(nr::FTRUNCATE, fd, (SMEM_LEN + FB_TRAILER_LEN) as usize) };
+    let r = unsafe { sys!(nr::FTRUNCATE, fd, (mode().smem_len() + FB_TRAILER_LEN) as usize) };
     if r < 0 {
         // SAFETY: closing our own descriptor.
         unsafe { sys!(nr::CLOSE, fd) };
@@ -89,12 +89,12 @@ pub fn open(flags: u32) -> isize {
     fd
 }
 
-fn var_info(yoffset: u32) -> [u32; VAR_WORDS] {
+fn var_info(d: &Display, yoffset: u32) -> [u32; VAR_WORDS] {
     let mut v = [0u32; VAR_WORDS];
-    v[0] = WIDTH; // xres
-    v[1] = HEIGHT; // yres
-    v[2] = WIDTH; // xres_virtual
-    v[3] = HEIGHT * BUFFERS; // yres_virtual
+    v[0] = d.width; // xres
+    v[1] = d.height; // yres
+    v[2] = d.width; // xres_virtual
+    v[3] = d.height * BUFFERS; // yres_virtual
     v[VAR_YOFFSET] = yoffset;
     v[6] = 32; // bits_per_pixel
     // red, green, blue, transp: {offset, length, msb_right}. Bytes in memory
@@ -103,16 +103,17 @@ fn var_info(yoffset: u32) -> [u32; VAR_WORDS] {
     (v[11], v[12]) = (8, 8);
     (v[14], v[15]) = (16, 8);
     (v[17], v[18]) = (24, 8);
-    // Physical size in millimetres at 320 dpi.
-    v[22] = HEIGHT * 254 / 3200; // height
-    v[23] = WIDTH * 254 / 3200; // width
+    // Physical size in millimetres at the mode's density. The guest's
+    // density comes from qemu.sf.lcd_density (nb-run); this agrees with it.
+    v[22] = d.height * 254 / (d.dpi * 10); // height
+    v[23] = d.width * 254 / (d.dpi * 10); // width
     // pixclock stays 0: the guest then assumes 60 Hz.
     v
 }
 
 const TRAILER_SIZE: usize = core::mem::size_of::<FbTrailer>();
 
-fn trailer(fd: i32) -> FbTrailer {
+fn trailer(d: &Display, fd: i32) -> FbTrailer {
     let mut t = FbTrailer::default();
     // SAFETY: valid buffer of TRAILER_SIZE bytes.
     unsafe {
@@ -121,22 +122,18 @@ fn trailer(fd: i32) -> FbTrailer {
             fd,
             (&mut t as *mut FbTrailer).cast::<u8>(),
             TRAILER_SIZE,
-            SMEM_LEN as usize
+            d.smem_len() as usize
         )
     };
     t
 }
 
-fn front(fd: i32) -> u32 {
-    trailer(fd).yoffset
-}
-
 /// Records a page flip. Only surfaceflinger flips, so the read-modify-write
 /// of the counter has no competitor.
-fn set_front(fd: i32, y: u32) {
+fn set_front(d: &Display, fd: i32, y: u32) {
     let t = FbTrailer {
         yoffset: y,
-        frames: trailer(fd).frames.wrapping_add(1),
+        frames: trailer(d, fd).frames.wrapping_add(1),
     };
     // SAFETY: valid buffer of TRAILER_SIZE bytes.
     unsafe {
@@ -145,7 +142,7 @@ fn set_front(fd: i32, y: u32) {
             fd,
             (&t as *const FbTrailer).cast::<u8>(),
             TRAILER_SIZE,
-            SMEM_LEN as usize
+            d.smem_len() as usize
         )
     };
 }
@@ -164,20 +161,22 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
     if req != FBIOBLANK && a[2] == 0 {
         return -(EFAULT as isize);
     }
+    let d = mode();
     match req {
         FBIOGET_VSCREENINFO => {
+            let v = var_info(&d, trailer(&d, fd).yoffset);
             // SAFETY: the guest passed a struct fb_var_screeninfo.
-            unsafe { (a[2] as *mut [u32; VAR_WORDS]).write_unaligned(var_info(front(fd))) };
+            unsafe { (a[2] as *mut [u32; VAR_WORDS]).write_unaligned(v) };
             0
         }
         FBIOPUT_VSCREENINFO | FBIOPAN_DISPLAY => {
-            // Only the page flip is honoured; the mode is fixed.
+            // Only the page flip is honoured; the mode is the container's.
             // SAFETY: as above.
             let y = unsafe { (a[2] as *const u32).add(VAR_YOFFSET).read_unaligned() };
-            if y > HEIGHT * (BUFFERS - 1) {
+            if y > d.height * (BUFFERS - 1) {
                 return -(EINVAL as isize);
             }
-            set_front(fd, y);
+            set_front(&d, fd, y);
             0
         }
         FBIOGET_FSCREENINFO => {
@@ -186,12 +185,12 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             unsafe {
                 core::ptr::write_bytes(p, 0, fix::SIZE);
                 core::ptr::copy_nonoverlapping(b"nestbox".as_ptr(), p, 7);
-                p.add(fix::SMEM_LEN).cast::<u32>().write_unaligned(SMEM_LEN);
+                p.add(fix::SMEM_LEN).cast::<u32>().write_unaligned(d.smem_len());
                 p.add(fix::VISUAL)
                     .cast::<u32>()
                     .write_unaligned(FB_VISUAL_TRUECOLOR);
                 p.add(fix::YPANSTEP).cast::<u16>().write_unaligned(1);
-                p.add(fix::LINE_LENGTH).cast::<u32>().write_unaligned(LINE);
+                p.add(fix::LINE_LENGTH).cast::<u32>().write_unaligned(d.width * 4);
             }
             0
         }

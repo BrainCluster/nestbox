@@ -59,7 +59,14 @@ section 8). `run/` socket names are at most 12 characters.
 ```
 
 `settings` are the user's choices, read only by the app (settings-logs.md
-section 1).
+section 1). `display` is the guest's screen; the app passes it to the
+supervisor as `--display WxH@DPI` (display-input.md section 10). Missing
+or out of range, it is 720 × 1280 at 320 dpi.
+
+Files the supervisor writes at boot, besides `log/` and `run/`:
+`init.pid`, `display` (the running mode, `WxH@DPI`), `cmdline`, `mounts`,
+`filesystems`, `fstab` and `default.prop`, which the shim shows the guest
+in place of its own files.
 
 `root_path` is the absolute host path the container was last started at. If
 it differs from the real path at start, the supervisor runs the symlink

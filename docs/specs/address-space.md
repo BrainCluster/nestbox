@@ -96,7 +96,7 @@ memfd and passes it as `NB_FD`.
 ```
 struct ProcState {
     magic: u32,              // 0x4E42_5354 "NBST"
-    version: u32,            // 1
+    version: u32,            // 2 (2: display, card K8)
     used_len: u32,           // bytes to carry across exec
     filter_installed: u32,
     // --- container configuration, written once by the supervisor ---
@@ -107,6 +107,7 @@ struct ProcState {
     sock_dir: PathBuf256,    // host directory with supervisor sockets
     init_pid: i32,           // host pid of the container's init (SP2: getpid)
     profile: u32,            // ROM profile bit flags (legacy devices etc.)
+    display: Display,        // width, height, dpi, pad: u32 each (display-input.md section 10)
     n_bindings: u32,
     bindings: [Binding; 32], // SP3
     n_devices: u32,

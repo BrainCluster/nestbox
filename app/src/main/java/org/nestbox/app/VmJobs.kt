@@ -169,7 +169,8 @@ class VmJobs(
         }
     }
 
-    fun createContainer(romId: String, name: String): Boolean {
+    fun createContainer(romId: String, name: String, screen: Library.Screen): Boolean {
+        if (!screen.isValid) return false
         val rom = Library.roms(filesDir).firstOrNull { it.id == romId } ?: return false
         val display = name.trim().ifEmpty { rom.name }
         val taken = (Library.containersDir(filesDir).list() ?: emptyArray()).toSet()
@@ -185,7 +186,7 @@ class VmJobs(
                 update { state = FAILED; message = failure(lines) }
                 return@launch
             }
-            Library.writeContainerJson(dir, id, display, romId, Vm.WIDTH, Vm.HEIGHT, 320)
+            Library.writeContainerJson(dir, id, display, romId, screen)
             update { state = DONE; message = "Created $display." }
         }
     }

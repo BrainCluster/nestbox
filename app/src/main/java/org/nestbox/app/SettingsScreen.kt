@@ -24,7 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
-/** One virtual phone's settings screen (card K7). */
+/** One virtual phone's settings screen (cards K7, K8). */
 data class SettingsState(
     val container: Library.Container,
     val running: Boolean = false,
@@ -32,10 +32,12 @@ data class SettingsState(
     val exporting: Boolean = false,
     /** The outcome of the last save or export. */
     val message: String? = null,
+    /** This phone's screen, if a guest can have it (card K8). */
+    val hostScreen: Library.Screen? = null,
 )
 
 interface SettingsActions {
-    fun save(name: String, settings: Library.Settings)
+    fun save(name: String, settings: Library.Settings, screen: Library.Screen)
     fun exportLogs()
     fun close()
 }
@@ -46,7 +48,9 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var name by remember(c.id) { mutableStateOf(c.name) }
     var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
-    val changed = name.trim() != c.name || gpu != c.settings.gpu || clipboard != c.settings.clipboard
+    var screen by remember(c.id) { mutableStateOf(c.screen) }
+    val changed = name.trim() != c.name || gpu != c.settings.gpu || clipboard != c.settings.clipboard ||
+        screen != c.screen
 
     Column(
         modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -70,13 +74,15 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
             "Text copied in the virtual phone can be pasted on the phone, and the other way round.",
             clipboard, "settings-clipboard",
         ) { clipboard = it }
+        // Android lays its apps out again for a new size; nothing is lost.
+        ScreenChoice(screen, state.hostScreen) { screen = it }
         if (state.running) {
             Text("Changes take effect when the virtual phone starts next.", style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 enabled = changed && name.isNotBlank(),
-                onClick = { actions.save(name.trim(), Library.Settings(gpu = gpu, clipboard = clipboard)) },
+                onClick = { actions.save(name.trim(), Library.Settings(gpu = gpu, clipboard = clipboard), screen) },
             ) { Text("Save") }
             OutlinedButton(onClick = actions::close) { Text("Close") }
         }

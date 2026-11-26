@@ -309,7 +309,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
                         }
                     }
                     EV_ABS => {
-                        for &(axis, _) in AXES {
+                        for &axis in AXES {
                             set_bit(&mut bits, axis);
                         }
                     }
@@ -321,7 +321,8 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             0x40..=0x7f => {
                 let axis = (num - 0x40) as u16;
                 let mut info = [0u8; 24];
-                if let Some(&(_, max)) = AXES.iter().find(|&&(x, _)| x == axis) {
+                // Positions span the container's screen (card K8).
+                if let Some(max) = axis_max(axis, &crate::sys::st().display.or_default()) {
                     info[8..12].copy_from_slice(&max.to_le_bytes());
                 }
                 put(arg, size, &info).min(0)

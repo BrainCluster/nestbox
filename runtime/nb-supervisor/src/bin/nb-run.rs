@@ -2,7 +2,7 @@
 //!
 //!   nb-run extract <rootfs.tar> <container-dir>
 //!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu]
-//!              -- <guest program> [args...]
+//!              [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
 //!   nb-run fbinfo <container-dir> [SECONDS]
@@ -50,6 +50,7 @@ fn main() {
 
 #[cfg(target_os = "android")]
 mod android {
+    use nb_abi::devipc::Display;
     use nb_abi::*;
     use std::ffi::{CString, OsStr};
     use std::fs;
@@ -383,6 +384,34 @@ mod android {
         Ok(())
     }
 
+    /// `<dir>/default.prop`: the image's `/default.prop` with the screen
+    /// properties added. Init reads it before any service starts.
+    ///
+    /// - `qemu.sf.lcd_density` decides the density for both surfaceflinger
+    ///   (overriding the display's xdpi, so the GPU renderer's fixed answer
+    ///   does not matter) and the framework's `DisplayMetrics` (card K8).
+    /// - `qemu.hw.mainkeys=0`: the guest draws its own navigation bar
+    ///   (Back, Home, Recents), so the app's display can give the guest
+    ///   the whole phone screen.
+    ///
+    /// The emulator sets these later, through `qemu-props`, which would
+    /// race surfaceflinger and the window manager.
+    fn write_default_prop(dir: &Path, d: &Display) -> Res<()> {
+        const OURS: [&str; 2] = ["qemu.sf.lcd_density=", "qemu.hw.mainkeys="];
+        let image = fs::read_to_string(dir.join("root/default.prop")).unwrap_or_default();
+        let mut text: String = image
+            .lines()
+            .filter(|l| !OURS.iter().any(|p| l.trim_start().starts_with(p)))
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        text.push_str(&format!(
+            "# Nestbox: the container's screen\nqemu.sf.lcd_density={}\nqemu.hw.mainkeys=0\n",
+            d.dpi
+        ));
+        let path = dir.join("default.prop");
+        ctx(fs::write(&path, text), "write", &path)
+    }
+
     fn short(p: &mut ShortPath, v: &[u8], what: &str) -> Res<()> {
         if p.set(v) {
             Ok(())
@@ -399,6 +428,7 @@ mod android {
             .ok_or("missing -- before the guest program")?;
         let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
         let mut gpu = false;
+        let mut display = None;
         let mut i = 1;
         while i < sep {
             match args[i].as_str() {
@@ -418,6 +448,21 @@ mod android {
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
                 "--boot" => boot = true,
+                // The guest's screen, WxH@DPI (card K8). Only with --boot:
+                // a command that joins a running guest uses its mode.
+                "--display" => {
+                    i += 1;
+                    let v = args.get(i).map(String::as_str).unwrap_or("");
+                    display = Some(Display::parse(v).ok_or_else(|| {
+                        format!(
+                            "--display needs WxH@DPI, even sides {}..{}, {}..{} dpi (got {v:?})",
+                            Display::MIN_SIDE,
+                            Display::MAX_SIDE,
+                            Display::MIN_DPI,
+                            Display::MAX_DPI
+                        )
+                    })?);
+                }
                 other => return Err(format!("unknown option {other}")),
             }
             i += 1;
@@ -426,9 +471,27 @@ mod android {
         if guest_args.is_empty() {
             return Err("missing guest program".into());
         }
+        // The running guest's mode is kept next to init.pid, for commands
+        // that join it.
+        let display_file = dir.join("display");
+        let display = if boot {
+            let d = display.unwrap_or(Display::DEFAULT);
+            let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
+            ctx(fs::write(&display_file, text), "write", &display_file)?;
+            write_default_prop(&dir, &d)?;
+            d
+        } else {
+            if display.is_some() {
+                return Err("--display is only for --boot".into());
+            }
+            fs::read_to_string(&display_file)
+                .ok()
+                .and_then(|s| Display::parse(s.trim()))
+                .unwrap_or(Display::DEFAULT)
+        };
         if boot {
             // Returns in the child only; the parent stays as supervisor.
-            nb_supervisor::broker::supervise(&dir, trace_binder, gpu)?;
+            nb_supervisor::broker::supervise(&dir, trace_binder, gpu, display)?;
         }
 
         // The loaders live next to this program in nativeLibraryDir. In shell
@@ -466,6 +529,7 @@ mod android {
             short(&mut st.loader32, l.as_os_str().as_bytes(), "loader")?;
         }
         st.profile = PROFILE_GOLDFISH | if trace { PROFILE_TRACE } else { 0 };
+        st.display = display;
         for (i, b) in HOST_BINDINGS.iter().enumerate() {
             st.bindings[i].guest.set(b.as_bytes());
             st.bindings[i].host.set(b.as_bytes());
@@ -624,6 +688,8 @@ mod android {
             ("/dev/kmsg", &kmsg),
             ("/sys/fs/selinux", &selinuxfs),
             ("/proc/cmdline", &cmdline),
+            // The image's default.prop plus the screen density (card K8).
+            ("/default.prop", &dir.join("default.prop")),
             ("/fstab.ranchu-noencrypt", &fstab),
             ("/fstab.ranchu", &fstab),
             // Without host GPU emulation the image's gralloc falls back to

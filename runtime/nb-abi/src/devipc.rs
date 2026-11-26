@@ -1,23 +1,107 @@
 //! Display and input plumbing between the shim, the supervisor and the host
 //! app. Spec: docs/specs/display-input.md.
 
-/// Guest display mode. Fixed until the container configuration carries one.
-pub const FB_WIDTH: u32 = 720;
-pub const FB_HEIGHT: u32 = 1280;
 /// Screens in the framebuffer memfd (front and back).
 pub const FB_BUFFERS: u32 = 2;
-/// Bytes of pixel memory: `FB_BUFFERS` screens of RGBX, a multiple of 4096.
-pub const FB_SMEM_LEN: u32 = FB_WIDTH * FB_HEIGHT * 4 * FB_BUFFERS;
 /// One page follows the pixels. It starts with [`FbTrailer`].
 pub const FB_TRAILER_LEN: u32 = 4096;
+
+/// The guest's display mode (card K8): chosen per container
+/// (`container.json` `display`), given to `nb-run run --display`, and held
+/// in every process's `ProcState`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Display {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    pub _pad: u32,
+}
+
+impl Display {
+    /// The mode before card K8, and what a container without one gets.
+    pub const DEFAULT: Display = Display {
+        width: 720,
+        height: 1280,
+        dpi: 320,
+        _pad: 0,
+    };
+    pub const MIN_SIDE: u32 = 320;
+    pub const MAX_SIDE: u32 = 4096;
+    pub const MIN_DPI: u32 = 120;
+    pub const MAX_DPI: u32 = 640;
+
+    pub const fn new(width: u32, height: u32, dpi: u32) -> Display {
+        Display {
+            width,
+            height,
+            dpi,
+            _pad: 0,
+        }
+    }
+
+    pub const fn is_valid(&self) -> bool {
+        self.width >= Self::MIN_SIDE
+            && self.width <= Self::MAX_SIDE
+            && self.height >= Self::MIN_SIDE
+            && self.height <= Self::MAX_SIDE
+            && self.width % 2 == 0
+            && self.height % 2 == 0
+            && self.dpi >= Self::MIN_DPI
+            && self.dpi <= Self::MAX_DPI
+    }
+
+    /// This mode if it is valid, else [`Display::DEFAULT`] (a zeroed state).
+    pub const fn or_default(self) -> Display {
+        if self.is_valid() { self } else { Self::DEFAULT }
+    }
+
+    /// Bytes of pixel memory: [`FB_BUFFERS`] screens of RGBX, rounded up to
+    /// a whole page. The [`FbTrailer`] page starts here.
+    pub const fn smem_len(&self) -> u32 {
+        (self.width * self.height * 4 * FB_BUFFERS).div_ceil(4096) * 4096
+    }
+
+    /// Parses `WxH@DPI`, e.g. `1080x1920@420`. None if malformed or out of
+    /// range.
+    pub fn parse(s: &str) -> Option<Display> {
+        let (size, dpi) = s.split_once('@')?;
+        let (w, h) = size.split_once('x')?;
+        let d = Display::new(w.parse().ok()?, h.parse().ok()?, dpi.parse().ok()?);
+        d.is_valid().then_some(d)
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_sizes() {
+        assert_eq!(Display::parse("720x1280@320"), Some(Display::DEFAULT));
+        assert_eq!(
+            Display::parse("1080x1920@420"),
+            Some(Display::new(1080, 1920, 420))
+        );
+        for bad in ["", "1080x1920", "1080@420", "x1920@420", "1081x1920@420", "100x200@320", "720x1280@700", "720x1280@-1"] {
+            assert_eq!(Display::parse(bad), None, "{bad}");
+        }
+        assert_eq!(Display::DEFAULT.smem_len(), 720 * 1280 * 8);
+        // Rounded up to a page.
+        assert_eq!(Display::new(1080, 2340, 440).smem_len() % 4096, 0);
+        assert!(Display::new(1082, 2338, 440).smem_len() >= 1082 * 2338 * 8);
+        let zero = Display::new(0, 0, 0);
+        assert_eq!(zero.or_default(), Display::DEFAULT);
+    }
+}
 /// Name of the memfd; the shim recognises framebuffer descriptors by it.
 pub const FB_MEMFD_NAME: &core::ffi::CStr = c"nb-fb0";
 
-/// What the guest writes at offset `FB_SMEM_LEN` on every page flip.
+/// What the guest writes at offset [`Display::smem_len`] on every page flip.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FbTrailer {
-    /// Line at which the front screen starts: 0 or `FB_HEIGHT`.
+    /// Line at which the front screen starts: 0 or the display's height.
     pub yoffset: u32,
     /// Number of flips so far (wraps).
     pub frames: u32,
@@ -238,13 +322,26 @@ pub mod input {
     pub const ABS_MT_TRACKING_ID: u16 = 0x39;
     pub const ABS_MT_PRESSURE: u16 = 0x3a;
 
-    /// `(axis, maximum)`; every minimum is 0.
-    pub const AXES: &[(u16, i32)] = &[
-        (ABS_MT_SLOT, MAX_SLOTS - 1),
-        (ABS_MT_TOUCH_MAJOR, 255),
-        (ABS_MT_POSITION_X, super::FB_WIDTH as i32 - 1),
-        (ABS_MT_POSITION_Y, super::FB_HEIGHT as i32 - 1),
-        (ABS_MT_TRACKING_ID, 65535),
-        (ABS_MT_PRESSURE, 255),
+    /// The axes the device reports; every minimum is 0.
+    pub const AXES: &[u16] = &[
+        ABS_MT_SLOT,
+        ABS_MT_TOUCH_MAJOR,
+        ABS_MT_POSITION_X,
+        ABS_MT_POSITION_Y,
+        ABS_MT_TRACKING_ID,
+        ABS_MT_PRESSURE,
     ];
+
+    /// An axis's maximum on a screen of mode `d`, or None if the device
+    /// has no such axis. Positions are guest pixels.
+    pub const fn axis_max(axis: u16, d: &super::Display) -> Option<i32> {
+        Some(match axis {
+            ABS_MT_SLOT => MAX_SLOTS - 1,
+            ABS_MT_TOUCH_MAJOR | ABS_MT_PRESSURE => 255,
+            ABS_MT_POSITION_X => d.width as i32 - 1,
+            ABS_MT_POSITION_Y => d.height as i32 - 1,
+            ABS_MT_TRACKING_ID => 65535,
+            _ => return None,
+        })
+    }
 }

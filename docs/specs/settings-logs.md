@@ -20,7 +20,11 @@ then rename) and keeps every other field. A container without the file
 (`main` from `nb.py guest setup`) gets one. The supervisor does not read
 `container.json`.
 
-Resolution and DPI are card K8.
+The screen (resolution and density, card K8) is chosen here too, from the
+same list as at creation, which starts with this phone's own screen
+(recommended) when a guest can have it; it is `display` in
+`container.json` (display-input.md section 10). An existing virtual
+phone's screen is never changed without the user choosing.
 
 ## 2. App-wide
 

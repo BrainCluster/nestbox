@@ -73,7 +73,8 @@ pub mod errno {
 // ---------------------------------------------------------------------------
 
 pub const STATE_MAGIC: u32 = 0x4E42_5354; // "NBST"
-pub const STATE_VERSION: u32 = 1;
+/// 2: `display` (card K8).
+pub const STATE_VERSION: u32 = 2;
 pub const MAX_BINDINGS: usize = 32;
 pub const MAX_GROUPS: usize = 64;
 
@@ -173,6 +174,9 @@ pub struct ProcState {
     pub sock_dir: ShortPath,
     pub init_pid: i32,
     pub profile: u32,
+    /// The guest's screen (card K8); all zero in a state from before it,
+    /// which `Display::or_default` reads as the old fixed mode.
+    pub display: devipc::Display,
     pub n_bindings: u32,
     pub bindings: [Binding; MAX_BINDINGS],
     // Per-process, mutable.

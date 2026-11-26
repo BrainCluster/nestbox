@@ -19,8 +19,8 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Card K7: a virtual phone's settings, in `container.json` (scratch files)
- * and on the settings screen (fake actions).
+ * Cards K7 and K8: a virtual phone's settings and screen, in
+ * `container.json` (scratch files) and on the settings screen (fake actions).
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsTest {
@@ -33,21 +33,32 @@ class SettingsTest {
     fun updateKeepsTheOtherFields() {
         val dir = File(app.cacheDir, "settings-test").apply { deleteRecursively(); mkdirs() }
         try {
-            Library.writeContainerJson(dir, "work", "Work", "aosp", 720, 1280, 320)
+            Library.writeContainerJson(dir, "work", "Work", "aosp", Library.Screen.DEFAULT)
             assertEquals(Library.Settings(), Library.settings(dir))
-            Library.updateContainer(dir, "Work phone", Library.Settings(gpu = false, clipboard = false))
+            assertEquals(Library.Screen.DEFAULT, Library.screen(dir))
+            val big = Library.Screen(1080, 1920, 420)
+            Library.updateContainer(dir, "Work phone", Library.Settings(gpu = false, clipboard = false), big)
             assertEquals(Library.Settings(gpu = false, clipboard = false), Library.settings(dir))
+            assertEquals(big, Library.screen(dir))
             val j = JSONObject(File(dir, "container.json").readText())
             assertEquals("Work phone", j.getString("name"))
             assertEquals("aosp", j.getString("rom"))
-            assertEquals(320, j.getJSONObject("display").getInt("dpi"))
+            assertEquals(420, j.getJSONObject("display").getInt("dpi"))
+            assertEquals(1080, j.getJSONObject("display").getInt("width"))
 
             // A container without container.json (`main` from nb.py) gets one.
             File(dir, "container.json").delete()
-            Library.updateContainer(dir, "Main", Library.Settings(clipboard = false))
+            assertEquals(Library.Screen.DEFAULT, Library.screen(dir))
+            Library.updateContainer(dir, "Main", Library.Settings(clipboard = false), Library.Screen.DEFAULT)
             val k = JSONObject(File(dir, "container.json").readText())
             assertEquals("settings-test", k.getString("id"))
             assertEquals(Library.Settings(gpu = true, clipboard = false), Library.settings(dir))
+
+            // A screen out of range in the file reads as the default (card K8).
+            File(dir, "container.json").writeText(
+                k.put("display", JSONObject().put("width", 99).put("height", 1280).put("dpi", 320)).toString(),
+            )
+            assertEquals(Library.Screen.DEFAULT, Library.screen(dir))
         } finally {
             dir.deleteRecursively()
         }
@@ -55,7 +66,9 @@ class SettingsTest {
 
     private val calls = ArrayList<String>()
     private val actions = object : SettingsActions {
-        override fun save(name: String, settings: Library.Settings) { calls += "save $name $settings" }
+        override fun save(name: String, settings: Library.Settings, screen: Library.Screen) {
+            calls += "save $name $settings ${screen.arg}"
+        }
         override fun exportLogs() { calls += "export" }
         override fun close() { calls += "close" }
     }
@@ -70,12 +83,15 @@ class SettingsTest {
         rule.onNodeWithTag("settings-gpu").performClick()
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("settings-clipboard").performClick()
-        rule.onNodeWithText("Save").performClick()
+        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithTag("screen-1440x2560@560").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performScrollTo().performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
             listOf(
-                "save Games ${Library.Settings(gpu = false, clipboard = true)}",
-                "save Games ${Library.Settings(gpu = false, clipboard = false)}",
+                "save Games ${Library.Settings(gpu = false, clipboard = true)} 720x1280@320",
+                "save Games ${Library.Settings(gpu = false, clipboard = false)} 720x1280@320",
+                "save Games ${Library.Settings(gpu = false, clipboard = false)} 1440x2560@560",
                 "export",
             ),
             calls,

@@ -39,6 +39,8 @@ python tools/nb.py guest test m3 --boot 2  # headless boot: pm, am, services
 python tools/nb.py guest test m4 --boot 2  # launcher, storage, input device
 python tools/nb.py guest test m5 --boot 2  # network: DNS, TCP, HTTP, framework network
 python tools/nb.py guest boot --keep  # leave a guest running; `guest stop` ends it
+                                      # (--display 1080x1920@420: another screen)
+python tools/nb.py guest displaytest # screen size, density and touch of a running guest
 python tools/nb.py guest uitest      # taps, keys and swipes against the running guest
 python tools/nb.py guest installtest # APK install from the phone, /sdcard/Shared
 python tools/nb.py guest audiotest   # a 440 Hz tone from a guest app (after installtest)

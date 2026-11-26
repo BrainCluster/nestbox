@@ -8,22 +8,21 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Choreographer
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.Toast
 import java.io.IOException
 
@@ -41,14 +40,13 @@ import java.io.IOException
  *   callback copies its front screen into a bitmap whenever the guest has
  *   flipped ([SoftwarePresenter]).
  *
- * The activity runs full screen (the phone's bars come back with a swipe).
- * The guest's Back, Home and Recents buttons sit in the strip beside the
- * guest's screen: below it when the phone is upright, to its right when
- * it lies sideways. Rotating the phone only lays the views out again.
+ * The activity uses the whole screen, under the camera cutout too (the
+ * phone's bars come back over it with a swipe). The guest draws its own
+ * Back, Home and Recents buttons. Rotating the phone only lays the view
+ * out again.
  */
 class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var surface: SurfaceView
-    private lateinit var bar: LinearLayout
     private var link: GuestLink? = null
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
@@ -70,101 +68,52 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         surface.holder.addCallback(this)
         surface.setOnTouchListener { _, e -> onGuestTouch(e); true }
 
-        bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        for ((label, code) in listOf(
-            "◀" to InputEncoder.KEY_BACK,
-            "●" to InputEncoder.KEY_HOME,
-            "■" to InputEncoder.KEY_APP_SWITCH,
-        )) {
-            val b = Button(this).apply {
-                text = label
-                contentDescription = when (code) {
-                    InputEncoder.KEY_BACK -> "Guest back"
-                    InputEncoder.KEY_HOME -> "Guest home"
-                    else -> "Guest recent apps"
-                }
-                setTextColor(Color.LTGRAY)
-                setBackgroundColor(Color.TRANSPARENT)
-                setOnTouchListener { v, e ->
-                    when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> link?.send(encoder.key(code, true))
-                        MotionEvent.ACTION_UP -> {
-                            link?.send(encoder.key(code, false))
-                            v.performClick()
-                        }
-                        MotionEvent.ACTION_CANCEL -> link?.send(encoder.key(code, false))
-                    }
-                    true
-                }
-            }
-            bar.addView(b)
-        }
-
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         root.addView(surface, FrameLayout.LayoutParams(0, 0))
-        root.addView(bar, FrameLayout.LayoutParams(0, 0))
-        root.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
-            layoutGuest(r - l - v.paddingLeft - v.paddingRight, b - t - v.paddingTop - v.paddingBottom)
-        }
-        // Keep clear of a camera cutout; the bars themselves are hidden.
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            val c = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
-            v.setPadding(c.left, c.top, c.right, c.bottom)
-            insets
-        }
+        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ -> layoutGuest(r - l, b - t) }
         setContentView(root)
-        window.insetsController?.let {
-            it.hide(WindowInsets.Type.systemBars())
-            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // The whole screen, under the camera cutout too: a guest with the
+        // phone's own resolution (card K8) then fills it. The phone's bars
+        // are hidden and come back over the guest with a swipe.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         }
     }
 
     /**
-     * Places the guest's screen and the button strip in a [w] x [h] area:
-     * the strip takes one edge (the bottom if the area is upright, the right
-     * if it lies sideways), and the guest gets the largest rectangle of its
-     * aspect ratio in the rest, centred.
+     * Gives the guest's screen the largest rectangle of its aspect ratio in
+     * the [w] x [h] window, centred. The guest draws its own Back, Home and
+     * Recents buttons (`qemu.hw.mainkeys=0`, set by nb-run).
      */
     private fun layoutGuest(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        val strip = (48 * resources.displayMetrics.density).toInt()
-        val upright = h >= w
-        val (aw, ah) = if (upright) Pair(w, h - strip) else Pair(w - strip, h)
         val gw0 = shown?.width?.takeIf { it > 0 } ?: Vm.WIDTH
         val gh0 = shown?.height?.takeIf { it > 0 } ?: Vm.HEIGHT
-        val scale = minOf(aw.toFloat() / gw0, ah.toFloat() / gh0)
+        val scale = minOf(w.toFloat() / gw0, h.toFloat() / gh0)
         val (gw, gh) = Pair((gw0 * scale).toInt(), (gh0 * scale).toInt())
         val sl = surface.layoutParams as FrameLayout.LayoutParams
-        val bl = bar.layoutParams as FrameLayout.LayoutParams
         val newSurface = FrameLayout.LayoutParams(gw, gh).apply {
-            leftMargin = (aw - gw) / 2
-            topMargin = (ah - gh) / 2
+            leftMargin = (w - gw) / 2
+            topMargin = (h - gh) / 2
         }
-        val newBar = if (upright) {
-            FrameLayout.LayoutParams(gw, strip).apply {
-                leftMargin = (aw - gw) / 2
-                topMargin = ah
-            }
-        } else {
-            FrameLayout.LayoutParams(strip, gh).apply {
-                leftMargin = aw
-                topMargin = (ah - gh) / 2
-            }
-        }
-        val o = if (upright) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        if (same(sl, newSurface) && same(bl, newBar) && bar.orientation == o) return
-        surface.post {
-            surface.layoutParams = newSurface
-            bar.orientation = o
-            for (i in 0 until bar.childCount) {
-                bar.getChildAt(i).layoutParams = if (upright) {
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                } else {
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-                }
-            }
-            bar.layoutParams = newBar
-        }
+        if (same(sl, newSurface)) return
+        surface.post { surface.layoutParams = newSurface }
     }
 
     private fun same(a: FrameLayout.LayoutParams, b: FrameLayout.LayoutParams) =
