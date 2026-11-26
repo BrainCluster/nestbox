@@ -327,7 +327,8 @@ class VmService : Service() {
         if (gpu) Renderer.connect(Vm.glSocket(this, id))
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         AudioOut.connect(File(dir, "run/audio"), logLevels = debuggable)
-        ClipSync.connect(this, File(dir, "run/clip"))
+        // Off (card K7): the guest and the phone keep separate clipboards.
+        if (Library.settings(dir).clipboard) ClipSync.connect(this, File(dir, "run/clip"))
         thread(name = "nb-vm-boot") { watchBoot(p, id) }
         thread(name = "nb-vm-wait") {
             val code = p.waitFor()

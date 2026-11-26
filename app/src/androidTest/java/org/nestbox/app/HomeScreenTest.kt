@@ -48,6 +48,8 @@ class HomeScreenTest {
         override fun confirmUnsigned() { calls += "confirmUnsigned" }
         override fun dismissJob() { calls += "dismissJob" }
         override fun openChecks() { calls += "openChecks" }
+        override fun openSettings(containerId: String) { calls += "openSettings $containerId" }
+        override fun openLicences() { calls += "openLicences" }
     }
 
     private val roms = listOf(

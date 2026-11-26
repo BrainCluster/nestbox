@@ -53,9 +53,13 @@ section 8). `run/` socket names are at most 12 characters.
   "display": { "width": 720, "height": 1280, "dpi": 320 },
   "profile": ["goldfish"],
   "env": { "ANDROID_DNS_MODE": "local" },
-  "boot_props": { "ro.kernel.qemu": "1", "ro.hardware": "ranchu" }
+  "boot_props": { "ro.kernel.qemu": "1", "ro.hardware": "ranchu" },
+  "settings": { "gpu": true, "clipboard": true }
 }
 ```
+
+`settings` are the user's choices, read only by the app (settings-logs.md
+section 1).
 
 `root_path` is the absolute host path the container was last started at. If
 it differs from the real path at start, the supervisor runs the symlink

@@ -60,6 +60,8 @@ interface HomeActions {
     fun confirmUnsigned()
     fun dismissJob()
     fun openChecks()
+    fun openSettings(containerId: String)
+    fun openLicences()
 }
 
 fun formatBytes(b: Long): String = when {
@@ -133,6 +135,7 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                             Button(onClick = { actions.start(c.id) }, enabled = !other && !busy) { Text("Start") }
                             OutlinedButton(onClick = { deleting = c }, enabled = !busy) { Text("Delete") }
                         }
+                        TextButton(onClick = { actions.openSettings(c.id) }) { Text("Settings") }
                     }
                     if (mine && s.state == VmState.RUNNING) {
                         OutlinedButton(onClick = actions::installApp) { Text("Install app…") }
@@ -176,7 +179,10 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             }
         }
         item {
-            TextButton(onClick = actions::openChecks, modifier = Modifier.padding(bottom = 24.dp)) { Text("Phone check") }
+            Row(modifier = Modifier.padding(bottom = 24.dp)) {
+                TextButton(onClick = actions::openChecks) { Text("Phone check") }
+                TextButton(onClick = actions::openLicences) { Text("Licences") }
+            }
         }
     }
 

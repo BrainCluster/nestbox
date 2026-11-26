@@ -15,6 +15,8 @@ Test programs are the binaries of runtime/nb-testbins. They print TAP.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -984,6 +986,136 @@ def write_manifest(tar_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------
+# licences (card K7)
+# --------------------------------------------------------------------------
+
+LICENCE_ASSETS = ROOT / "app" / "src" / "main" / "assets" / "licences"
+# The Rust programs packaged into the APK (cmd_build).
+SHIPPED_CRATES = ["nb-supervisor", "nb-loader", "nb-shim"]
+LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)", re.I)
+
+
+def rust_components() -> list[dict]:
+    """Crates linked into the shipped programs: no build-time-only crates."""
+    pkgs = []
+    for p in SHIPPED_CRATES:
+        pkgs += ["-p", p]
+    out = run(["cargo", "tree", "-e", "normal,no-proc-macro", "--target", ABIS["arm64"][0],
+               "--prefix", "none", "-f", "{p}\t{l}", *pkgs],
+              cwd=RUNTIME, capture=True).stdout
+    registry = Path.home() / ".cargo" / "registry" / "src"
+    seen, comps = set(), []
+    for line in out.splitlines():
+        if "\t" not in line:
+            continue
+        spec, lic = line.split("\t", 1)
+        parts = spec.split()
+        name, ver = parts[0], parts[1].lstrip("v")
+        if name.startswith("nb-") or (name, ver) in seen:
+            continue
+        seen.add((name, ver))
+        src = next(iter(registry.glob(f"*/{name}-{ver}")), None)
+        files = sorted(f for f in src.iterdir() if f.is_file() and LICENCE_FILE.match(f.name)) if src else []
+        if not files:
+            die(f"no licence file in the source of crate {name} {ver}")
+        comps.append({"name": name, "version": ver, "licence": lic.replace(" (*)", "").strip(),
+                      "origin": "Rust crate", "files": files})
+    return comps
+
+
+def gradle_pom(group: str, artifact: str, version: str) -> Path | None:
+    base = Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1" / group / artifact / version
+    return next(iter(base.glob(f"*/{artifact}-{version}.pom")), None)
+
+
+def pom_licences(pom: Path) -> tuple[list[str], str]:
+    """The licence names in a POM, following parents; and its packaging."""
+    import xml.etree.ElementTree as ET
+    ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+    root_el = ET.parse(pom).getroot()
+    packaging = root_el.findtext("m:packaging", "jar", ns)
+    names = [l.findtext("m:name", "", ns).strip() for l in root_el.findall("m:licenses/m:license", ns)]
+    parent = root_el.find("m:parent", ns)
+    if not names and parent is not None:
+        pp = gradle_pom(parent.findtext("m:groupId", "", ns), parent.findtext("m:artifactId", "", ns),
+                        parent.findtext("m:version", "", ns))
+        if pp:
+            names = pom_licences(pp)[0]
+    return names, packaging
+
+
+def java_components() -> list[dict]:
+    """The libraries in the release APK, from Gradle's resolved classpath."""
+    gradlew = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    out = run([str(gradlew), "-q", ":app:dependencies", "--configuration", "releaseRuntimeClasspath"],
+              cwd=ROOT, capture=True).stdout
+    found = {}
+    for m in re.finditer(r"--- ([\w.\-]+):([\w.\-]+):([\w.\-]+)(?: -> ([\w.\-]+))?", out):
+        group, artifact, version = m.group(1), m.group(2), m.group(4) or m.group(3)
+        found[(group, artifact)] = version
+    comps = []
+    for (group, artifact), version in sorted(found.items()):
+        pom = gradle_pom(group, artifact, version)
+        if pom is None:
+            die(f"no POM for {group}:{artifact}:{version} in the Gradle cache")
+        names, packaging = pom_licences(pom)
+        if packaging == "pom":
+            continue  # a BOM: no code
+        if not names:
+            die(f"no licence in the POM of {group}:{artifact}:{version}")
+        comps.append({"name": f"{group}:{artifact}", "version": version, "licence": " / ".join(names),
+                      "origin": "Android library"})
+    return comps
+
+
+def cmd_licences(_args) -> int:
+    """Writes the app's licences screen data: every third-party component in the APK."""
+    rust = rust_components()
+    java = java_components()
+    # The canonical Apache-2.0 text, from a crate that ships it.
+    apache = next(f for c in rust for f in c["files"] if f.name.upper().startswith("LICENSE-APACHE"))
+
+    texts: dict[str, str] = {}   # sha1 -> asset name
+
+    def add_text(path: Path) -> str:
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        key = hashlib.sha1(data).hexdigest()[:12]
+        if key not in texts:
+            texts[key] = f"{key}.txt"
+            (LICENCE_ASSETS / texts[key]).write_bytes(data)
+        return texts[key]
+
+    if LICENCE_ASSETS.exists():
+        shutil.rmtree(LICENCE_ASSETS)
+    LICENCE_ASSETS.mkdir(parents=True)
+    components = [{
+        "name": "Nestbox", "version": "", "licence": "GPL-3.0-or-later", "origin": "this app",
+        "texts": [add_text(ROOT / "LICENSE")],
+    }, {
+        "name": "Android emulator OpenGL renderer (emugl)", "version": "emu-2.0-release",
+        "licence": "Apache-2.0", "origin": "C++, renderer/emugl",
+        "texts": [add_text(apache)],
+    }]
+    for c in rust:
+        components.append({k: c[k] for k in ("name", "version", "licence", "origin")}
+                          | {"texts": [add_text(f) for f in c["files"]]})
+    extra = ROOT / "tools" / "licences"
+    for c in java:
+        if "Apache" in c["licence"]:
+            files = [apache]
+        elif c["name"].startswith("dev.rikka.shizuku:"):
+            # MIT: its own copyright notice, kept in the repository.
+            files = [extra / "Shizuku-API.LICENSE"]
+        else:
+            die(f"no licence text for {c['name']} ({c['licence']}); add one under tools/licences/")
+        components.append(c | {"texts": [add_text(f) for f in files]})
+    (LICENCE_ASSETS / "index.json").write_text(json.dumps({"components": components}, indent=1) + "\n",
+                                               encoding="utf-8")
+    print(f"{len(components)} components, {len(texts)} licence texts -> {LICENCE_ASSETS}")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # misc
 # --------------------------------------------------------------------------
 
@@ -1097,6 +1229,7 @@ def main() -> int:
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("sh").set_defaults(fn=cmd_guest_sh)
 
+    sub.add_parser("licences", help="regenerate the app's licences screen data").set_defaults(fn=cmd_licences)
     sub.add_parser("logcat").set_defaults(fn=cmd_logcat)
     sub.add_parser("shell").set_defaults(fn=cmd_shell)
     r = sub.add_parser("root")

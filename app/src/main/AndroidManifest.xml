@@ -45,6 +45,14 @@
             android:name=".ChecksActivity"
             android:exported="false" />
 
+        <!-- A virtual phone's settings and log export; the licences (card K7). -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".LicencesActivity"
+            android:exported="false" />
+
         <!-- Shizuku hands the app its binder through this provider. -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

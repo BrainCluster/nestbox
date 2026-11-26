@@ -1,0 +1,105 @@
+package org.nestbox.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+
+/** One virtual phone's settings screen (card K7). */
+data class SettingsState(
+    val container: Library.Container,
+    val running: Boolean = false,
+    /** Exporting the logs. */
+    val exporting: Boolean = false,
+    /** The outcome of the last save or export. */
+    val message: String? = null,
+)
+
+interface SettingsActions {
+    fun save(name: String, settings: Library.Settings)
+    fun exportLogs()
+    fun close()
+}
+
+@Composable
+fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Modifier = Modifier) {
+    val c = state.container
+    var name by remember(c.id) { mutableStateOf(c.name) }
+    var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
+    var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
+    val changed = name.trim() != c.name || gpu != c.settings.gpu || clipboard != c.settings.clipboard
+
+    Column(
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(c.name, style = MaterialTheme.typography.headlineMedium)
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(40) },
+            label = { Text("Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("settings-name"),
+        )
+        SwitchRow(
+            "Use the phone's GPU",
+            "Faster. Turn it off if the screen stays black or apps draw wrongly; the guest then draws in software.",
+            gpu, "settings-gpu",
+        ) { gpu = it }
+        SwitchRow(
+            "Share the clipboard",
+            "Text copied in the virtual phone can be pasted on the phone, and the other way round.",
+            clipboard, "settings-clipboard",
+        ) { clipboard = it }
+        if (state.running) {
+            Text("Changes take effect when the virtual phone starts next.", style = MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = changed && name.isNotBlank(),
+                onClick = { actions.save(name.trim(), Library.Settings(gpu = gpu, clipboard = clipboard)) },
+            ) { Text("Save") }
+            OutlinedButton(onClick = actions::close) { Text("Close") }
+        }
+
+        Text("Logs", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
+        Text(
+            "Saves the logs of this virtual phone as a zip file, for a bug report. " +
+                "They can contain the names of apps and websites used in it; look through them before sharing.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedButton(onClick = actions::exportLogs, enabled = !state.exporting) { Text("Export logs…") }
+        if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+        state.message?.let { Text(it, modifier = Modifier.testTag("settings-message")) }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, detail: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
+    }
+}

@@ -110,7 +110,8 @@ class MainActivity : ComponentActivity() {
                     val actions = remember {
                         object : HomeActions {
                             override fun start(containerId: String) {
-                                if (!VmClient.start(containerId)) toast("It could not be started.")
+                                val gpu = Library.settings(Vm.containerDir(this@MainActivity, containerId)).gpu
+                                if (!VmClient.start(containerId, gpu)) toast("It could not be started.")
                             }
 
                             override fun stop() = VmClient.stop()
@@ -150,6 +151,17 @@ class MainActivity : ComponentActivity() {
 
                             override fun openChecks() {
                                 startActivity(Intent(this@MainActivity, ChecksActivity::class.java))
+                            }
+
+                            override fun openSettings(containerId: String) {
+                                startActivity(
+                                    Intent(this@MainActivity, SettingsActivity::class.java)
+                                        .putExtra(SettingsActivity.EXTRA_CONTAINER, containerId),
+                                )
+                            }
+
+                            override fun openLicences() {
+                                startActivity(Intent(this@MainActivity, LicencesActivity::class.java))
                             }
                         }
                     }

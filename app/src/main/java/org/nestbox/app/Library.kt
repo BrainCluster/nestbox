@@ -10,8 +10,9 @@ import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * The ROMs and containers in the app's data (cards K4, K5,
- * docs/specs/container-layout.md section 1). Reads only; the `:vm`
- * process's jobs ([VmJobs]) change them.
+ * docs/specs/container-layout.md section 1). The `:vm` process's jobs
+ * ([VmJobs]) create and delete them; the UI changes only a container's
+ * name and settings ([updateContainer]).
  */
 object Library {
     data class Rom(
@@ -29,6 +30,18 @@ object Library {
         /** The ROM it was made from; null for one made by `nb.py guest setup`. */
         val romId: String?,
         val created: Long,
+        val settings: Settings = Settings(),
+    )
+
+    /**
+     * Per virtual phone, chosen by the user (card K7); `settings` in
+     * `container.json`. They take effect at the next start.
+     */
+    data class Settings(
+        /** Render with the phone's GPU; false: in software (slower, for phones whose GPU fails). */
+        val gpu: Boolean = true,
+        /** Share the clipboard with the phone (clipboard-keyboard.md). */
+        val clipboard: Boolean = true,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -70,9 +83,42 @@ object Library {
                         ?: if (dir.name == Vm.DEFAULT_CONTAINER) "Main (development)" else dir.name,
                     romId = j?.optString("rom")?.takeIf { it.isNotEmpty() },
                     created = j?.optLong("created") ?: dir.lastModified(),
+                    settings = parseSettings(j),
                 )
             }
             .sortedBy { it.created }
+
+    private fun parseSettings(j: JSONObject?): Settings {
+        val s = j?.optJSONObject("settings") ?: return Settings()
+        return Settings(gpu = s.optBoolean("gpu", true), clipboard = s.optBoolean("clipboard", true))
+    }
+
+    /** The settings of the container in [dir]; defaults without `container.json`. */
+    fun settings(dir: File): Settings = parseSettings(readJson(dir))
+
+    private fun readJson(dir: File): JSONObject? = try {
+        File(dir, "container.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Changes a container's name and settings, keeping every other field.
+     * Makes `container.json` for a container that has none (`main` from
+     * `nb.py guest setup`).
+     */
+    fun updateContainer(dir: File, name: String, settings: Settings) {
+        val j = readJson(dir) ?: JSONObject().put("version", 1).put("id", dir.name).put("created", dir.lastModified())
+        j.put("name", name)
+        j.put("settings", JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard))
+        writeJson(dir, j)
+    }
+
+    private fun writeJson(dir: File, j: JSONObject) {
+        val tmp = File(dir, "container.json.tmp")
+        tmp.writeText(j.toString(2) + "\n")
+        if (!tmp.renameTo(File(dir, "container.json"))) throw IllegalStateException("cannot write container.json")
+    }
 
     /** Writes `container.json` (container-layout.md section 2). */
     fun writeContainerJson(dir: File, id: String, name: String, romId: String, width: Int, height: Int, dpi: Int) {
@@ -84,9 +130,7 @@ object Library {
             .put("created", System.currentTimeMillis())
             .put("root_path", File(dir, "root").absolutePath)
             .put("display", JSONObject().put("width", width).put("height", height).put("dpi", dpi))
-        val tmp = File(dir, "container.json.tmp")
-        tmp.writeText(j.toString(2) + "\n")
-        if (!tmp.renameTo(File(dir, "container.json"))) throw IllegalStateException("cannot write container.json")
+        writeJson(dir, j)
     }
 
     /**
