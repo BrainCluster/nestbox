@@ -15,5 +15,9 @@
         <activity
             android:name=".ToneActivity"
             android:exported="true" />
+        <activity
+            android:name=".TextActivity"
+            android:exported="true"
+            android:windowSoftInputMode="stateAlwaysHidden" />
     </application>
 </manifest>

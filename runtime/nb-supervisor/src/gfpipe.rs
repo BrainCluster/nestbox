@@ -10,10 +10,10 @@
 //!   (`SCM_RIGHTS` on a one-byte packet) and closed here, so guest and
 //!   renderer talk directly. Connections that arrive before the renderer
 //!   has connected wait in a queue.
-//! - `clipboard`, `qemud:fingerprintlisten` and `qemud:gps`: their guest
+//! - `clipboard`: handed to clipboard sharing (`clip`).
+//! - `qemud:fingerprintlisten` and `qemud:gps`: their guest
 //!   clients are threads that wait for events from the host and retry at
-//!   once, forever, when the pipe closes (system_server ten times a second;
-//!   the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
+//!   once, forever, when the pipe closes (the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
 //!   state thread in system_server, which then uses a whole core). These
 //!   connections are held open and never answered: no events.
 //! - everything else: end of file on the guest's next read, which the
@@ -45,15 +45,13 @@ pub struct Hub {
     renderer: RawFd,
     /// `opengles` connections waiting for the renderer.
     waiting: VecDeque<RawFd>,
+    pub clip: crate::clip::Clip,
     pub trace: bool,
 }
 
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
-    matches!(
-        service,
-        b"clipboard" | b"qemud:fingerprintlisten" | b"qemud:gps"
-    )
+    matches!(service, b"qemud:fingerprintlisten" | b"qemud:gps")
 }
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
@@ -85,7 +83,8 @@ impl Hub {
     /// `listener` is a listening, non-blocking stream socket; `gl_listener`
     /// a listening `SOCK_SEQPACKET` socket for the renderer, or -1; `ep` the
     /// epoll descriptor of the supervisor's loop.
-    pub fn new(listener: RawFd, gl_listener: RawFd, ep: RawFd) -> Hub {
+    /// `clip_listener`: the `run/clip` socket (`clip::Clip::new`).
+    pub fn new(listener: RawFd, gl_listener: RawFd, clip_listener: RawFd, ep: RawFd) -> Hub {
         let h = Hub {
             listener,
             gl_listener,
@@ -93,6 +92,7 @@ impl Hub {
             conns: HashMap::new(),
             renderer: -1,
             waiting: VecDeque::new(),
+            clip: crate::clip::Clip::new(clip_listener, ep),
             trace: false,
         };
         h.watch(listener);
@@ -197,6 +197,9 @@ impl Hub {
             self.drop_renderer();
             return true;
         }
+        if self.clip.on_readable(fd) {
+            return true;
+        }
         if !self.conns.contains_key(&fd) {
             return false;
         }
@@ -237,6 +240,8 @@ impl Hub {
                         String::from_utf8_lossy(&service),
                         if gl {
                             "to the renderer"
+                        } else if service == b"clipboard" {
+                            "clipboard sharing"
                         } else if hold {
                             "held open"
                         } else {
@@ -256,6 +261,12 @@ impl Hub {
                     }
                     self.waiting.push_back(fd);
                     self.feed_renderer();
+                    break;
+                }
+                if service == b"clipboard" {
+                    // Still watched; from here on clip reads it.
+                    self.conns.remove(&fd);
+                    self.clip.attach_guest(fd);
                     break;
                 }
                 if !hold {

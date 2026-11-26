@@ -66,6 +66,19 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M5 in progress (2026-11-26): keyboard and clipboard
+
+Spec: `docs/specs/clipboard-keyboard.md`.
+
+**X3 done**: `python tools/nb.py guest keytest` passes. Text can be typed
+into a guest text field from a keyboard (the guest's input device is now
+also a full PC keyboard) and pasted from the host. The clipboard is shared
+both ways through the guest's own emulator clipboard service:
+guest copies become the phone's clipboard, and the phone's clipboard
+reaches the guest whenever the guest's screen has the focus. The phone's
+on-screen keyboard is not used; the guest's own keyboard works for touch
+typing.
+
 ### M5 in progress (2026-11-26): audio
 
 Spec: `docs/specs/audio.md`.

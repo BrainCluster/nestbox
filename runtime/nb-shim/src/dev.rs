@@ -302,6 +302,11 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
                         for &k in KEYS {
                             set_bit(&mut bits, k);
                         }
+                        for &(first, last) in KEYBOARD {
+                            for k in first..=last {
+                                set_bit(&mut bits, k);
+                            }
+                        }
                     }
                     EV_ABS => {
                         for &(axis, _) in AXES {

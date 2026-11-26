@@ -31,8 +31,10 @@ fn main() {
         Some("run") if args.len() >= 5 => android::run(&args[2..]),
         Some("input") if args.len() >= 4 => nb_supervisor::hostcli::input(&args[2], &args[3..]),
         Some("fbinfo") if args.len() >= 3 => nb_supervisor::hostcli::fbinfo(&args[2], &args[3..]),
+        Some("clip") if args.len() >= 3 => nb_supervisor::hostcli::clip(&args[2], &args[3..]),
         _ => Err("usage: nb-run extract <tar> <dir> | nb-run run <dir> [--uid N] [--trace] -- <program> [args...] \
-                  | nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE | nb-run fbinfo <dir> [SECONDS]"
+                  | nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE [CODE...] | text TEXT \
+                  | nb-run fbinfo <dir> [SECONDS] | nb-run clip <dir> [get | set TEXT | wait SECONDS]"
             .into()),
     };
     if let Err(e) = r {

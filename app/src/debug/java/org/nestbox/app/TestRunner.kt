@@ -55,10 +55,20 @@ internal object TestRunner {
     }
 }
 
-/** Short tests: `am start -n <pkg>/org.nestbox.app.TestRunnerActivity --es bin ...` */
+/**
+ * Short tests: `am start -n <pkg>/org.nestbox.app.TestRunnerActivity --es bin ...`.
+ * With `--es setclip TEXT` instead, sets the phone's clipboard and closes, like
+ * copying in another app and coming back (clipboard test, card X3).
+ */
 class TestRunnerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent.getStringExtra("setclip")?.let {
+            getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("test", it))
+            finish()
+            return
+        }
         TestRunner.run(applicationContext, intent) {}
         finish()
     }

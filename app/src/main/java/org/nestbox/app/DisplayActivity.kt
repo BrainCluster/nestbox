@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -42,6 +43,11 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
+    /** Guest keys that are down. */
+    private val held = HashSet<Int>()
+    private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener {
+        if (hasWindowFocus()) ClipSync.offerPhoneClip(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,8 +133,11 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onStop() {
         unpresent()
-        // Lift every finger so the guest is not left with a stuck touch.
+        // Lift every finger and key so the guest is not left with a stuck
+        // touch or Shift.
         link?.send(encoder.touch(emptyList()))
+        for (code in held) link?.send(encoder.key(code, false))
+        held.clear()
         link?.close()
         link = null
         super.onStop()
@@ -192,20 +201,69 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         l.send(encoder.touch(pointers))
     }
 
-    /** The phone's own Back and volume keys go to the guest. */
+    /**
+     * Keys go to the guest's keyboard (card X3): the phone's Back and
+     * volume keys, and every key of a keyboard attached to the phone or
+     * injected with `input`. The guest repeats held keys itself, so the
+     * phone's repeats are dropped. Characters without a key of their own
+     * (`@` from a virtual keyboard, text from `ACTION_MULTIPLE`) are
+     * typed as US-keyboard keys; what cannot be typed that way has to be
+     * pasted.
+     */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val code = when (event.keyCode) {
-            KeyEvent.KEYCODE_BACK -> InputEncoder.KEY_BACK
-            KeyEvent.KEYCODE_VOLUME_UP -> InputEncoder.KEY_VOLUME_UP
-            KeyEvent.KEYCODE_VOLUME_DOWN -> InputEncoder.KEY_VOLUME_DOWN
-            else -> return super.dispatchKeyEvent(event)
-        }
         val l = link ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_MULTIPLE && event.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
+            type(l, event.characters ?: return true)
+            return true
+        }
+        val code = KeyMap.forKeyCode(event.keyCode)
+        if (code == null) {
+            val ch = event.unicodeChar
+            if (ch == 0) return super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_DOWN) type(l, String(Character.toChars(ch)))
+            return true
+        }
         when (event.action) {
-            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) l.send(encoder.key(code, true))
-            KeyEvent.ACTION_UP -> l.send(encoder.key(code, false))
+            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                held.add(code)
+                l.send(encoder.key(code, true))
+            }
+            KeyEvent.ACTION_UP -> {
+                held.remove(code)
+                l.send(encoder.key(code, false))
+            }
         }
         return true
+    }
+
+    /** Presses the keys that type [text]; characters with no key are skipped. */
+    private fun type(l: GuestLink, text: String) {
+        for (c in text) {
+            val (code, shift) = KeyMap.forChar(c) ?: continue
+            if (shift) l.send(encoder.key(KeyMap.KEY_LEFTSHIFT, true))
+            l.send(encoder.key(code, true))
+            l.send(encoder.key(code, false))
+            if (shift) l.send(encoder.key(KeyMap.KEY_LEFTSHIFT, false))
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ClipSync.offerPhoneClip(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipChanged)
+        // The clip may have changed while the display was paused without
+        // losing the window focus (an activity that finished before its
+        // window showed), so there is no focus change to catch it.
+        window.decorView.post { if (hasWindowFocus()) ClipSync.offerPhoneClip(this) }
+    }
+
+    override fun onPause() {
+        getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipChanged)
+        super.onPause()
     }
 
     /**

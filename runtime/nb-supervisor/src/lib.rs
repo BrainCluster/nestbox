@@ -5,6 +5,9 @@ pub mod audio;
 #[cfg(target_os = "android")]
 pub mod broker;
 #[cfg(target_os = "android")]
+pub mod clip;
+pub mod clipproto;
+#[cfg(target_os = "android")]
 pub mod devhub;
 #[cfg(target_os = "android")]
 pub mod gfpipe;

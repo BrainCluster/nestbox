@@ -717,6 +717,9 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
     let audio_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::AUDIO_SOCK));
     let _ = std::fs::remove_file(&audio_path);
     let audio_listener = listen_at(&audio_path, libc::SOCK_SEQPACKET)?;
+    let clip_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::CLIP_SOCK));
+    let _ = std::fs::remove_file(&clip_path);
+    let clip_listener = listen_at(&clip_path, libc::SOCK_SEQPACKET)?;
     let net = crate::netsvc::Listeners::bind(&run, &dir.join("log"), &dir.join("root"))?;
     // SAFETY: plain syscalls with valid arguments; results are checked.
     let (sfd, child) = unsafe {
@@ -768,8 +771,9 @@ pub fn supervise(dir: &Path, trace_binder: bool, gpu: bool) -> Result<(), String
     b.core.trace = trace_binder;
     b.watch(listener);
     b.watch(sfd);
-    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, b.ep);
+    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, b.ep);
     pipes.trace = trace_binder;
+    pipes.clip.trace = trace_binder;
     let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, audio_listener, b.ep)?;
     // Threads only now, in the parent: the guest's process was forked
     // from a single-threaded one.

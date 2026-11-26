@@ -567,9 +567,9 @@ def cmd_guest_installtest(args) -> int:
     """Card X2 against a running guest: installs testapps/hello the way a
     file manager's "Open with" does, then checks that the guest has it,
     can start it, and shares files through /sdcard/Shared. TAP output."""
-    if not HELLO_APK.exists():
-        run([str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")), "-q", ":testapps:hello:assembleRelease"],
-            cwd=ROOT)
+    # Always: Gradle does nothing when the test app is up to date.
+    run([str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")), "-q", ":testapps:hello:assembleRelease"],
+        cwd=ROOT)
     pkg = pkg_name(None)
     results = []
 
@@ -652,6 +652,90 @@ def cmd_guest_audiotest(_args) -> int:
     print(f"1..{len(results)}")
     okc = sum(results)
     print(f"=== guest audiotest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
+def cmd_guest_keytest(_args) -> int:
+    """Card X3 against a running guest with testapps/hello installed (run
+    installtest first): types into a guest text field through the keyboard,
+    pastes text the host set on the guest's clipboard, and copies the field
+    back out. When the app's display has the phone's focus, also types
+    through it with the phone's `input text`. TAP output."""
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    def field() -> str:
+        lines = [ln for ln in guest_sh("logcat -d -s NestboxText:I").splitlines() if "text: [" in ln]
+        return lines[-1].split("text: [", 1)[1].rsplit("]", 1)[0] if lines else ""
+
+    def wait_field(want: str, seconds: int = 8) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if field() == want:
+                return True
+            time.sleep(0.5)
+        print(f"# field: [{field()}], wanted [{want}]")
+        return False
+
+    def clip(*words) -> str:
+        out, _ = app_exec("libnb_run.so", ["clip", CONTAINER] + list(words), 30, tag="clip", service=True)
+        return out.strip()
+
+    guest_sh("logcat -c; sh /system/bin/am start -W -f 0x10008000 -n "
+             f"{HELLO_PKG}/.TextActivity | grep Status")
+    for _ in range(20):
+        if "TextActivity" in guest_sh("dumpsys window windows | grep mCurrentFocus"):
+            break
+        time.sleep(0.5)
+    typed = "Hello,World!1@x"
+    guest_input("text", typed)
+    check("typed text arrives in the field", wait_field(typed))
+    guest_input("key", 14)  # Backspace
+    check("Backspace deletes", wait_field(typed[:-1]))
+
+    pasted = "Pasted_from_host_é✓"
+    clip("set", pasted)
+    check("the host can set the guest's clipboard", clip("get") == pasted)
+    guest_input("key", 29, 47)  # Ctrl+V
+    check("Ctrl+V pastes it, non-ASCII included", wait_field(typed[:-1] + pasted))
+
+    clip("set", "before_the_copy")
+    guest_input("key", 29, 30)  # Ctrl+A
+    guest_input("key", 29, 46)  # Ctrl+C
+    time.sleep(1)
+    copied = clip("get")
+    print(f"# host clipboard after the copy: [{copied}]")
+    check("Ctrl+C in the guest reaches the host", copied == typed[:-1] + pasted)
+
+    pkg = pkg_name(None)
+    if "DisplayActivity" in sh("dumpsys window | grep mCurrentFocus", check=False) and \
+            "gl" in sh(f"run-as {pkg} ls files/{CONTAINER}/run", check=False).split():
+        adb("logcat", "-c")
+        guest_input("key", 29, 30)
+        guest_input("key", 14)  # an empty field
+        sh("input text Phone_keys_42")
+        check("the phone's keys type through the display", wait_field("Phone_keys_42"))
+        guest_input("key", 29, 30)
+        guest_input("key", 29, 46)
+        time.sleep(1)
+        log = adb("logcat", "-d", "-s", "NestboxClip:I")
+        check("a guest copy becomes the phone's clipboard", "the guest copied 13 characters" in log)
+        # Copy on the phone (another activity takes the focus and gives it
+        # back), then paste in the guest.
+        sh(f"am start -W -n {pkg}/{BASE_PKG}.TestRunnerActivity --es setclip From_the_phone_7")
+        guest_input("key", 29, 30)
+        guest_input("key", 14)
+        time.sleep(2)
+        guest_input("key", 29, 47)
+        check("the phone's clipboard pastes in the guest", wait_field("From_the_phone_7"))
+    else:
+        print("# the app's display does not have the phone's focus: phone-side checks skipped")
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest keytest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
     return 0 if okc == len(results) else 1
 
 
@@ -856,6 +940,7 @@ def main() -> int:
     gsub.add_parser("uitest").set_defaults(fn=cmd_guest_uitest)
     gsub.add_parser("installtest").set_defaults(fn=cmd_guest_installtest)
     gsub.add_parser("audiotest").set_defaults(fn=cmd_guest_audiotest)
+    gsub.add_parser("keytest").set_defaults(fn=cmd_guest_keytest)
     gss = gsub.add_parser("screenshot")
     gss.add_argument("out", nargs="?", default="guest.png")
     gss.set_defaults(fn=cmd_guest_screenshot)

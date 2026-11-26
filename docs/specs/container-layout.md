@@ -33,6 +33,7 @@ section 8). `run/` socket names are at most 12 characters.
 | `dev` | `SOCK_SEQPACKET` | emulated devices: framebuffer hand-out, input device readers (display-input.md section 3) |
 | `gl` | `SOCK_SEQPACKET` | the GPU renderer in the app; exists only with `--gpu` (display-input.md section 9) |
 | `audio` | `SOCK_SEQPACKET` | the app's audio player: the guest's sound as raw PCM (audio.md) |
+| `clip` | `SOCK_SEQPACKET` | clipboard sharing with the app and `nb-run clip` (clipboard-keyboard.md) |
 | `host` | `SOCK_SEQPACKET` | the app's display: framebuffer and input (display-input.md section 4) |
 | `dnsproxyd`, `fwmarkd`, `netd` | `SOCK_STREAM` | network services for the guest (network.md); `netd` appears once the guest's own netd is up |
 | `pipe` | `SOCK_STREAM` | goldfish pipe multiplexer (syscalls.md section 15.2). **Exists; holds connections, no services yet** |

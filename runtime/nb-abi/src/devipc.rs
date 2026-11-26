@@ -85,6 +85,20 @@ pub mod audio {
     }
 }
 
+/// Socket in the container's `run` directory for clipboard sharing
+/// (`SOCK_SEQPACKET`, docs/specs/clipboard-keyboard.md). Every packet, both
+/// ways, is [`CLIP_TAG`] and then the whole clipboard as UTF-8 text (the tag
+/// keeps an empty clipboard apart from end of file). On connect the supervisor
+/// sends the guest's current text (no text if it has none); then
+/// one packet each time the guest's clipboard changes. A packet from a
+/// client becomes the guest's clipboard and goes to the other clients.
+pub const CLIP_SOCK: &[u8] = b"clip";
+/// First byte of every packet on [`CLIP_SOCK`].
+pub const CLIP_TAG: u8 = b'c';
+/// Longest clipboard text passed either way, in bytes; longer text is cut
+/// at a character boundary.
+pub const CLIP_MAX: usize = 128 * 1024;
+
 /// Socket in the container's `run` directory for the host app
 /// (`SOCK_SEQPACKET`). On connect the supervisor sends [`FbInfo`] with the
 /// framebuffer memfd as `SCM_RIGHTS`. Every packet from the app is a
@@ -114,7 +128,7 @@ pub struct HostEvent {
 }
 
 /// Identity and capabilities of the virtual input device: one multitouch
-/// screen with a few keys.
+/// screen with a full keyboard.
 pub mod input {
     pub const NAME: &[u8] = b"nestbox-input";
     pub const MAX_SLOTS: i32 = 10;
@@ -135,6 +149,87 @@ pub mod input {
         580, // KEY_APPSELECT -> APP_SWITCH
         BTN_TOUCH,
     ];
+    /// The keyboard (card X3), as inclusive ranges of Linux key codes that
+    /// `Generic.kl` and `Generic.kcm` map to a full PC keyboard: Escape to
+    /// F12 (letters, digits, punctuation, modifiers, keypad), right Ctrl and
+    /// Alt, the navigation block, the Meta keys. Having letter keys makes
+    /// the guest see a hardware keyboard; its on-screen keyboard still shows
+    /// because the image sets `show_ime_with_hard_keyboard`.
+    pub const KEYBOARD: &[(u16, u16)] = &[(1, 88), (96, 111), (125, 126)];
+    /// Linux key codes the guest's text uses.
+    pub const KEY_LEFTSHIFT: u16 = 42;
+    pub const KEY_LEFTCTRL: u16 = 29;
+
+    /// The Linux key and whether Shift is needed to type `c` on a US
+    /// keyboard (the guest's `Generic.kcm`), or None.
+    pub const fn key_for_char(c: char) -> Option<(u16, bool)> {
+        const LETTERS: [u16; 26] = [
+            30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,
+            17, 45, 21, 44,
+        ];
+        const DIGITS: [u16; 10] = [11, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        Some(match c {
+            'a'..='z' => (LETTERS[c as usize - 'a' as usize], false),
+            'A'..='Z' => (LETTERS[c as usize - 'A' as usize], true),
+            '0'..='9' => (DIGITS[c as usize - '0' as usize], false),
+            ' ' => (57, false),
+            '\n' => (28, false),
+            '\t' => (15, false),
+            '-' => (12, false),
+            '_' => (12, true),
+            '=' => (13, false),
+            '+' => (13, true),
+            '[' => (26, false),
+            '{' => (26, true),
+            ']' => (27, false),
+            '}' => (27, true),
+            ';' => (39, false),
+            ':' => (39, true),
+            '\'' => (40, false),
+            '"' => (40, true),
+            '`' => (41, false),
+            '~' => (41, true),
+            '\\' => (43, false),
+            '|' => (43, true),
+            ',' => (51, false),
+            '<' => (51, true),
+            '.' => (52, false),
+            '>' => (52, true),
+            '/' => (53, false),
+            '?' => (53, true),
+            '!' => (2, true),
+            '@' => (3, true),
+            '#' => (4, true),
+            '$' => (5, true),
+            '%' => (6, true),
+            '^' => (7, true),
+            '&' => (8, true),
+            '*' => (9, true),
+            '(' => (10, true),
+            ')' => (11, true),
+            _ => return None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn us_keyboard() {
+            assert_eq!(key_for_char('q'), Some((16, false)));
+            assert_eq!(key_for_char('M'), Some((50, true)));
+            assert_eq!(key_for_char('0'), Some((11, false)));
+            assert_eq!(key_for_char('@'), Some((3, true)));
+            assert_eq!(key_for_char('?'), Some((53, true)));
+            assert_eq!(key_for_char('é'), None);
+            // Every printable ASCII character has a key on the keyboard.
+            for c in ' '..='~' {
+                let (k, _) = key_for_char(c).unwrap();
+                assert!(KEYBOARD.iter().any(|&(a, b)| (a..=b).contains(&k)), "{c}");
+            }
+        }
+    }
 
     pub const ABS_MT_SLOT: u16 = 0x2f;
     pub const ABS_MT_TOUCH_MAJOR: u16 = 0x30;

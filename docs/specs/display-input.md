@@ -108,7 +108,8 @@ touch screen and a keyboard, internal, with the `Generic.kl` key layout.
 
 Keys: `BTN_TOUCH`, `KEY_BACK` (158), `KEY_HOMEPAGE` (172, Android HOME),
 `KEY_APPSELECT` (580, APP_SWITCH), `KEY_MENU` (139), `KEY_POWER` (116),
-`KEY_VOLUMEUP` (115), `KEY_VOLUMEDOWN` (114).
+`KEY_VOLUMEUP` (115), `KEY_VOLUMEDOWN` (114), and since card X3 a full PC
+keyboard (Linux key codes 1–88, 96–111, 125–126; clipboard-keyboard.md).
 
 Touch reports use multitouch protocol B:
 

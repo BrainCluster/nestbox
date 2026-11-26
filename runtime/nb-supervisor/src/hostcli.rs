@@ -14,9 +14,9 @@ fn os_err(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
-/// Connects to `<dir>/run/host`. Returns the socket and the framebuffer.
-fn connect(dir: &Path) -> Result<(OwnedFd, OwnedFd, FbInfo), String> {
-    let path = dir.join("run").join(std::ffi::OsStr::from_bytes(HOST_SOCK));
+/// A `SOCK_SEQPACKET` connection to `<dir>/run/<name>`.
+fn connect_to(dir: &Path, name: &[u8]) -> Result<OwnedFd, String> {
+    let path = dir.join("run").join(std::ffi::OsStr::from_bytes(name));
     let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: plain syscalls with valid arguments; results are checked.
     unsafe {
@@ -43,6 +43,17 @@ fn connect(dir: &Path) -> Result<(OwnedFd, OwnedFd, FbInfo), String> {
                 std::io::Error::last_os_error()
             ));
         }
+        Ok(sock)
+    }
+}
+
+/// Connects to `<dir>/run/host`. Returns the socket and the framebuffer.
+fn connect(dir: &Path) -> Result<(OwnedFd, OwnedFd, FbInfo), String> {
+    use std::os::fd::AsRawFd;
+    let sock = connect_to(dir, HOST_SOCK)?;
+    let s = sock.as_raw_fd();
+    // SAFETY: plain syscalls with valid buffers; results are checked.
+    unsafe {
         let mut info = FbInfo::default();
         let mut iov = libc::iovec {
             iov_base: (&mut info as *mut FbInfo).cast(),
@@ -128,15 +139,49 @@ pub fn input(dir: &str, args: &[String]) -> Result<(), String> {
             pause(16);
             send(&sock, &inputenc::touch_up(0, true))?;
         }
-        Some("key") => {
-            let code = num(args, 1)? as u16;
-            send(&sock, &inputenc::key(code, true))?;
-            pause(60);
-            send(&sock, &inputenc::key(code, false))?;
+        Some("key") if args.len() >= 2 => {
+            // A chord: down in order, up in reverse (`key 29 47` is Ctrl+V).
+            let codes = (1..args.len())
+                .map(|i| num(args, i).map(|c| c as u16))
+                .collect::<Result<Vec<_>, _>>()?;
+            for &c in &codes {
+                send(&sock, &inputenc::key(c, true))?;
+                pause(20);
+            }
+            pause(40);
+            for &c in codes.iter().rev() {
+                send(&sock, &inputenc::key(c, false))?;
+                pause(20);
+            }
+        }
+        Some("text") if args.len() == 2 => {
+            for c in args[1].chars() {
+                let Some((code, shift)) = nb_abi::devipc::input::key_for_char(c) else {
+                    return Err(format!(
+                        "no key types {c:?}; paste it instead (nb-run clip)"
+                    ));
+                };
+                if shift {
+                    send(
+                        &sock,
+                        &inputenc::key(nb_abi::devipc::input::KEY_LEFTSHIFT, true),
+                    )?;
+                }
+                send(&sock, &inputenc::key(code, true))?;
+                send(&sock, &inputenc::key(code, false))?;
+                if shift {
+                    send(
+                        &sock,
+                        &inputenc::key(nb_abi::devipc::input::KEY_LEFTSHIFT, false),
+                    )?;
+                }
+                pause(15);
+            }
         }
         _ => {
             return Err(
-                "usage: nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE".into(),
+                "usage: nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE [CODE...] | text TEXT"
+                    .into(),
             );
         }
     }
@@ -165,6 +210,70 @@ pub fn fbinfo(dir: &str, args: &[String]) -> Result<(), String> {
             secs,
             n as f64 / secs as f64
         );
+    }
+    Ok(())
+}
+
+/// Receives one packet of up to `CLIP_MAX` bytes, waiting up to `ms`
+/// milliseconds (-1: forever). None on timeout.
+fn recv_text(sock: &OwnedFd, ms: i32) -> Result<Option<String>, String> {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd {
+        fd: sock.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    if unsafe { libc::poll(&mut p, 1, ms) } != 1 {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; CLIP_MAX + 2];
+    // SAFETY: valid buffer.
+    let r = unsafe { libc::recv(sock.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+    if r < 0 {
+        return Err(os_err("recv"));
+    }
+    if r == 0 {
+        return Err("the supervisor closed the connection".into());
+    }
+    buf.truncate(r as usize);
+    Ok(Some(String::from_utf8_lossy(&buf[1..]).into_owned()))
+}
+
+/// `nb-run clip <dir> [get | set TEXT | wait SECONDS]`: prints the
+/// guest's clipboard; sets it; or waits for the guest to copy something
+/// and prints that (exit status 1 if nothing came).
+pub fn clip(dir: &str, args: &[String]) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let sock = connect_to(Path::new(dir), CLIP_SOCK)?;
+    let current = recv_text(&sock, 2000)?.ok_or("the supervisor sent no clipboard")?;
+    match args.first().map(String::as_str) {
+        None | Some("get") => println!("{current}"),
+        Some("set") if args.len() == 2 => {
+            let mut t = vec![CLIP_TAG];
+            t.extend_from_slice(args[1].as_bytes());
+            // SAFETY: valid buffer.
+            if unsafe {
+                libc::send(
+                    sock.as_raw_fd(),
+                    t.as_ptr().cast(),
+                    t.len(),
+                    libc::MSG_NOSIGNAL,
+                )
+            } < 0
+            {
+                return Err(os_err("send"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Some("wait") if args.len() == 2 => {
+            let secs = num(args, 1)?.max(1);
+            match recv_text(&sock, secs * 1000)? {
+                Some(t) => println!("{t}"),
+                None => return Err(format!("the guest copied nothing in {secs} s")),
+            }
+        }
+        _ => return Err("usage: nb-run clip <dir> [get | set TEXT | wait SECONDS]".into()),
     }
     Ok(())
 }

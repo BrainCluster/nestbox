@@ -164,6 +164,7 @@ class VmService : Service() {
         if (gpu) Renderer.connect(Vm.glSocket(this))
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         AudioOut.connect(File(dir, "run/audio"), logLevels = debuggable)
+        ClipSync.connect(this, File(dir, "run/clip"))
         thread(name = "nb-vm-wait") {
             val code = p.waitFor()
             Log.i(Vm.TAG, "supervisor exited with $code")
@@ -180,6 +181,7 @@ class VmService : Service() {
         process = null
         Renderer.disconnect()
         AudioOut.disconnect()
+        ClipSync.disconnect()
     }
 
     override fun onDestroy() {

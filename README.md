@@ -42,6 +42,7 @@ python tools/nb.py guest boot --keep  # leave a guest running; `guest stop` ends
 python tools/nb.py guest uitest      # taps, keys and swipes against the running guest
 python tools/nb.py guest installtest # APK install from the phone, /sdcard/Shared
 python tools/nb.py guest audiotest   # a 440 Hz tone from a guest app (after installtest)
+python tools/nb.py guest keytest     # typing, paste and copy in a guest text field (after installtest)
 python tools/nb.py guest tap 360 640 # also: swipe X1 Y1 X2 Y2 [MS], key CODE, fps [S]
 python tools/nb.py guest screenshot out.png   # needs adb root
 python tools/nb.py guest script file.sh       # run a shell script in the guest
