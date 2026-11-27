@@ -1,8 +1,9 @@
 # Building the guest ROM
 
 Status: card R1 done 2026-11-26: stock `aosp_arm64-eng` builds in 21
-minutes on 32 vCPUs (30 GB of source, 56 GB `out/`, 13 GB ccache).
-Code: `guest/build.sh`.
+minutes on 32 vCPUs (30 GB of source, 56 GB `out/`, 13 GB ccache). Card R2
+done 2026-11-27: `nbox_arm64-userdebug` boots under Nestbox to the launcher
+(section 4). Code: `guest/build.sh`, `guest/device/nbox_arm64`.
 
 ## 1. Build machine
 
@@ -44,3 +45,62 @@ Only the built system: card R3 turns it into a root file system archive,
 which is copied to the PC. The ROM is signed on the PC with `nb.py rom pack`;
 the signing key never goes to the build machine (container-layout.md
 section 3.0).
+
+## 4. The `nbox_arm64` device
+
+Code: `guest/device/nbox_arm64`, which `build.sh build` copies to
+`$AOSP/device/nestbox/nbox_arm64`. Target: `nbox_arm64-userdebug`.
+
+The device is the emulator's (`aosp_arm64`, board `generic_arm64`,
+goldfish HALs) cut down to what Nestbox runs: Nestbox serves the
+emulator's devices itself (the GL and qemud pipe, `/dev/eac`, the
+framebuffer), so the emulator's HALs work unchanged.
+
+| | Emulator (`aosp_arm64`) | `nbox_arm64` |
+|---|---|---|
+| Hardware name | `ranchu` | `ranchu` too: Nestbox boots every ROM with `androidboot.hardware=ranchu`, so init reads this device's `init.ranchu.rc` and `fstab.ranchu` |
+| Kernel, boot loader, recovery | none, none, built | none |
+| `fstab.ranchu` | `/system`, `/cache`, `/data` on virtio disks, SD card | one tmpfs entry: `mount_all` must mount something before init imports `/system/etc/init` and starts the main services (`nonencrypted`) |
+| `init.ranchu.rc` | debugfs, `goldfish-setup` (network script), `qemu-props`, console logcat | pipe links, `mount_all`, the properties of `on boot`, `fingerprintd` |
+| Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | none (they crash `system_server` without the emulator; card D5) |
+| `qemud`, `qemu-props` | built | not built |
+| Variant | `eng` | `userdebug`, framework compiled ahead of time |
+| Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images |
+| Settings overlay | no lock screen, keyboard with hardware keyboard | the same |
+
+Still the same as the emulator, for card R7: telephony (emulated in Java,
+`ro.radio.noril`), Bluetooth, the camera and GPS HALs, `adbd` (it would
+start on `ro.kernel.qemu=1`; Nestbox hides the binary, as for any ROM),
+ueventd's coldboot (it runs under the shim), the boot animation.
+
+Nestbox binds substitutes over some files of the emulator image (an
+audio HAL, a gralloc name); it skips a substitute that is not in the
+image, since this ROM ships the HALs under the names the guest looks for.
+
+### 4.1 Result
+
+A fresh container boots to Launcher3: surfaceflinger reports the boot
+finished 3.5 s after it starts, `sys.boot_completed` is 1. The guest
+suites pass on it as on the SDK image: `guest test m4` 17/17, `uitest`
+7/7, `installtest` 6/6, `audiotest` 3/3 (the 32-bit audio HAL, paced in
+real time), `displaytest` 7/7.
+
+Except **clipboard sharing** (`keytest` 3/5): the SDK image's framework
+comes from the emulator branch, whose `ClipboardService` has
+`HostClipboardMonitor` (the `clipboard` pipe service). AOSP 7.1.2 does not
+(it arrived in 8.0), so the guest's clipboard is not linked to the phone's.
+It needs a patch to `frameworks/base` in this ROM (card R7).
+
+What the boot needed in Nestbox itself: running 32-bit programs, which
+the 64-bit-only SDK image never had (syscalls.md section 18), and a
+`/d/wakeup_sources` with one entry: without it system_server reports a
+"terrible failure" about kernel wakelocks before the activity manager is
+registered, and dies.
+
+From the build to a phone, for development:
+
+```
+scp <pod>:/aosp/out/target/product/nbox_arm64/{system,ramdisk}.img build/nbox/
+python tools/nb.py rootfs import build/nbox      # rootfs/rootfs-nbox-25.tar
+python tools/nb.py guest setup --rootfs nbox-25  # the development container
+```

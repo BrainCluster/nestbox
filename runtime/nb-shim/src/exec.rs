@@ -109,7 +109,7 @@ impl Arena {
                 0,
             )
         };
-        if p < 0 {
+        if is_err(p) {
             Err(p)
         } else {
             Ok(Self {

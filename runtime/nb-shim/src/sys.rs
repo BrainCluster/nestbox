@@ -103,6 +103,14 @@ pub fn st_mut() -> *mut ProcState {
     (ZONE_BASE + STATE_OFFSET) as *mut ProcState
 }
 
+/// A raw syscall's result is an error: -4095..-1. Not `r < 0`: on arm32 an
+/// address above 2 GiB, which a 64-bit kernel gives 32-bit processes for
+/// `mmap`, is negative as `isize`.
+#[inline(always)]
+pub fn is_err(r: isize) -> bool {
+    (-4095..0).contains(&r)
+}
+
 /// `mmap` that hides the arm32 `mmap2` page-offset convention.
 ///
 /// # Safety
@@ -117,6 +125,26 @@ pub unsafe fn mmap(addr: usize, len: usize, prot: usize, flags: usize, fd: i32, 
         #[cfg(target_arch = "arm")]
         {
             sys!(nr::MMAP2, addr, len, prot, flags, fd, off >> 12)
+        }
+    }
+}
+
+/// `ftruncate`. On arm32 as `ftruncate64`, the call 32-bit bionic makes:
+/// the phone's seccomp filter for apps does not allow the old one.
+///
+/// # Safety
+/// Plain syscall; `fd` is any descriptor.
+pub unsafe fn ftruncate(fd: i32, len: u64) -> isize {
+    // SAFETY: forwarded contract.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        {
+            sys!(nr::FTRUNCATE, fd, len)
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            // EABI: the 64-bit length in an even register pair (r2, r3).
+            sys!(nr::FTRUNCATE64, fd, 0, len as u32, (len >> 32) as u32)
         }
     }
 }

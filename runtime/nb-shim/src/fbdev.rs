@@ -80,7 +80,7 @@ pub fn open(flags: u32) -> isize {
         return fd;
     }
     // SAFETY: plain syscall on our new descriptor.
-    let r = unsafe { sys!(nr::FTRUNCATE, fd, (mode().smem_len() + FB_TRAILER_LEN) as usize) };
+    let r = unsafe { sys::ftruncate(fd as i32, (mode().smem_len() + FB_TRAILER_LEN) as u64) };
     if r < 0 {
         // SAFETY: closing our own descriptor.
         unsafe { sys!(nr::CLOSE, fd) };

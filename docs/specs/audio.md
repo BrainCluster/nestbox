@@ -18,7 +18,10 @@ an ALSA card through tinyalsa (control and PCM ioctls, `/proc/asound`).
 `audio.primary.goldfish_legacy` writes raw PCM to `/dev/eac` and reads the
 microphone from it. Emulating the second is a byte stream; `nb-run` binds
 the first library's path to the second, so the guest loads it under the
-name its `ro.hardware.audio.primary` asks for.
+name its `ro.hardware.audio.primary` asks for. Nestbox's own ROM
+(`nbox_arm64`, AOSP 7.1.2) ships the `/dev/eac` HAL itself as
+`audio.primary.goldfish`; the binding is skipped there because the image has
+no `goldfish_legacy` library.
 
 ## 2. `/dev/eac`
 

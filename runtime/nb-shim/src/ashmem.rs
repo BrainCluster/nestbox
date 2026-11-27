@@ -122,7 +122,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
         }
         // The size is the argument itself, not a pointer to it.
         // SAFETY: plain syscall on the guest's descriptor.
-        SET_SIZE => unsafe { sys!(nr::FTRUNCATE, fd, a[2]) },
+        SET_SIZE => unsafe { sys::ftruncate(fd, a[2] as u64) },
         GET_SIZE => size_of(fd),
         GET_PROT_MASK => (PROT_READ | PROT_WRITE | PROT_EXEC) as isize,
         // Nothing is ever purged: ASHMEM_NOT_PURGED, ASHMEM_IS_PINNED.

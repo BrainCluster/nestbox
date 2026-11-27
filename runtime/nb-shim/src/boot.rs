@@ -145,7 +145,7 @@ fn map_elf(fd: i32, buf: &[u8; HDR_BUF], h: &Header) -> Loaded {
             mmap(lo, hi - lo, PROT_NONE, anon | MAP_FIXED_NOREPLACE, -1, 0)
         }
     };
-    if base < 0 || (h.etype != ET_DYN && base as usize != lo) {
+    if is_err(base) || (h.etype != ET_DYN && base as usize != lo) {
         die(b"cannot reserve address space for the program", 126);
     }
     let bias = (base as usize).wrapping_sub(lo);
@@ -177,7 +177,7 @@ fn map_elf(fd: i32, buf: &[u8; HDR_BUF], h: &Header) -> Loaded {
                     fd,
                     file_off as u64,
                 );
-                if r < 0 {
+                if is_err(r) {
                     eprint_num(b"mmap of segment failed, errno ", -r as i64);
                     die(b"cannot map program segment", 126);
                 }
@@ -199,7 +199,7 @@ fn map_elf(fd: i32, buf: &[u8; HDR_BUF], h: &Header) -> Loaded {
                         -1,
                         0,
                     );
-                    if r < 0 {
+                    if is_err(r) {
                         die(b"cannot map bss", 126);
                     }
                 }

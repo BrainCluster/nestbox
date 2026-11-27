@@ -668,7 +668,26 @@ mod android {
             "write",
             &filesystems,
         )?;
+        // The kernel's wakeup sources, which BatteryStats reads: one with some
+        // time. Without the file, or with only zero times, system_server
+        // reports a "terrible failure", which kills it this early in its
+        // start (Log.wtf before the activity manager is registered).
+        let wakeup = dir.join("wakeup_sources");
+        ctx(
+            fs::write(
+                &wakeup,
+                concat!(
+                    "name\t\tactive_count\tevent_count\twakeup_count\texpire_count\t",
+                    "active_since\ttotal_time\tmax_time\tlast_change\tprevent_suspend_time\n",
+                    "nestbox\t\t1\t1\t0\t0\t0\t1\t1\t1\t0\n",
+                ),
+            ),
+            "write",
+            &wakeup,
+        )?;
         for (g, h) in [
+            ("/d/wakeup_sources", &wakeup),
+            ("/sys/kernel/debug/wakeup_sources", &wakeup),
             // The guest's adbd would listen on TCP 5555 of the phone and hand a
             // guest root shell to anyone on the network. Hide the binary so
             // the service cannot start.
@@ -707,6 +726,12 @@ mod android {
                 &dir.join("root/system/lib64/hw/audio.primary.goldfish_legacy.so"),
             ),
         ] {
+            // A substitute from the image itself only where the image has
+            // it: Nestbox's own ROM (nbox_arm64, card R2) ships the HALs
+            // under the names the guest looks for.
+            if h.starts_with(dir.join("root")) && !h.exists() {
+                continue;
+            }
             st.bindings[n].guest.set(g.as_bytes());
             short(
                 &mut st.bindings[n].host,
@@ -853,7 +878,20 @@ mod android {
         )?;
 
         let c = |s: &str| CString::new(s).unwrap();
-        let mut argv = vec![cpath(&loader64), c(&format!("{fd}:{}", guest_args[0]))];
+        // The loader of the program's ELF class (byte 4: 1 = 32-bit). Read
+        // through the host's view of the root: a program reached through an
+        // absolute guest link falls back to the 64-bit loader.
+        let mut head = [0u8; 5];
+        let is32 = fs::File::open(dir.join("root").join(guest_args[0].trim_start_matches('/')))
+            .and_then(|mut f| f.read_exact(&mut head))
+            .is_ok()
+            && head[..4] == *b"\x7fELF"
+            && head[4] == 1;
+        let loader = match (&loader32, is32) {
+            (Some(l), true) => l,
+            _ => &loader64,
+        };
+        let mut argv = vec![cpath(loader), c(&format!("{fd}:{}", guest_args[0]))];
         argv.extend(guest_args.iter().map(|a| c(a)));
         let term = std::env::var("TERM").unwrap_or_else(|_| "xterm".into());
         let env = [
@@ -872,7 +910,7 @@ mod android {
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
         Err(format!(
             "exec {}: {}",
-            loader64.display(),
+            loader.display(),
             io::Error::last_os_error()
         ))
     }

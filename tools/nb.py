@@ -348,7 +348,7 @@ def cmd_guest_setup(args) -> int:
     pkg = pkg_name(None)
     tar = f"{DEVICE_TMP}/rootfs-{args.api}.tar"
     if "No such file" in sh(f"ls {tar}", check=False):
-        die(f"{tar} missing on the phone; run: nb.py rootfs fetch {args.api}")
+        die(f"{tar} missing on the phone; run: nb.py rootfs fetch|import")
     print("copying rootfs into the app ...")
     # Only the `main` container: others are the user's (card K4).
     sh(f"run-as {pkg} sh -c 'mkdir -p files; chmod -R u+rwx files/containers/main 2>/dev/null; "
@@ -1025,9 +1025,29 @@ def cmd_rootfs_fetch(args) -> int:
         with zipfile.ZipFile(zpath) as z:
             z.extractall(dl)
 
-    dev = f"{DEVICE_TMP}/img{api}"
-    stage = f"{DEVICE_TMP}/stage{api}"
-    tar = f"{DEVICE_TMP}/rootfs-{api}.tar"
+    unpack_images(img_dir, api)
+    return 0
+
+
+def cmd_rootfs_import(args) -> int:
+    """Turns a ROM build's system.img and ramdisk.img (from
+    out/target/product/<device> on the build machine) into
+    rootfs/rootfs-<name>.tar, the same way as `rootfs fetch`."""
+    img_dir = Path(args.dir)
+    for f in ("system.img", "ramdisk.img"):
+        if not (img_dir / f).exists():
+            die(f"{img_dir / f} missing")
+    unpack_images(img_dir, args.name)
+    return 0
+
+
+def unpack_images(img_dir: Path, name: str) -> None:
+    """system.img and ramdisk.img to rootfs/rootfs-<name>.tar, through the
+    phone: the ext4 image is loop-mounted there as root, which preserves
+    owners, modes and symlinks (Windows cannot)."""
+    dev = f"{DEVICE_TMP}/img{name}"
+    stage = f"{DEVICE_TMP}/stage{name}"
+    tar = f"{DEVICE_TMP}/rootfs-{name}.tar"
     sh(f"mkdir -p {dev}")
     for f in ("system.img", "ramdisk.img"):
         print(f"pushing {f} ...")
@@ -1041,10 +1061,10 @@ def cmd_rootfs_fetch(args) -> int:
         f"umount {stage}/system; rm -rf {stage} {dev}; chmod 644 {tar}; ls -la {tar}"
     )
     print(root(script, timeout=1800))
-    out = ROOTFS_DIR / f"rootfs-{api}.tar"
+    out = ROOTFS_DIR / f"rootfs-{name}.tar"
+    ROOTFS_DIR.mkdir(parents=True, exist_ok=True)
     adb("pull", tar, str(out), capture=False)
     write_manifest(out)
-    return 0
 
 
 def write_manifest(tar_path: Path) -> None:
@@ -1248,6 +1268,10 @@ def main() -> int:
     f = rfsub.add_parser("fetch")
     f.add_argument("api")
     f.set_defaults(fn=cmd_rootfs_fetch)
+    ri = rfsub.add_parser("import", help="rootfs tar from a ROM build's system.img and ramdisk.img")
+    ri.add_argument("dir", help="directory with system.img and ramdisk.img")
+    ri.add_argument("--name", default="nbox-25", help="result: rootfs/rootfs-<name>.tar")
+    ri.set_defaults(fn=cmd_rootfs_import)
 
     rm = sub.add_parser("rom")
     rmsub = rm.add_subparsers(dest="rom_cmd", required=True)
@@ -1264,7 +1288,8 @@ def main() -> int:
     g = sub.add_parser("guest")
     gsub = g.add_subparsers(dest="guest_cmd", required=True)
     gs = gsub.add_parser("setup")
-    gs.add_argument("--api", default="25")
+    gs.add_argument("--rootfs", "--api", dest="api", default="25",
+                    help="rootfs name: rootfs-<name>.tar (25: emulator image, nbox-25: own ROM)")
     gs.set_defaults(fn=cmd_guest_setup)
     gr = gsub.add_parser("run")
     gr.add_argument("--trace", action="store_true")

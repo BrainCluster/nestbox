@@ -1,0 +1,67 @@
+# Nestbox's virtual phone: AOSP 7.1 with the emulator's (goldfish) HALs,
+# whose devices Nestbox serves: the GL and qemud pipe, /dev/eac for sound,
+# the framebuffer. Android's hardware name stays "ranchu", the name Nestbox
+# boots every ROM with (androidboot.hardware=ranchu), so init reads this
+# device's init.ranchu.rc and fstab.ranchu.
+#
+# Unlike the emulator: no sensors HAL (it waits for the emulator's sensor
+# list and crashes system_server; card D5), no qemud, qemu-props or
+# emulator setup script, no mounts. Telephony, Bluetooth and the rest go
+# in card R7.
+
+$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base_telephony.mk)
+
+# Launcher3, as in the SDK's emulator images (it replaces core.mk's Launcher2).
+PRODUCT_PACKAGES += Launcher3
+
+PRODUCT_PACKAGES += \
+    egl.cfg \
+    gralloc.goldfish \
+    gralloc.ranchu \
+    libGLESv1_CM_emulation \
+    lib_renderControl_enc \
+    libEGL_emulation \
+    libGLES_android \
+    libGLESv2_enc \
+    libOpenglSystemCommon \
+    libGLESv2_emulation \
+    libGLESv1_enc \
+    camera.goldfish \
+    camera.goldfish.jpeg \
+    camera.ranchu \
+    camera.ranchu.jpeg \
+    lights.goldfish \
+    gps.goldfish \
+    gps.ranchu \
+    fingerprint.goldfish \
+    fingerprint.ranchu \
+    fingerprintd \
+    audio.primary.goldfish \
+    vibrator.goldfish \
+    power.goldfish
+
+LOCAL_PATH := device/nestbox/nbox_arm64
+
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \
+    $(LOCAL_PATH)/fstab.ranchu:root/fstab.ranchu \
+    device/generic/goldfish/ueventd.ranchu.rc:root/ueventd.ranchu.rc \
+    device/generic/goldfish/data/etc/apns-conf.xml:system/etc/apns-conf.xml \
+    device/generic/goldfish/camera/media_profiles.xml:system/etc/media_profiles.xml \
+    device/generic/goldfish/camera/media_codecs.xml:system/etc/media_codecs.xml \
+    frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:system/etc/media_codecs_google_audio.xml \
+    frameworks/av/media/libstagefright/data/media_codecs_google_telephony.xml:system/etc/media_codecs_google_telephony.xml \
+    frameworks/av/media/libstagefright/data/media_codecs_google_video.xml:system/etc/media_codecs_google_video.xml \
+    frameworks/native/data/etc/android.hardware.ethernet.xml:system/etc/permissions/android.hardware.ethernet.xml
+
+# No lock screen; the on-screen keyboard also with a hardware keyboard.
+PRODUCT_PACKAGE_OVERLAYS := device/generic/goldfish/overlay
+
+$(call inherit-product-if-exists, frameworks/native/build/tablet-dalvik-heap.mk)
+
+PRODUCT_NAME := nbox_arm64
+PRODUCT_DEVICE := nbox_arm64
+PRODUCT_BRAND := Nestbox
+PRODUCT_MANUFACTURER := Nestbox
+PRODUCT_MODEL := Nestbox virtual phone

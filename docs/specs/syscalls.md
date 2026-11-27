@@ -200,6 +200,7 @@ that it cannot.
 |---|---|
 | `rt_sigaction(SIGSYS, …)` | do not pass. Store the guest's `sigaction` in `state.sig`, return the previously stored one. The guest's handler is never called for our traps |
 | `rt_sigaction` (other signals) | pass with `SIGSYS` removed from `sa_mask`, so it is not blocked while the guest's handler runs |
+| `sigaction` (arm32, the old call) | done as `rt_sigaction` with the same rules. 32-bit bionic's `sigaction()` uses it (its `sigset_t` is too small for `rt_sigaction`); untrapped, it replaced the shim's handler and the next trap killed the process with `SIGSYS` |
 | `rt_sigprocmask` | **never executed for real inside the handler**: the kernel restores the pre-trap mask from the signal frame on return and the change would be lost. The handler applies the change to `uc_sigmask` in the saved frame (minus `SIGKILL`, `SIGSTOP`, `SIGSYS`) and returns the previous value. Found the hard way in M1: without this the guest shell hangs in `wait`. When entered through the entry table there is no frame, and a real call with `SIGSYS` stripped is made |
 | `rt_sigsuspend`, `rt_sigtimedwait`, `ppoll`, `pselect6`, `epoll_pwait`, `signalfd4` | copy the mask, clear `SIGSYS`, pass |
 | `sigaltstack` | pass |
@@ -469,3 +470,28 @@ empty); `/proc/mounts` does not list them.
 `/dev/socket/netd` goes to the socket of the same name in the container's
 `run` directory, where the supervisor serves it (network.md). Other calls
 on those paths are unchanged.
+
+## 18. 32-bit guest programs (M6, card R2)
+
+The SDK's emulator image is 64-bit only; Nestbox's own ROM has the arm32
+second ABI (`app_process32`, 32-bit audioserver, cameraserver and media
+services). What running them took:
+
+- **The program's ELF class picks the loader** in `exec` (as before) and
+  now also for the first program `nb-run` starts.
+- **Addresses above 2 GiB.** A 64-bit kernel gives 32-bit processes `mmap`
+  addresses up to 4 GiB, which are negative as `isize`. A raw result is an
+  error only in -4095..-1 (`sys::is_err`); the loader's segment mappings,
+  `exec`'s argument arena and the handler stack pool used `< 0` or `> 0`.
+  Symptoms: "cannot reserve address space for the program" (exit 126), and
+  `execve` from a 32-bit process failing with a garbage error (the 32-bit
+  zygote could not run `patchoat`, so system_server aborted with "Unable to
+  find a relocated version of image file").
+- **The phone's seccomp filter for apps** allows on arm32 only what 32-bit
+  bionic calls. The shim's own calls go through it too: `ftruncate` is
+  made as `ftruncate64` (`sys::ftruncate`). Plain `ftruncate` was trapped
+  by the phone's filter, reached the shim's handler as an unknown call and
+  failed with `ENOSYS`, which broke ashmem (`ASHMEM_SET_SIZE`) and with it
+  the 32-bit ART heap.
+- The old `sigaction` call (section 10).
+

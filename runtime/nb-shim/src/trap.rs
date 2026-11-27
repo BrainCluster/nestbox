@@ -177,6 +177,9 @@ const TRAPS_A32: &[u32] = &[
     a32::SETFSGID32,
     a32::SETGROUPS32,
     a32::RT_SIGACTION,
+    // 32-bit bionic's sigaction() uses the old call (its sigset_t is too
+    // small for rt_sigaction); it must not replace the SIGSYS handler either.
+    a32::SIGACTION,
     a32::RT_SIGPROCMASK,
     a32::SECCOMP,
     a32::BRK,
@@ -500,7 +503,7 @@ pub fn init_pool() {
             0,
         )
     };
-    if p > 0 {
+    if !is_err(p) {
         POOL_BASE.store(p as usize, Ordering::Relaxed);
     }
 }
@@ -806,6 +809,8 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::CAPSET => capset(a[0] as *const u32, a[1] as *const u32),
 
             nr::RT_SIGACTION => rt_sigaction(a),
+            #[cfg(target_arch = "arm")]
+            nr::SIGACTION => old_sigaction(a),
             nr::RT_SIGPROCMASK => rt_sigprocmask(a, uc),
             nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, true),
             nr::PPOLL => with_clean_mask(n, a, 3, true),
@@ -1102,6 +1107,77 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         let mut b = *a;
         b[1] = &copy as *const KSigaction as usize;
         raw(nr::RT_SIGACTION as usize, &b)
+    }
+}
+
+/// The kernel's `struct old_sigaction` (arm32): a one-word signal mask.
+#[cfg(target_arch = "arm")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct OldSigaction {
+    handler: usize,
+    mask: u32,
+    flags: usize,
+    restorer: usize,
+}
+
+/// arm32 `sigaction` (the old call), done as `rt_sigaction`: the same
+/// SIGSYS rules, and the mask's other word left empty, as the kernel does.
+///
+/// # Safety
+/// Pointers in `a` follow the `sigaction` contract.
+#[cfg(target_arch = "arm")]
+unsafe fn old_sigaction(a: &[usize; 6]) -> isize {
+    let (act, old) = (a[1] as *const OldSigaction, a[2] as *mut OldSigaction);
+    let mut new = KSigaction {
+        handler: 0,
+        flags: 0,
+        restorer: 0,
+        mask: [0; 2],
+    };
+    let mut prev = KSigaction {
+        handler: 0,
+        flags: 0,
+        restorer: 0,
+        mask: [0; 2],
+    };
+    // SAFETY: caller contract; `new` and `prev` live across the call.
+    unsafe {
+        if !act.is_null() {
+            let o = act.read_unaligned();
+            new = KSigaction {
+                handler: o.handler,
+                flags: o.flags,
+                restorer: o.restorer,
+                mask: [o.mask as usize, 0],
+            };
+        }
+        let b = [
+            a[0],
+            if act.is_null() {
+                0
+            } else {
+                &new as *const KSigaction as usize
+            },
+            if old.is_null() {
+                0
+            } else {
+                &mut prev as *mut KSigaction as usize
+            },
+            8,
+            0,
+            0,
+        ];
+        let r = rt_sigaction(&b);
+        if r == 0 && !old.is_null() {
+            old.write_unaligned(OldSigaction {
+                handler: prev.handler,
+                mask: prev.mask[0] as u32,
+                flags: prev.flags,
+                restorer: prev.restorer,
+            });
+        }
+        r
     }
 }
 

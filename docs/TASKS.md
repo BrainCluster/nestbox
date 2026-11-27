@@ -65,6 +65,23 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): own ROM boots (R2)
+
+Spec: `docs/specs/rom-build.md` section 4. **R2 done**: `nbox_arm64-userdebug`
+(`guest/device/nbox_arm64`: the emulator device without sensors HAL, qemud,
+qemu-props, recovery or mounts; Launcher3; hardware name still `ranchu`)
+builds in 17 min and boots in a fresh container to the launcher
+(surfaceflinger: boot finished after 3.5 s). `guest test m4` 17/17,
+`uitest` 7/7, `installtest` 6/6, `audiotest` 3/3, `displaytest` 7/7 on it;
+`keytest` 3/5 because AOSP 7.1.2's framework has no emulator clipboard link
+(added to R7). It is the first guest with 32-bit programs, which needed
+shim fixes (syscalls.md section 18: mmap addresses above 2 GiB, the old
+`sigaction`, `ftruncate64` under the phone's app filter, loader choice in
+`nb-run`); system_server also needed a `/d/wakeup_sources`. nb-run skips
+an image substitute the image does not have. `nb.py rootfs import DIR`
+turns the build's images into a rootfs tar; `guest setup --rootfs nbox-25`.
+The SDK image still passes all six suites.
+
 ### M6 in progress (2026-11-26): build machine (R1)
 
 Spec: `docs/specs/rom-build.md`. **R1 done** (without Docker: the build
@@ -638,7 +655,7 @@ New cards from this work:
 
 **R1 — Build container for AOSP 7.1.2** `[M]` — Dockerfile (Ubuntu 16.04, OpenJDK 8, repo), scripts `guest/build.sh sync|build|package`. *Done when:* stock `aosp_arm64-eng` builds.
 
-**R2 — `nbox_arm64` device tree** `[M]` (R1) — Derived from the goldfish/ranchu emulator device: arm64 with arm32 secondary ABI, no kernel, no recovery, SELinux disabled, `fstab` empty, init `.rc` trimmed (no ueventd coldboot, no mounts). *Done when:* image boots under Nestbox to the launcher.
+**R2 — `nbox_arm64` device tree** `[M]` (R1) — *done 2026-11-27* — Derived from the goldfish/ranchu emulator device: arm64 with arm32 secondary ABI, no kernel, no recovery, SELinux disabled, `fstab` empty, init `.rc` trimmed (no ueventd coldboot, no mounts). *Done when:* image boots under Nestbox to the launcher.
 
 **R3 — ROM packaging** `[S]` (R2, SP8) — Produce `tar.zst` + manifest (ownership, modes, version, ABI list) + minisign signature. *Done when:* K5 imports the package.
 
@@ -648,7 +665,7 @@ New cards from this work:
 
 **R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
 
-**R7 — Guest additions** `[M]` (R2) — Network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
+**R7 — Guest additions** `[M]` (R2) — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
 
 **R8 — Release pipeline** `[M]` (R3, F4) — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
 

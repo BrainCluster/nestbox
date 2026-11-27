@@ -4,7 +4,10 @@
 #
 #   guest/build.sh setup          as root, once: packages, OpenJDK 8, repo, build user
 #   guest/build.sh sync           AOSP 7.1.2 into $AOSP (shallow, about 30 GB)
-#   guest/build.sh build [TARGET] lunch TARGET (default aosp_arm64-eng) and make
+#   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
+#
+# build first copies Nestbox's device tree (guest/device next to this
+# script) into $AOSP/device/nestbox.
 #
 # Environment: AOSP (default /aosp), AOSP_TAG (default android-7.1.2_r39),
 # JOBS (default: number of CPUs), SYNC_JOBS (parallel downloads, default 8).
@@ -16,6 +19,7 @@ JOBS=${JOBS:-$(nproc)}
 # Parallel downloads; the source server rate-limits more.
 SYNC_JOBS=${SYNC_JOBS:-8}
 BUILD_USER=build
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Android 7.1's prebuilt flex and bison abort in other locales.
 export LC_ALL=C
@@ -74,7 +78,10 @@ sync() {
 
 build() {
     [ "$(id -un)" = "$BUILD_USER" ] || die "build runs as $BUILD_USER"
-    local target=${1:-aosp_arm64-eng}
+    local target=${1:-nbox_arm64-userdebug}
+    [ -d "$HERE/device" ] || die "no device tree at $HERE/device"
+    mkdir -p "$AOSP/device/nestbox"
+    rsync -a --delete "$HERE/device/" "$AOSP/device/nestbox/"
     cd "$AOSP"
     export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache
     prebuilts/misc/linux-x86/ccache/ccache -M 50G >/dev/null
