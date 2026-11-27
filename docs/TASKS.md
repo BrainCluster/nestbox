@@ -691,7 +691,7 @@ New cards from this work:
 
 **R4 — Fast path: libc** `[L]` (R2, SP1) — *done 2026-11-27* — Patch bionic syscall wrappers for path and id calls to call the shim entry table directly when the auxv tag is present. *Done when:* trap count during boot drops by >80% (measured with the shim's counters) and all suites still pass.
 
-**R5 — Fast path: binder and ashmem** `[L]` (R4) — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
+**R5 — Fast path: binder and ashmem** `[L]` (R4) — *benchmark first (2026-11-27, rom-build.md section 6.1): R4's `ioctl` fast path already gives binder +15 to 24% (64-bit); a libbinder shortcut would add little; the cost is the broker round trip (~240 µs) and 32-bit binder (6-7x slower than 64-bit)* — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
 
 **R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
 

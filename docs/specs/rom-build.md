@@ -192,3 +192,30 @@ of address-space.md section 2):
 trap costs a few microseconds, small next to the shim's path translation
 and metadata work. All guest suites pass as before.
 
+### 6.1 Binder benchmark (before card R5)
+
+AOSP's `binderThroughputTest` (frameworks/native/libs/binder/tests; built
+on the build machine with `mmm frameworks/native/libs/binder/tests`, not
+part of the ROM) forks workers that register binder services and call each
+other with empty transactions. The binaries go to the container's
+`/data/nb` (`btt64`, `btt32`, copied in with run-as) and
+`tools/guest/binderbench.sh` runs them in a booted guest. 2026-11-27, POCO
+F3, software-mode boot, three runs each, transactions per second:
+
+| | R3 ROM (traps) | R4 ROM (fast path) | change |
+|---|---|---|---|
+| 64-bit, 2 workers | 7,123 / 6,589 / 6,772 | 8,866 / 8,459 / 7,997 | +24% |
+| 64-bit, 4 workers | 8,291 / 8,383 / 8,331 | 9,548 / 9,627 / 9,600 | +15% |
+| 32-bit, 2 workers | 1,197 / 1,069 / 1,105 | 1,296 / 1,110 / 1,140 | +5% (noise) |
+
+Latency with the fast path, 64-bit: median 0.2 to 0.6 ms, 99th percentile
+1 ms; 32-bit: median 1.4 to 1.8 ms, 99th percentile 3.7 to 4.5 ms.
+
+What it means for card R5: libbinder's transactions are `ioctl` calls,
+which R4 already sends through the entry table, so the +15 to 24% is
+already in; calling the shim from libbinder directly would only skip the
+libc wrapper. A transaction still costs about 240 microseconds per worker
+(the broker round trip of binder-semantics.md over sockets), several times
+a real kernel's, and 32-bit binder is six to seven times slower than
+64-bit. Both are runtime work, not ROM work.
+
