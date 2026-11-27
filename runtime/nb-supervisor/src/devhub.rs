@@ -118,6 +118,7 @@ impl DevHub {
         dev_listener: RawFd,
         host_listener: RawFd,
         audio_listener: RawFd,
+        mic_listener: RawFd,
         ep: RawFd,
         display: Display,
     ) -> Result<DevHub, String> {
@@ -153,7 +154,7 @@ impl DevHub {
             ep,
             fb,
             conns: HashMap::new(),
-            audio: crate::audio::Audio::new(audio_listener),
+            audio: crate::audio::Audio::new(audio_listener, mic_listener),
             display,
         };
         h.watch(dev_listener);
@@ -266,7 +267,7 @@ impl DevHub {
                         send_fb(fd, self.fb.as_raw_fd(), &self.display);
                         self.close(fd);
                         break;
-                    } else if packet == DEV_EAC {
+                    } else if packet == DEV_EAC || packet == DEV_PCM {
                         // Sound runs on threads of its own (audio.rs).
                         self.conns.remove(&fd);
                         // SAFETY: valid epoll descriptor; null event allowed for DEL.
@@ -274,7 +275,12 @@ impl DevHub {
                             libc::epoll_ctl(self.ep, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut())
                         };
                         // SAFETY: the hub owned fd; ownership moves to the audio thread.
-                        self.audio.serve_guest(unsafe { OwnedFd::from_raw_fd(fd) });
+                        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                        if packet == DEV_EAC {
+                            self.audio.serve_guest(fd);
+                        } else {
+                            self.audio.serve_pcm(fd);
+                        }
                         break;
                     } else if packet == DEV_INPUT64 || packet == DEV_INPUT32 {
                         let wide = packet == DEV_INPUT64;

@@ -48,9 +48,10 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var name by remember(c.id) { mutableStateOf(c.name) }
     var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
+    var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
-    val changed = name.trim() != c.name || gpu != c.settings.gpu || clipboard != c.settings.clipboard ||
-        screen != c.screen
+    val settings = Library.Settings(gpu = gpu, clipboard = clipboard, microphone = microphone)
+    val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
     Column(
         modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -74,6 +75,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
             "Text copied in the virtual phone can be pasted on the phone, and the other way round.",
             clipboard, "settings-clipboard",
         ) { clipboard = it }
+        SwitchRow(
+            "Use the microphone",
+            "Apps in the virtual phone can record from this phone's microphone while they record. " +
+                "Off: they record silence.",
+            microphone, "settings-microphone",
+        ) { microphone = it }
         // Android lays its apps out again for a new size; nothing is lost.
         ScreenChoice(screen, state.hostScreen) { screen = it }
         if (state.running) {
@@ -82,7 +89,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 enabled = changed && name.isNotBlank(),
-                onClick = { actions.save(name.trim(), Library.Settings(gpu = gpu, clipboard = clipboard), screen) },
+                onClick = { actions.save(name.trim(), settings, screen) },
             ) { Text("Save") }
             OutlinedButton(onClick = actions::close) { Text("Close") }
         }

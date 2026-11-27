@@ -83,7 +83,16 @@ mod display_tests {
             Display::parse("1080x1920@420"),
             Some(Display::new(1080, 1920, 420))
         );
-        for bad in ["", "1080x1920", "1080@420", "x1920@420", "1081x1920@420", "100x200@320", "720x1280@700", "720x1280@-1"] {
+        for bad in [
+            "",
+            "1080x1920",
+            "1080@420",
+            "x1920@420",
+            "1081x1920@420",
+            "100x200@320",
+            "720x1280@700",
+            "720x1280@-1",
+        ] {
             assert_eq!(Display::parse(bad), None, "{bad}");
         }
         assert_eq!(Display::DEFAULT.smem_len(), 720 * 1280 * 8);
@@ -128,7 +137,170 @@ pub const DEV_EAC: &[u8] = b"eac";
 /// raw PCM in the format of [`audio`].
 pub const AUDIO_SOCK: &[u8] = b"audio";
 
-/// The sound format of the guest's audio HAL (`audio.primary.goldfish_legacy`).
+/// First packet: this connection is one stream of Nestbox's own audio HAL
+/// (`audio.primary.nbox`, card R6), the guest's `/dev/nbpcm`. The second
+/// packet, from the guest, is a [`pcm::Open`]; then raw PCM, signed 16-bit
+/// little-endian, one way: guest to supervisor for output, supervisor to
+/// guest for input. The HAL opens a stream when it starts playing or
+/// recording and closes it on standby.
+pub const DEV_PCM: &[u8] = b"pcm";
+
+/// Socket in the container's `run` directory for the app's microphone
+/// (`SOCK_SEQPACKET`): the supervisor sends [`pcm::MicCommand`]s, the app
+/// answers a start with raw PCM in the format it asked for until a stop.
+pub const MIC_SOCK: &[u8] = b"mic";
+
+/// The streams of `audio.primary.nbox` (docs/specs/audio.md section 2.2).
+pub mod pcm {
+    /// [`Open::magic`]: "NBPC".
+    pub const MAGIC: u32 = 0x4350_424e;
+    pub const DIR_OUT: u32 = 0;
+    pub const DIR_IN: u32 = 1;
+
+    /// What a stream carries, the HAL's first packet after the device name.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Open {
+        pub magic: u32,
+        /// [`DIR_OUT`] or [`DIR_IN`].
+        pub dir: u32,
+        /// Frames per second.
+        pub rate: u32,
+        /// 1 or 2.
+        pub channels: u32,
+    }
+
+    impl Open {
+        pub fn to_bytes(&self) -> [u8; 16] {
+            let mut b = [0u8; 16];
+            for (i, v) in [self.magic, self.dir, self.rate, self.channels]
+                .iter()
+                .enumerate()
+            {
+                b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b
+        }
+
+        /// The header, if `b` is a valid one.
+        pub fn parse(b: &[u8]) -> Option<Open> {
+            if b.len() != 16 {
+                return None;
+            }
+            let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            let o = Open {
+                magic: w(0),
+                dir: w(1),
+                rate: w(2),
+                channels: w(3),
+            };
+            let ok = o.magic == MAGIC
+                && (o.dir == DIR_OUT || o.dir == DIR_IN)
+                && (MIN_RATE..=MAX_RATE).contains(&o.rate)
+                && (o.channels == 1 || o.channels == 2);
+            ok.then_some(o)
+        }
+
+        /// Bytes per frame.
+        pub fn frame(&self) -> usize {
+            self.channels as usize * 2
+        }
+
+        /// How long `bytes` of this stream last, in microseconds.
+        pub fn duration_us(&self, bytes: usize) -> u64 {
+            (bytes / self.frame()) as u64 * 1_000_000 / self.rate as u64
+        }
+
+        /// Bytes in `ms` milliseconds, whole frames.
+        pub fn bytes_in_ms(&self, ms: u32) -> usize {
+            (self.rate * ms / 1000) as usize * self.frame()
+        }
+    }
+
+    pub const MIN_RATE: u32 = 8000;
+    pub const MAX_RATE: u32 = 48000;
+
+    /// The largest PCM packet the supervisor sends an input stream (whole
+    /// frames in any format). The HAL reads packets whole into a buffer
+    /// this size: a smaller read would drop the rest of a packet.
+    pub const IN_PACKET_MAX: usize = 4096;
+
+    /// Bytes an output stream's socket may hold before `write` blocks
+    /// (about 43 ms at 48 kHz stereo), as for `/dev/eac`: the blocking
+    /// write paces the guest's mixer. The HAL sets it.
+    pub const OUT_SOCKET_BUFFER: usize = 8192;
+
+    /// Supervisor to app on the microphone socket: start (`rate`, `channels`
+    /// as in [`Open`]) or stop recording.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MicCommand {
+        Start { rate: u32, channels: u32 },
+        Stop,
+    }
+
+    /// [`MicCommand`] on the wire: 12 bytes, `[MIC_START or MIC_STOP, rate,
+    /// channels]` little-endian.
+    pub const MIC_START: u32 = 1;
+    pub const MIC_STOP: u32 = 0;
+
+    impl MicCommand {
+        pub fn to_bytes(self) -> [u8; 12] {
+            let (c, r, ch) = match self {
+                MicCommand::Start { rate, channels } => (MIC_START, rate, channels),
+                MicCommand::Stop => (MIC_STOP, 0, 0),
+            };
+            let mut b = [0u8; 12];
+            b[..4].copy_from_slice(&c.to_le_bytes());
+            b[4..8].copy_from_slice(&r.to_le_bytes());
+            b[8..].copy_from_slice(&ch.to_le_bytes());
+            b
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn open_round_trip() {
+            let o = Open {
+                magic: MAGIC,
+                dir: DIR_IN,
+                rate: 16000,
+                channels: 1,
+            };
+            assert_eq!(Open::parse(&o.to_bytes()), Some(o));
+            assert_eq!(&o.to_bytes()[..4], b"NBPC");
+            assert_eq!(o.bytes_in_ms(20), 640);
+            assert_eq!(o.duration_us(640), 20_000);
+            for bad in [
+                Open { magic: 0, ..o },
+                Open { dir: 2, ..o },
+                Open { rate: 4000, ..o },
+                Open { rate: 96000, ..o },
+                Open { channels: 3, ..o },
+            ] {
+                assert_eq!(Open::parse(&bad.to_bytes()), None);
+            }
+            assert_eq!(Open::parse(&o.to_bytes()[..12]), None);
+        }
+
+        #[test]
+        fn mic_commands() {
+            let s = MicCommand::Start {
+                rate: 48000,
+                channels: 2,
+            }
+            .to_bytes();
+            assert_eq!(&s[..4], &MIC_START.to_le_bytes());
+            assert_eq!(&s[4..8], &48000u32.to_le_bytes());
+            assert_eq!(MicCommand::Stop.to_bytes(), [0; 12]);
+        }
+    }
+}
+
+/// The sound format of the emulator's `/dev/eac` HAL
+/// (`audio.primary.goldfish_legacy`, the SDK images).
 pub mod audio {
     /// Output: 48 kHz, stereo, signed 16-bit little-endian. The HAL takes
     /// whatever rate the guest's mixer asks for, and the mixer picks the

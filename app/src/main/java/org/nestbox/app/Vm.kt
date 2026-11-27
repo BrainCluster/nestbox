@@ -1,6 +1,8 @@
 package org.nestbox.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import java.io.File
@@ -14,6 +16,20 @@ object Vm {
     const val DEFAULT_CONTAINER = "main"
 
     fun containerDir(context: Context, id: String = DEFAULT_CONTAINER) = File(context.filesDir, "containers/$id")
+
+    /** The user let Nestbox record from the microphone (for the guest's, audio.md). */
+    fun mayRecord(context: Context) =
+        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Debuggable builds: a test tone in place of the microphone, from the
+     * frequency in the container's `mic-test-tone` (tests, audio.md); 0 if none.
+     */
+    fun micTestTone(dir: File): Int = try {
+        File(dir, "mic-test-tone").takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull() ?: 0
+    } catch (_: IOException) {
+        0
+    }
 
     /** A root file system has been extracted into the container. */
     fun isInstalled(context: Context, id: String = DEFAULT_CONTAINER) =

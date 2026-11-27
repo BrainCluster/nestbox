@@ -1,6 +1,6 @@
 # Nestbox's virtual phone: AOSP 7.1 with the emulator's (goldfish) HALs,
-# whose devices Nestbox serves: the GL and qemud pipe, /dev/eac for sound,
-# the framebuffer. Android's hardware name stays "ranchu", the name Nestbox
+# whose devices Nestbox serves: the GL and qemud pipe, the framebuffer; and
+# Nestbox's own audio HAL (audio/, card R6). Android's hardware name stays "ranchu", the name Nestbox
 # boots every ROM with (androidboot.hardware=ranchu), so init reads this
 # device's init.ranchu.rc and fstab.ranchu.
 #
@@ -37,11 +37,14 @@ PRODUCT_PACKAGES += \
     fingerprint.goldfish \
     fingerprint.ranchu \
     fingerprintd \
-    audio.primary.goldfish \
+    audio.primary.nbox \
     vibrator.goldfish \
     power.goldfish
 
 LOCAL_PATH := device/nestbox/nbox_arm64
+
+# The hardware name stays ranchu; the audio HAL is chosen by its own name.
+PRODUCT_PROPERTY_OVERRIDES += ro.hardware.audio.primary=nbox
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \

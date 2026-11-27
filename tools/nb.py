@@ -745,11 +745,15 @@ def cmd_guest_installtest(args) -> int:
 
 
 def cmd_guest_audiotest(_args) -> int:
-    """Card X1 against a running guest with testapps/hello installed (run
-    installtest first): plays a 3 s 440 Hz tone. Checks that it takes real
-    time (the guest's mixer is paced in both modes) and, when the app's
-    player is connected (GPU mode, started by VmService), that the phone
-    receives the tone at the right pitch. TAP output."""
+    """Cards X1 and R6 against a running guest with testapps/hello
+    installed (run installtest first). Plays a 3 s 440 Hz tone: checks that
+    it takes real time (the guest's mixer is paced in both modes) and, when
+    the app's player is connected (GPU mode, started by VmService), that the
+    phone receives the tone at the right pitch. Then records 3 s at two
+    formats: checks that it takes real time and delivers every frame, and
+    with the app's test tone (`guest boot --gpu --mic-tone HZ`) that the
+    guest hears it at the right pitch; otherwise that it hears silence.
+    TAP output."""
     results = []
 
     def check(name: str, good: bool) -> None:
@@ -783,6 +787,40 @@ def cmd_guest_audiotest(_args) -> int:
         check("at the right pitch (430 to 450 Hz)", any(430 <= hz <= 450 for hz in tones))
     else:
         print("# no player connected (software-mode boot): phone-side checks skipped")
+
+    # Recording (card R6).
+    hal = guest_sh("getprop ro.hardware.audio.primary").strip() or "goldfish"
+    files = sh(f"run-as {pkg} ls files/{CONTAINER}", check=False).split()
+    tone = 0
+    # Only Nestbox's HAL records from the app; the SDK images' /dev/eac HAL
+    # hears silence.
+    if player and hal == "nbox" and "mic-test-tone" in files:
+        t = sh(f"run-as {pkg} cat files/{CONTAINER}/mic-test-tone", check=False).strip()
+        tone = int(t) if t.isdigit() else 0
+    print(f"# audio HAL {hal}; microphone: {f'test tone {tone} Hz' if tone else 'silence expected'}")
+    guest_sh(f"pm grant {HELLO_PKG} android.permission.RECORD_AUDIO")
+    for rate, channels in [(48000, 1), (16000, 2)]:
+        guest_sh("logcat -c")
+        adb("logcat", "-c")
+        guest_sh(
+            f"sh /system/bin/am start -W -n {HELLO_PKG}/.RecordActivity --ei seconds 3 --ei rate {rate} "
+            f"--ei channels {channels} | grep Status; t0=$(date +%s); "
+            "while ! logcat -d -s NestboxRecord:* | grep -q result: && [ $(($(date +%s) - t0)) -lt 20 ]; "
+            "do sleep 0.3; done", 60)
+        res = guest_sh("logcat -d -s NestboxRecord:* | grep result: | tail -1").strip()
+        print(f"# {res[res.find('result:'):] if 'result:' in res else 'no result'}")
+        m = re.search(r"result: (\d+) frames at \d+ Hz, \d+ ch, in (\d+) ms, peak (\d+), about (\d+) Hz", res)
+        frames, ms, peak, hz = (int(x) for x in m.groups()) if m else (0, 0, 0, 0)
+        what = f"{rate // 1000} kHz {'stereo' if channels == 2 else 'mono'}"
+        check(f"recording {what} delivers every frame", frames >= 3 * rate)
+        check(f"recording {what} takes real time (2.5 to 6 s)", 2500 <= ms <= 6000)
+        if tone:
+            check(f"recording {what} hears the test tone (within 3%)", peak > 2000 and abs(hz - tone) <= tone * 0.03)
+            phone = adb("logcat", "-d", "-s", "NestboxAudio:I")
+            check(f"the app recorded at {rate} Hz, {channels} channels",
+                  f"guest records at {rate} Hz, {channels} channels" in phone)
+        else:
+            check(f"recording {what} hears silence", m is not None and peak == 0)
     print(f"1..{len(results)}")
     okc = sum(results)
     print(f"=== guest audiotest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
@@ -939,6 +977,16 @@ def cmd_guest_boot(args) -> int:
         if args.gpu:
             die("--display is for software boots; the app's service takes the screen from container.json")
         flags += ["--display", args.display]
+    # The app's test tone in place of the microphone (debuggable builds,
+    # audio.md); read when VmService starts the guest.
+    tone = f"files/{CONTAINER}/mic-test-tone"
+    if args.mic_tone:
+        if not args.gpu:
+            die("--mic-tone needs --gpu: the app's VmService serves the microphone")
+        sh(f"echo {args.mic_tone} > /data/local/tmp/nb-mic-tone; "
+           f"run-as {pkg} sh -c 'cat > {tone}' < /data/local/tmp/nb-mic-tone; rm -f /data/local/tmp/nb-mic-tone")
+    else:
+        sh(f"run-as {pkg} rm -f {tone}", check=False)
     guest_start(pkg, flags, args.seconds, gpu=args.gpu)
     print("--- guest processes")
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
@@ -1465,6 +1513,8 @@ def main() -> int:
     gb.add_argument("--gpu", action="store_true",
                     help="start through the app's VmService with GPU rendering (needs adb root)")
     gb.add_argument("--display", metavar="WxH@DPI", help="the guest's screen, e.g. 1080x1920@420 (card K8)")
+    gb.add_argument("--mic-tone", type=int, metavar="HZ",
+                    help="with --gpu: the app sends a test tone as the guest's microphone (audiotest)")
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("displaytest").set_defaults(fn=cmd_guest_displaytest)
     gstat = gsub.add_parser("stats", help="syscalls that reached the shim since boot (traps, fast calls)")

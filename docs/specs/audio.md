@@ -1,58 +1,109 @@
 # Audio
 
-Status: implemented for M5 (card X1), 2026-11-26.
-Code: `runtime/nb-abi/src/devipc.rs` (`audio`, `DEV_EAC`, `AUDIO_SOCK`),
-`runtime/nb-shim/src/dev.rs` (`open_eac`), `runtime/nb-supervisor/src/audio.rs`,
-`devhub.rs`, `nb-run` (HAL binding), `app/.../AudioOut.kt`.
+Status: output implemented for M5 (card X1), 2026-11-26; Nestbox's own HAL
+and the microphone for M6 (card R6), 2026-11-27.
+Code: `runtime/nb-abi/src/devipc.rs` (`audio`, `pcm`, `DEV_EAC`, `DEV_PCM`,
+`AUDIO_SOCK`, `MIC_SOCK`), `runtime/nb-shim/src/dev.rs` (`open_eac`,
+`open_pcm`), `runtime/nb-supervisor/src/audio.rs`, `devhub.rs`, `nb-run`
+(HAL binding), `guest/device/nbox_arm64/audio/` (the HAL),
+`app/.../AudioOut.kt`, `AudioIn.kt`.
 
 ## 1. Path
 
 ```
-guest app ─► AudioFlinger (audioserver) ─► audio.primary.goldfish_legacy
-   ─► write("/dev/eac", PCM) ─► supervisor (audio.rs) ─► run/audio ─► AudioOut (app)
-                                    │ no player: consumed in real time      └► AudioTrack
+Nestbox's ROM (nbox_arm64):
+guest app ─► AudioFlinger ─► audio.primary.nbox ─► /dev/nbpcm, one connection per stream
+   ─► supervisor (audio.rs) ─► run/audio ─► AudioOut (app) ─► AudioTrack
+                            ◄─ run/mic   ◄─ AudioIn (app)  ◄─ AudioRecord
+
+SDK images:
+guest app ─► AudioFlinger ─► audio.primary.goldfish_legacy ─► /dev/eac
+   ─► supervisor (audio.rs) ─► run/audio ─► AudioOut (app)      (microphone: silence)
 ```
 
-The image ships two emulator audio HALs. `audio.primary.goldfish` drives
+Without the app's player or microphone (a software-mode boot from
+`nb.py`), the supervisor consumes output and produces silent input in real
+time, so the guest behaves the same.
+
+## 2. Guest devices
+
+Both are connections to the supervisor's `dev` socket that name the device
+in their first packet (display-input.md section 3).
+
+### 2.1 `/dev/eac` (SDK images)
+
+The images ship two emulator audio HALs. `audio.primary.goldfish` drives
 an ALSA card through tinyalsa (control and PCM ioctls, `/proc/asound`).
 `audio.primary.goldfish_legacy` writes raw PCM to `/dev/eac` and reads the
 microphone from it. Emulating the second is a byte stream; `nb-run` binds
 the first library's path to the second, so the guest loads it under the
-name its `ro.hardware.audio.primary` asks for. Nestbox's own ROM
-(`nbox_arm64`, AOSP 7.1.2) ships the `/dev/eac` HAL itself as
-`audio.primary.goldfish`; the binding is skipped there because the image has
-no `goldfish_legacy` library. That HAL plays at a fixed 44100 Hz, which
-Nestbox would play 9% high (a 440 Hz tone at 478 Hz); the ROM patches it
-to 48000 Hz and ships an `audio_policy.conf` asking for that rate
-(rom-build.md section 4).
+name its `ro.hardware.audio.primary` asks for. The binding is skipped for
+an image without `goldfish_legacy` (Nestbox's ROM).
 
-## 2. `/dev/eac`
+The shim sets the socket's send buffer to 8 KiB, about 43 ms of sound: the
+emulator's device blocked `write` until the sound had played, and
+AudioFlinger's mixer relies on that for timing. Output: 48 kHz, stereo,
+signed 16-bit little-endian (the mixer takes the highest rate in the
+image's `audio_policy.conf`; a 440 Hz tone played at an assumed 44.1 kHz
+came out at 403 Hz). Input: 8 kHz mono 16-bit, always silence: the device
+is open all the time, so nothing says when the guest records. The
+supervisor's send buffer on it is the smallest the kernel allows, so
+silence does not pile up while nobody records (it did: a 3 s recording
+read in 0.86 s).
 
-`open` connects to the supervisor's `dev` socket and names the device
-`eac` (display-input.md section 3). The shim sets the socket's send buffer
-to 8 KiB, about 43 ms of sound: the emulator's device blocked `write` until
-the sound had played, and AudioFlinger's mixer relies on that for timing.
+### 2.2 `/dev/nbpcm` (Nestbox's ROM)
 
-Format, as the guest's mixer uses it: 48 kHz, stereo, signed 16-bit
-little-endian for output; 8 kHz mono 16-bit for input. The HAL passes on
-whatever rate the mixer asks for, and the mixer takes the highest rate in
-the image's `audio_policy.conf`, 48000. (Measured: a 440 Hz tone played at
-an assumed 44.1 kHz came out at 403 Hz.)
+`audio.primary.nbox` (card R6) opens one connection per stream when the
+stream starts playing or recording, and closes it on standby. Its second
+packet is a 16-byte header, `devipc::pcm::Open`, little-endian:
+
+| field | |
+|---|---|
+| magic | `0x4350424e` ("NBPC") |
+| dir | 0 output, 1 input |
+| rate | 8000 to 48000 |
+| channels | 1 or 2 |
+
+Then raw PCM, signed 16-bit little-endian, one way. Output streams are
+48 kHz stereo (the HAL offers nothing else; AudioFlinger resamples) with
+the same 8 KiB send buffer as `/dev/eac`, set by the HAL. Input streams
+take the client's format: `audio_policy.conf` lists 8000, 11025, 16000,
+22050, 24000, 32000, 44100 and 48000 Hz, mono and stereo, so AudioFlinger
+opens the input as the app asked and needs no resampler. The supervisor
+sends input in packets of at most 4096 bytes (`IN_PACKET_MAX`), which the
+HAL reads whole: a shorter `recv` on a `SOCK_SEQPACKET` socket drops the
+rest of the packet.
+
+The HAL keeps the mixer's time when the supervisor is gone (it sleeps as
+long as the sound lasts), mutes input itself (`set_mic_mute`), and
+reports a presentation position of frames written minus its latency
+(160 ms: the socket, the player's buffer and the phone's output; an
+estimate).
 
 ## 3. Supervisor
 
-Per guest connection, two threads:
+`/dev/eac`, per connection, two threads:
 
 - **speaker**: reads PCM packets. With a player connected, writes them to
-  it, blocking: the player's pace becomes the guest's. Without one,
-  sleeps as long as the sound would have played, keeping at most 50 ms of
-  lead, so the guest's mixer is paced the same either way and never spins.
-- **microphone**: sends 20 ms packets of silence every 20 ms. It blocks once
-  the guest's receive buffer is full, so it costs nothing while nobody
-  records.
+  it, blocking: the player's pace becomes the guest's. Without one, sleeps
+  as long as the sound would have played, keeping at most 50 ms of lead,
+  so the guest's mixer is paced the same either way and never spins.
+- **microphone**: sends 20 ms packets of silence every 20 ms; blocks once
+  its small send buffer is full.
 
-Players connect to `run/audio` (`SOCK_SEQPACKET`); a new player replaces
-the old one.
+`/dev/nbpcm`, one thread per stream: an output stream runs the speaker
+above (only 48 kHz stereo goes to the player). An input stream takes the
+app's microphone connection if there is one and no other stream holds it,
+sends it a start command, and forwards what comes back; if nothing comes
+for 100 ms it sends 100 ms of silence, so the guest's clock keeps going.
+When the guest closes the stream it sends a stop command and puts the
+connection back. Without the app's microphone: silence in real time.
+
+The app's player connects to `run/audio`, its microphone to `run/mic`
+(both `SOCK_SEQPACKET`); a new connection replaces the old one. On
+`run/mic` the supervisor sends 12-byte commands, `[1, rate, channels]` to
+start and `[0, 0, 0]` to stop (`devipc::pcm::MicCommand`); the app sends
+raw PCM in the format asked, whole frames per packet.
 
 ## 4. App
 
@@ -61,24 +112,59 @@ the old one.
 stereo, about 100 ms of buffer). The track is paused after 500 ms without
 sound, so an idle guest holds no audio session.
 
-Debuggable builds log the level and the pitch (from zero crossings) once a
-second while sound arrives (`NestboxAudio`); the audio test reads them.
+`AudioIn` connects to `run/mic`. Between a start and a stop it records
+with an `AudioRecord` (source `MIC`) in the guest's format and sends 20 ms
+packets. It records only while a guest app records, and only when:
+
+- the virtual phone's **Use the microphone** setting is on (off by
+  default; settings-logs.md). Turning it on asks for the microphone
+  permission through Android's own dialog; if the user declines, the
+  setting is saved off;
+- the app has the permission when the guest starts, and Android lets
+  `VmService` run as a foreground service of type `microphone` (it must be
+  started while the app is in the foreground, which it is when the user
+  starts the guest).
+
+Otherwise it sends silence in real time. The phone shows its usual
+microphone indicator while the guest records.
+
+Debuggable builds log the level and pitch (from zero crossings) once a
+second while sound arrives or is sent (`NestboxAudio`), and can send a
+test tone instead of the microphone: the frequency in the container's
+`mic-test-tone` file, read when `VmService` starts the guest
+(`nb.py guest boot --gpu --mic-tone HZ`). The tone needs no permission.
 
 ## 5. Tests
 
 `python tools/nb.py guest audiotest`, after `guest installtest` (which
-installs `testapps/hello` with its `ToneActivity`): plays a 3 s 440 Hz tone;
-checks that the guest's mixer has an output and that the tone takes real
-time to play. When a player is connected (guest started by `VmService`:
-`guest boot --gpu`), also checks that the phone received sound at 430 to
-450 Hz.
+installs `testapps/hello` with its `ToneActivity` and `RecordActivity`):
 
-Measured: 440 Hz at the phone; about 192 KiB/s of PCM while playing; idle
-CPU unchanged at 1% of a core.
+- plays a 3 s 440 Hz tone; checks that the guest's mixer has an output
+  and that the tone takes real time to play; with the app's player
+  connected (`guest boot --gpu`), that the phone received sound at 430 to
+  450 Hz;
+- records 3 s at 48 kHz mono and at 16 kHz stereo (the test grants the
+  guest app its permission with `pm grant`): checks that every frame
+  arrives and the recording takes real time (2.5 to 6 s); with the test
+  tone on Nestbox's HAL (`guest boot --gpu --mic-tone 1000`), that the
+  guest hears it within 3% and the app recorded in the guest's format;
+  otherwise, that the guest hears silence.
+
+Measured on the reference phone, Nestbox's ROM (2026-11-27): 13/13 with
+the tone (heard at 999 Hz in both formats, 2,986 to 2,990 ms for 3 s),
+11/11 in GPU mode without it, 9/9 in software mode; the SDK image 11/11.
+After a recording no stream threads remain and the idle supervisor uses
+0.3% of a core.
+
+Not automated: the phone's real microphone, which needs the user to allow
+it (section 4).
 
 ## 6. Not done
 
-- Microphone: silence only.
 - Volume and mute of the phone apply on top of the guest's own volume.
 - No audio focus: the guest's sound mixes with the phone's other sound.
-- Latency not measured; the buffers add about 150 ms.
+- Latency not measured; the buffers add about 150 ms each way. The HAL's
+  presentation position is an estimate from that figure.
+- One recording at a time uses the microphone; a second concurrent stream
+  (AudioFlinger opens one per input profile) hears silence.
+- The SDK images' microphone stays silent.

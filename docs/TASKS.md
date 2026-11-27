@@ -65,6 +65,33 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): audio HAL (R6)
+
+Spec: `docs/specs/audio.md` sections 2.2 to 4. **R6 done for everything a
+test can reach**: Nestbox's ROM has its own HAL, `audio.primary.nbox`
+(`guest/device/nbox_arm64/audio`), with one `/dev/nbpcm` connection per
+stream that says its direction and format, so the supervisor knows when
+the guest records. The app's new `AudioIn` records from the phone's
+microphone on the supervisor's new `run/mic` socket, in the guest's format
+(8 to 48 kHz, mono or stereo), behind a per-phone **Use the microphone**
+setting (off by default; Android's permission dialog) and a foreground
+service of type `microphone`. `guest audiotest` gained recording checks
+and `guest boot --mic-tone HZ` a debug test tone in place of the
+microphone: 13/13 on the ROM (the guest hears 1000 Hz at 999 Hz, 48 kHz
+mono and 16 kHz stereo, in real time), 11/11 without the tone, 9/9 in
+software mode, 11/11 on the SDK image. Found on the way: the SDK images'
+`/dev/eac` queued seconds of silence while nobody recorded, so a recording
+ran faster than real time; the supervisor's send buffer there is now
+minimal. Not yet done: a recording from the real microphone, by hand
+(needs the user to allow it). `m4` 17/17, `uitest`, `displaytest`,
+`installtest` pass on the ROM; `keytest` still 3/5 (R7).
+
+Seen once, not explained: on the SDK image, after a stop, rebuild,
+reinstall and boot, the image's `/system/framework/oat/arm64` was empty
+and system_server could not start (`ClassNotFoundException:
+com.android.server.SystemServer`). Not reproduced in three tries of the
+same steps; `guest setup` again fixed it.
+
 ### M6 in progress (2026-11-27): binder (R5)
 
 Spec: `docs/specs/rom-build.md` sections 6.1 and 6.2. **R5 done**, redefined
@@ -707,7 +734,7 @@ New cards from this work:
 
 **R5 — Fast path: binder and ashmem** `[L]` (R4) — *done 2026-11-27, redefined by its benchmark (rom-build.md sections 6.1, 6.2): no libbinder shortcut (R4 already covers its ioctls); instead the 32-bit buffer leak fixed and `BR_TRANSACTION_COMPLETE` deferred as in Linux 4.14, binder +18 to 24% (64-bit) and 22% (32-bit) on top of R4; the rest is wake-up cost in the kernel, see 6.2* — *benchmark first (2026-11-27, rom-build.md section 6.1): R4's `ioctl` fast path already gives binder +15 to 24% (64-bit); a libbinder shortcut would add little; the cost is the broker round trip (~240 µs). 32-bit binder was 6-7x slower: receive buffers leaked (a sign-extended map address in the shim); fixed, now 7,600/s against 64-bit's 8,400* — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
 
-**R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
+**R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — *done 2026-11-27 except the hand check with the real microphone (audio.md section 5)* — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
 
 **R7 — Guest additions** `[M]` (R2) — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
 

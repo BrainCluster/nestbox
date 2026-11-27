@@ -723,6 +723,9 @@ pub fn supervise(
     let audio_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::AUDIO_SOCK));
     let _ = std::fs::remove_file(&audio_path);
     let audio_listener = listen_at(&audio_path, libc::SOCK_SEQPACKET)?;
+    let mic_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::MIC_SOCK));
+    let _ = std::fs::remove_file(&mic_path);
+    let mic_listener = listen_at(&mic_path, libc::SOCK_SEQPACKET)?;
     let clip_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::CLIP_SOCK));
     let _ = std::fs::remove_file(&clip_path);
     let clip_listener = listen_at(&clip_path, libc::SOCK_SEQPACKET)?;
@@ -766,6 +769,7 @@ pub fn supervise(
             }
             libc::close(host_listener);
             libc::close(audio_listener);
+            libc::close(mic_listener);
             libc::close(clip_listener);
             net.close();
             libc::close(sfd);
@@ -790,7 +794,14 @@ pub fn supervise(
     let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, b.ep);
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
-    let mut devs = crate::devhub::DevHub::new(dev_listener, host_listener, audio_listener, b.ep, display)?;
+    let mut devs = crate::devhub::DevHub::new(
+        dev_listener,
+        host_listener,
+        audio_listener,
+        mic_listener,
+        b.ep,
+        display,
+    )?;
     // Threads only now, in the parent: the guest's process was forked
     // from a single-threaded one.
     net.serve();

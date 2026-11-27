@@ -1,29 +1,51 @@
-//! Sound for the guest (card X1, docs/specs/audio.md).
+//! Sound for the guest (cards X1 and R6, docs/specs/audio.md).
 //!
-//! The guest's audio HAL (`audio.primary.goldfish_legacy`) writes PCM to
-//! `/dev/eac` and reads microphone samples from it. In the emulator that
-//! device's `write` blocks until the sound has been played, which is what
-//! paces the guest's mixer. Here `/dev/eac` is a connection to the
-//! supervisor (the shim opens it through the `dev` socket), and this module
-//! plays the part of the sound card:
+//! Two kinds of guest connection, both through the `dev` socket:
 //!
-//! - output: forwarded to the app's player on the `audio` socket when one
-//!   is connected; the player's blocking writes then pace the guest. With
-//!   no player, the sound is consumed at the rate it would play, so the
-//!   guest behaves the same and its mixer never spins;
-//! - input: silence at the microphone's rate.
+//! - `/dev/eac`, the emulator's sound device, for the SDK images' legacy
+//!   HAL: PCM out at 48 kHz stereo, 8 kHz mono in, on one connection. In the
+//!   emulator the device's `write` blocks until the sound has been played,
+//!   which paces the guest's mixer;
+//! - `/dev/nbpcm`, Nestbox's own HAL (`audio.primary.nbox`): one connection
+//!   per stream, opened when the stream starts and closed on standby, with
+//!   a header saying which way and in what format ([`pcm::Open`]).
+//!
+//! Output goes to the app's player on the `audio` socket when one is
+//! connected; the player's blocking writes then pace the guest. With no
+//! player, the sound is consumed at the rate it would play, so the guest
+//! behaves the same and its mixer never spins.
+//!
+//! Input comes from the app's microphone on the `mic` socket when one is
+//! connected (and only for Nestbox's HAL, which says when it records): the
+//! supervisor asks it to start in the stream's format and forwards what it
+//! sends. Otherwise, silence in real time.
 
 use nb_abi::devipc::audio::*;
+use nb_abi::devipc::pcm::{self, MicCommand, Open};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The app's player, if one is connected.
-type Player = Arc<Mutex<Option<OwnedFd>>>;
+/// A connection from the app (player or microphone), if one is connected.
+type Slot = Arc<Mutex<Option<OwnedFd>>>;
 
 pub struct Audio {
-    player: Player,
+    player: Slot,
+    mic: Slot,
 }
+
+/// The `/dev/eac` output format, which is also the one the app's player
+/// takes.
+const PLAYER: Open = Open {
+    magic: pcm::MAGIC,
+    dir: pcm::DIR_OUT,
+    rate: OUT_RATE,
+    channels: OUT_CHANNELS as u32,
+};
+
+/// How long a recording waits for the app's microphone before it fills the
+/// gap with silence.
+const MIC_TIMEOUT_MS: u32 = 100;
 
 fn send_all(fd: RawFd, data: &[u8]) -> bool {
     // SAFETY: valid buffer; a blocking socket.
@@ -39,39 +61,79 @@ fn set_blocking(fd: RawFd) {
     }
 }
 
-impl Audio {
-    /// `listener`: a listening `SOCK_SEQPACKET` socket for the app's player
-    /// (`run/audio`). Accepts players on a thread of its own.
-    pub fn new(listener: RawFd) -> Audio {
-        let player: Player = Arc::new(Mutex::new(None));
-        let slot = player.clone();
-        set_blocking(listener);
-        let _ = std::thread::Builder::new()
-            .name("nb-audio-accept".into())
-            .spawn(move || {
-                loop {
-                    // SAFETY: accepting on our own listener.
-                    let c = unsafe {
-                        libc::accept4(
-                            listener,
-                            std::ptr::null_mut(),
-                            std::ptr::null_mut(),
-                            libc::SOCK_CLOEXEC,
-                        )
-                    };
-                    if c < 0 {
-                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                        {
-                            continue;
-                        }
-                        break;
+/// `ms` 0: no timeout.
+fn set_recv_timeout(fd: RawFd, ms: u32) {
+    let tv = libc::timeval {
+        tv_sec: (ms / 1000) as libc::time_t,
+        tv_usec: (ms % 1000 * 1000) as libc::suseconds_t,
+    };
+    // SAFETY: valid option buffer.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&tv as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+}
+
+/// One packet, retried on EINTR: its length (0 at end of file) or the error.
+fn recv(fd: RawFd, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+    loop {
+        // SAFETY: valid buffer.
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// Accepts connections on `listener` into `slot`, on a thread of its own.
+/// A new connection replaces the old one, which is closed.
+fn accept_into(listener: RawFd, slot: Slot, name: &str) {
+    set_blocking(listener);
+    let _ = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            loop {
+                // SAFETY: accepting on our own listener.
+                let c = unsafe {
+                    libc::accept4(
+                        listener,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        libc::SOCK_CLOEXEC,
+                    )
+                };
+                if c < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
                     }
-                    // SAFETY: a new descriptor we own. A new player replaces the
-                    // old one, which is closed.
-                    *slot.lock().unwrap() = Some(unsafe { OwnedFd::from_raw_fd(c) });
+                    break;
                 }
-            });
-        Audio { player }
+                // SAFETY: a new descriptor we own.
+                *slot.lock().unwrap() = Some(unsafe { OwnedFd::from_raw_fd(c) });
+            }
+        });
+}
+
+impl Audio {
+    /// `player`, `mic`: listening `SOCK_SEQPACKET` sockets for the app's
+    /// player (`run/audio`) and microphone (`run/mic`).
+    pub fn new(player: RawFd, mic: RawFd) -> Audio {
+        let a = Audio {
+            player: Arc::new(Mutex::new(None)),
+            mic: Arc::new(Mutex::new(None)),
+        };
+        accept_into(player, a.player.clone(), "nb-audio-accept");
+        accept_into(mic, a.mic.clone(), "nb-mic-accept");
+        a
     }
 
     /// Serves one guest `/dev/eac` connection until the guest closes it.
@@ -83,31 +145,49 @@ impl Audio {
         };
         let _ = std::thread::Builder::new()
             .name("nb-audio-in".into())
-            .spawn(move || microphone(input));
+            .spawn(move || eac_microphone(input));
         let player = self.player.clone();
         let _ = std::thread::Builder::new()
             .name("nb-audio-out".into())
-            .spawn(move || speaker(fd, player));
+            .spawn(move || speaker(fd, player, PLAYER));
+    }
+
+    /// Serves one stream of Nestbox's HAL (`/dev/nbpcm`) until the guest
+    /// closes it.
+    pub fn serve_pcm(&self, fd: OwnedFd) {
+        set_blocking(fd.as_raw_fd());
+        let player = self.player.clone();
+        let mic = self.mic.clone();
+        let _ = std::thread::Builder::new()
+            .name("nb-pcm".into())
+            .spawn(move || {
+                let mut hdr = [0u8; 64];
+                let Ok(n) = recv(fd.as_raw_fd(), &mut hdr) else {
+                    return;
+                };
+                match Open::parse(&hdr[..n]) {
+                    Some(o) if o.dir == pcm::DIR_OUT => speaker(fd, player, o),
+                    Some(o) => record(fd, mic, o),
+                    None => eprintln!("nb-supervisor: bad audio stream header ({n} bytes)"),
+                }
+            });
     }
 }
 
-/// Output: guest PCM to the player, or consumed at playback speed.
-fn speaker(guest: OwnedFd, player: Player) {
+/// Output: guest PCM to the player, or consumed at playback speed. Only the
+/// player's own format goes to the player.
+fn speaker(guest: OwnedFd, player: Slot, fmt: Open) {
     let mut buf = vec![0u8; 64 * 1024];
     // When nobody plays, `debt` is how far ahead of real time the guest is.
     let mut clock = Instant::now();
     let mut debt = Duration::ZERO;
-    loop {
-        // SAFETY: valid buffer.
-        let n = unsafe { libc::recv(guest.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
-        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        if n <= 0 {
+    let playable = fmt.rate == PLAYER.rate && fmt.channels == PLAYER.channels;
+    while let Ok(n) = recv(guest.as_raw_fd(), &mut buf) {
+        if n == 0 {
             break;
         }
-        let pcm = &buf[..n as usize];
-        let sent = {
+        let pcm = &buf[..n];
+        let sent = playable && {
             let mut slot = player.lock().unwrap();
             match slot.as_ref() {
                 Some(p) if send_all(p.as_raw_fd(), pcm) => true,
@@ -126,7 +206,7 @@ fn speaker(guest: OwnedFd, player: Player) {
         }
         // No player: play the sound into the void, in real time.
         let now = Instant::now();
-        debt = debt.saturating_sub(now - clock) + Duration::from_micros(out_duration_us(pcm.len()));
+        debt = debt.saturating_sub(now - clock) + Duration::from_micros(fmt.duration_us(n));
         clock = now;
         // Keep up to one buffer of lead, like a real device's FIFO.
         let lead = Duration::from_micros(OUT_LEAD_US);
@@ -136,15 +216,94 @@ fn speaker(guest: OwnedFd, player: Player) {
     }
 }
 
-/// Input: silence at the microphone's rate. Blocks once the guest's receive
-/// buffer is full, so it costs nothing while nobody records.
-fn microphone(guest: OwnedFd) {
+/// Sends `pcm` to the guest in packets the HAL takes whole.
+fn to_guest(guest: RawFd, pcm: &[u8]) -> bool {
+    pcm.chunks(pcm::IN_PACKET_MAX).all(|c| send_all(guest, c))
+}
+
+/// Input for Nestbox's HAL: the app's microphone if one is connected and
+/// free, otherwise silence, until the guest closes the stream.
+fn record(guest: OwnedFd, mic: Slot, fmt: Open) {
+    let g = guest.as_raw_fd();
+    // One recording at a time has the microphone; it is put back after.
+    let src = mic.lock().unwrap().take();
+    let Some(m) = src else {
+        silence(g, fmt);
+        return;
+    };
+    let mfd = m.as_raw_fd();
+    let mut buf = vec![0u8; 64 * 1024];
+    // Whatever an earlier recording left in the socket is stale.
+    // SAFETY: valid buffer.
+    while unsafe { libc::recv(mfd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) } > 0 {}
+    let start = MicCommand::Start {
+        rate: fmt.rate,
+        channels: fmt.channels,
+    };
+    let mut app_alive = send_all(mfd, &start.to_bytes());
+    set_recv_timeout(mfd, MIC_TIMEOUT_MS);
+    let gap = vec![0u8; fmt.bytes_in_ms(MIC_TIMEOUT_MS)];
+    let mut guest_alive = true;
+    while app_alive && guest_alive {
+        guest_alive = match recv(mfd, &mut buf) {
+            // A whole number of frames, as the app sends them.
+            Ok(n) if n > 0 => to_guest(g, &buf[..n - n % fmt.frame()]),
+            // The app is late: keep the guest's clock going.
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => to_guest(g, &gap),
+            _ => {
+                app_alive = false;
+                true
+            }
+        };
+    }
+    if app_alive && send_all(mfd, &MicCommand::Stop.to_bytes()) {
+        set_recv_timeout(mfd, 0);
+        let mut slot = mic.lock().unwrap();
+        // Unless the app connected again meanwhile.
+        if slot.is_none() {
+            *slot = Some(m);
+        }
+    }
+    if guest_alive {
+        // The app went away during the recording.
+        silence(g, fmt);
+    }
+}
+
+/// Silence in real time, 20 ms at a time, until the guest closes. Blocks
+/// once the guest's receive buffer is full, so it costs nothing while
+/// nobody reads.
+fn silence(guest: RawFd, fmt: Open) {
+    let chunk = vec![0u8; fmt.bytes_in_ms(20).min(pcm::IN_PACKET_MAX)];
+    let period = Duration::from_micros(fmt.duration_us(chunk.len()));
+    while send_all(guest, &chunk) {
+        std::thread::sleep(period);
+    }
+}
+
+/// `/dev/eac` input: silence at the legacy HAL's 8 kHz mono. That HAL never
+/// says when it records, so the app's microphone is not used.
+///
+/// The device is open all the time, so silence piles up while nobody
+/// records, and a recording would read it faster than real time (measured:
+/// 3 s at 16 kHz in 0.86 s). The smallest send buffer keeps the queue to a
+/// few packets, like a sound card's FIFO.
+fn eac_microphone(guest: OwnedFd) {
+    let size: libc::c_int = 1;
+    // SAFETY: valid option buffer. It only limits what the supervisor sends;
+    // the guest's own buffer (the shim's, for output) is separate.
+    unsafe {
+        libc::setsockopt(
+            guest.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
     let chunk = vec![0u8; IN_CHUNK];
     let period = Duration::from_micros(in_duration_us(IN_CHUNK));
-    loop {
-        if !send_all(guest.as_raw_fd(), &chunk) {
-            break;
-        }
+    while send_all(guest.as_raw_fd(), &chunk) {
         std::thread::sleep(period);
     }
 }

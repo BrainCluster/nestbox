@@ -87,13 +87,9 @@ patches() {
     git -C "$bionic" checkout -q -- libc/arch-arm64/syscalls libc/arch-arm/syscalls
     rm -f "$bionic"/libc/arch-arm64/syscalls/__nb_svc.S "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
     python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
-    # The emulator's /dev/eac audio HAL plays at 44100 Hz; Nestbox's sound
-    # path runs at 48000 (docs/specs/audio.md), so a 440 Hz tone came out at
-    # 478 Hz. Card R6 replaces the HAL.
-    local hal=$AOSP/device/generic/goldfish/audio/audio_hw.c
+    # Undo the emulator audio HAL's rate patch of card R4: since R6 the ROM
+    # has its own HAL (device/nestbox/nbox_arm64/audio).
     git -C "$AOSP/device/generic/goldfish" checkout -q -- audio/audio_hw.c
-    sed -i 's/^#define OUT_SAMPLING_RATE 44100$/#define OUT_SAMPLING_RATE 48000/' "$hal"
-    grep -q '^#define OUT_SAMPLING_RATE 48000$' "$hal" || die "audio HAL patch did not apply"
 }
 
 build() {

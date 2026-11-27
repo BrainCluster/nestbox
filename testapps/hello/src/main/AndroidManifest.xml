@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- RecordActivity (audio tests); a test grants it with pm grant. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:label="Nestbox Hello"
         android:icon="@android:drawable/sym_def_app_icon"
@@ -14,6 +16,9 @@
         </activity>
         <activity
             android:name=".ToneActivity"
+            android:exported="true" />
+        <activity
+            android:name=".RecordActivity"
             android:exported="true" />
         <activity
             android:name=".TextActivity"

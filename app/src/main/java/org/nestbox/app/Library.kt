@@ -89,6 +89,11 @@ object Library {
         val gpu: Boolean = true,
         /** Share the clipboard with the phone (clipboard-keyboard.md). */
         val clipboard: Boolean = true,
+        /**
+         * The guest records from the phone's microphone (audio.md); needs the
+         * app's microphone permission. Off: the guest records silence.
+         */
+        val microphone: Boolean = false,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -138,7 +143,11 @@ object Library {
 
     private fun parseSettings(j: JSONObject?): Settings {
         val s = j?.optJSONObject("settings") ?: return Settings()
-        return Settings(gpu = s.optBoolean("gpu", true), clipboard = s.optBoolean("clipboard", true))
+        return Settings(
+            gpu = s.optBoolean("gpu", true),
+            clipboard = s.optBoolean("clipboard", true),
+            microphone = s.optBoolean("microphone", false),
+        )
     }
 
     private fun parseScreen(j: JSONObject?): Screen {
@@ -168,7 +177,11 @@ object Library {
         require(screen.isValid) { "bad screen $screen" }
         val j = readJson(dir) ?: JSONObject().put("version", 1).put("id", dir.name).put("created", dir.lastModified())
         j.put("name", name)
-        j.put("settings", JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard))
+        j.put(
+            "settings",
+            JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
+                .put("microphone", settings.microphone),
+        )
         j.put("display", displayJson(screen))
         writeJson(dir, j)
     }

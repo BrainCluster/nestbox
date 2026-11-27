@@ -70,7 +70,7 @@ framebuffer), so the emulator's HALs work unchanged.
 | Variant | `eng` | `userdebug`, framework compiled ahead of time |
 | Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images |
 | Settings overlay | no lock screen, keyboard with hardware keyboard | the same |
-| Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | the HAL patched to 48000 Hz (build.sh) and an `audio_policy.conf` asking for it: Nestbox's sound path runs at 48000 (audio.md) |
+| Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
 
 Still the same as the emulator, for card R7: telephony (emulated in Java,

@@ -265,15 +265,34 @@ class VmService : Service() {
         return b.build()
     }
 
-    private fun goForeground() {
+    /**
+     * [microphone]: also as a service that records (the guest's microphone,
+     * audio.md). Android allows that only while the app is in the
+     * foreground; false if it refused.
+     */
+    private fun goForeground(microphone: Boolean = withMicrophone): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Guest system", NotificationManager.IMPORTANCE_LOW))
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION, notification())
+        val mic = if (microphone && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        try {
+            when {
+                Build.VERSION.SDK_INT >= 34 ->
+                    startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic)
+                mic != 0 -> startForeground(NOTIFICATION, notification(), mic)
+                else -> startForeground(NOTIFICATION, notification())
+            }
+        } catch (e: Exception) {
+            if (mic == 0) throw e
+            Log.w(Vm.TAG, "no microphone for the guest: $e")
+            goForeground(false)
+            return false
         }
+        withMicrophone = microphone
+        return true
     }
+
+    /** The service runs as one that records, for the running guest. */
+    private var withMicrophone = false
 
     /** Sends the status to every UI and the notification. */
     private fun publish() {
@@ -334,6 +353,12 @@ class VmService : Service() {
         if (gpu) Renderer.connect(Vm.glSocket(this, id))
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         AudioOut.connect(File(dir, "run/audio"), logLevels = debuggable)
+        // The guest's microphone: the phone's if the user turned it on and
+        // allowed it, else silence; a test tone in debuggable builds' tests.
+        val tone = if (debuggable) Vm.micTestTone(dir) else 0
+        val useMic = tone == 0 && Library.settings(dir).microphone && Vm.mayRecord(this) &&
+            goForeground(microphone = true)
+        AudioIn.connect(File(dir, "run/mic"), useMic = useMic, toneHz = tone, logLevels = debuggable)
         // Off (card K7): the guest and the phone keep separate clipboards.
         if (Library.settings(dir).clipboard) ClipSync.connect(this, File(dir, "run/clip"))
         thread(name = "nb-vm-boot") { watchBoot(p, id) }
@@ -374,7 +399,9 @@ class VmService : Service() {
     private fun disconnectAll() {
         Renderer.disconnect()
         AudioOut.disconnect()
+        AudioIn.disconnect()
         ClipSync.disconnect()
+        withMicrophone = false
     }
 
     /** Main thread. SIGTERM: the supervisor kills every guest process and exits. */

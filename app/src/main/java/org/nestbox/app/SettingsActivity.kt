@@ -1,5 +1,7 @@
 package org.nestbox.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -23,6 +25,14 @@ class SettingsActivity : ComponentActivity() {
 
     private lateinit var id: String
     private var state by mutableStateOf<SettingsState?>(null)
+
+    /** A save waiting for the answer to the microphone permission. */
+    private var pendingSave: (() -> Unit)? = null
+
+    private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingSave?.invoke()
+        pendingSave = null
+    }
 
     private val createZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) export(uri)
@@ -71,9 +81,28 @@ class SettingsActivity : ComponentActivity() {
 
     private val actions = object : SettingsActions {
         override fun save(name: String, settings: Library.Settings, screen: Library.Screen) {
+            // The microphone needs the permission; Android asks the user.
+            if (settings.microphone && !Vm.mayRecord(this@SettingsActivity)) {
+                pendingSave = {
+                    if (Vm.mayRecord(this@SettingsActivity)) {
+                        store(name, settings, screen, "Saved.")
+                    } else {
+                        store(
+                            name, settings.copy(microphone = false), screen,
+                            "Saved without the microphone: Nestbox may not record.",
+                        )
+                    }
+                }
+                askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                return
+            }
+            store(name, settings, screen, "Saved.")
+        }
+
+        private fun store(name: String, settings: Library.Settings, screen: Library.Screen, ok: String) {
             val message = try {
                 Library.updateContainer(Vm.containerDir(this@SettingsActivity, id), name, settings, screen)
-                "Saved."
+                ok
             } catch (e: Exception) {
                 "Not saved: ${e.message}"
             }

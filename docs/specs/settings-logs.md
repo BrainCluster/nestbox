@@ -13,6 +13,7 @@ in `container.json` under `settings` (container-layout.md section 2):
 |---|---|---|
 | `gpu` | true | render with the phone's GPU; false: in software |
 | `clipboard` | true | share the clipboard with the phone (clipboard-keyboard.md); false: `VmService` does not connect `run/clip` |
+| `microphone` | false | guest apps record from the phone's microphone while they record (audio.md section 4); turning it on asks for the permission, and a refusal saves it off. False, or without the permission: the guest records silence |
 
 The name can be changed too. Changes take effect at the next start. The
 UI process writes `container.json` directly (write to a temporary file,

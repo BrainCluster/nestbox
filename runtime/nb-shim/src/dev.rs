@@ -200,6 +200,13 @@ pub fn open_eac(flags: u32) -> isize {
     fd
 }
 
+/// `open("/dev/nbpcm")`: one stream of Nestbox's audio HAL (card R6,
+/// docs/specs/audio.md). The HAL sends the stream's header itself and sizes
+/// the socket's buffers.
+pub fn open_pcm(flags: u32) -> isize {
+    connect(DEV_PCM, flags)
+}
+
 /// True if `fd` is a socket connected to the supervisor's device socket.
 fn is_dev_conn(fd: i32) -> bool {
     let Some((want, n)) = dev_addr() else {
