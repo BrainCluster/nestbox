@@ -1,19 +1,26 @@
 # Nestbox's virtual phone: AOSP 7.1 with the emulator's (goldfish) HALs,
 # whose devices Nestbox serves: the GL and qemud pipe, the framebuffer; and
-# Nestbox's own audio HAL (audio/, card R6). Android's hardware name stays "ranchu", the name Nestbox
-# boots every ROM with (androidboot.hardware=ranchu), so init reads this
-# device's init.ranchu.rc and fstab.ranchu.
+# Nestbox's own audio HAL (audio/, card R6). Android's hardware name stays
+# "ranchu", the name Nestbox boots every ROM with (androidboot.hardware=
+# ranchu), so init reads this device's init.ranchu.rc and fstab.ranchu.
 #
 # Unlike the emulator: no sensors HAL (it waits for the emulator's sensor
 # list and crashes system_server; card D5), no qemud, qemu-props or
-# emulator setup script, no mounts. Telephony, Bluetooth and the rest go
-# in card R7.
+# emulator setup script, no mounts; and (card R7) no telephony, Bluetooth
+# or NFC: aosp_base rather than aosp_base_telephony, and NestboxNet
+# overrides what core.mk still brings (guest-net/Android.mk).
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
-$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base_telephony.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
 
 # Launcher3, as in the SDK's emulator images (it replaces core.mk's Launcher2).
 PRODUCT_PACKAGES += Launcher3
+
+# Nestbox's guest additions (card R7): the network agent (W3), which the
+# host app otherwise copies in before every boot (GuestFiles.kt reads the
+# property and leaves the ROM's own copy alone).
+PRODUCT_PACKAGES += NestboxNet
+PRODUCT_PROPERTY_OVERRIDES += ro.nestbox.guest_net=rom
 
 PRODUCT_PACKAGES += \
     egl.cfg \
@@ -50,8 +57,9 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \
     $(LOCAL_PATH)/fstab.ranchu:root/fstab.ranchu \
     $(LOCAL_PATH)/audio_policy.conf:system/etc/audio_policy.conf \
+    $(LOCAL_PATH)/bootanimation/bootanimation.zip:system/media/bootanimation.zip \
+    $(LOCAL_PATH)/nbox_core_hardware.xml:system/etc/permissions/nbox_core_hardware.xml \
     device/generic/goldfish/ueventd.ranchu.rc:root/ueventd.ranchu.rc \
-    device/generic/goldfish/data/etc/apns-conf.xml:system/etc/apns-conf.xml \
     device/generic/goldfish/camera/media_profiles.xml:system/etc/media_profiles.xml \
     device/generic/goldfish/camera/media_codecs.xml:system/etc/media_codecs.xml \
     frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:system/etc/media_codecs_google_audio.xml \
@@ -59,8 +67,10 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libstagefright/data/media_codecs_google_video.xml:system/etc/media_codecs_google_video.xml \
     frameworks/native/data/etc/android.hardware.ethernet.xml:system/etc/permissions/android.hardware.ethernet.xml
 
-# No lock screen; the on-screen keyboard also with a hardware keyboard.
-PRODUCT_PACKAGE_OVERLAYS := device/generic/goldfish/overlay
+# Nestbox's own (card R7): the home screen's default icons, no voice or
+# SMS. The emulator's: no lock screen; the on-screen keyboard also with a
+# hardware keyboard.
+PRODUCT_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay device/generic/goldfish/overlay
 
 $(call inherit-product-if-exists, frameworks/native/build/tablet-dalvik-heap.mk)
 

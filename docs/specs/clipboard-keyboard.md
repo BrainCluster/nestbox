@@ -48,7 +48,9 @@ on-screen keyboard.
 ### Guest side
 
 The guest's `ClipboardService` runs `HostClipboardMonitor` when
-`ro.kernel.qemu` is 1. It holds the pipe service `clipboard` open (the
+`ro.kernel.qemu` is 1. The SDK's 7.1 images have it; AOSP added it in 8.0,
+and Nestbox's own ROM carries it patched into 7.1.2 (rom-build.md
+section 7). It holds the pipe service `clipboard` open (the
 emulator pipe, `gfpipe.rs`). Both ways, a message is a 32-bit
 little-endian length followed by that many bytes of UTF-8 text
 (`clipproto.rs`):

@@ -49,8 +49,9 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
     var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
+    var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
-    val settings = Library.Settings(gpu = gpu, clipboard = clipboard, microphone = microphone)
+    val settings = Library.Settings(gpu = gpu, clipboard = clipboard, microphone = microphone, rootForApps = rootForApps)
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
     Column(
@@ -81,6 +82,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 "Off: they record silence.",
             microphone, "settings-microphone",
         ) { microphone = it }
+        SwitchRow(
+            "Root access for apps",
+            "Apps in the virtual phone can run su and act as its administrator. " +
+                "It gives no access to this phone. Off: su is hidden.",
+            rootForApps, "settings-root",
+        ) { rootForApps = it }
         // Android lays its apps out again for a new size; nothing is lost.
         ScreenChoice(screen, state.hostScreen) { screen = it }
         if (state.running) {

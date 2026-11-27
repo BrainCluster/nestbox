@@ -68,15 +68,15 @@ framebuffer), so the emulator's HALs work unchanged.
 | Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | none (they crash `system_server` without the emulator; card D5) |
 | `qemud`, `qemu-props` | built | not built |
 | Variant | `eng` | `userdebug`, framework compiled ahead of time |
-| Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images |
-| Settings overlay | no lock screen, keyboard with hardware keyboard | the same |
+| Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images, with Nestbox's default icons (section 7) |
+| Settings overlay | no lock screen, keyboard with hardware keyboard | the same, plus Nestbox's: no voice or SMS (section 7) |
+| Telephony, Bluetooth, NFC | emulated radio (`rild`, the phone app, dialer, messaging), Bluetooth app | none (section 7) |
 | Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
 
-Still the same as the emulator, for card R7: telephony (emulated in Java,
-`ro.radio.noril`), Bluetooth, the camera and GPS HALs, `adbd` (it would
-start on `ro.kernel.qemu=1`; Nestbox hides the binary, as for any ROM),
-ueventd's coldboot (it runs under the shim), the boot animation.
+Still the same as the emulator: the camera and GPS HALs (nothing serves
+them yet), `adbd` (it would start on `ro.kernel.qemu=1`; Nestbox hides the
+binary, as for any ROM), ueventd's coldboot (it runs under the shim).
 
 Nestbox binds substitutes over some files of the emulator image (an
 audio HAL, a gralloc name); it skips a substitute that is not in the
@@ -285,3 +285,26 @@ app's cgroup, paid once per request. Going below it means fewer requests or
 fewer threads in between, for example a driver in shared memory that guest
 threads run themselves, with the broker only for what needs a third party.
 That is a design change, not a card of M6.
+
+## 7. Guest additions (card R7)
+
+What makes the ROM Nestbox's own rather than the emulator's (2026-11-27):
+
+| | How | Where |
+|---|---|---|
+| Host clipboard | Android 8.0's `HostClipboardMonitor` patched into 7.1.2's `ClipboardService` (clipboard-keyboard.md section 2); a copy goes to the host only once the app's write was allowed | `guest/patches/frameworks_base/clipboard.py` |
+| Network agent | NestboxNet (W3) built from `guest-net/` as a privileged platform app; `ro.nestbox.guest_net=rom` tells the host app not to copy its own in (network.md section 6) | `guest-net/Android.mk`, copied to `packages/apps/NestboxNet` by `build.sh` |
+| No telephony | `aosp_base.mk` instead of `aosp_base_telephony.mk` (no dialer, messaging, cell broadcast, carrier config, `rild`); NestboxNet's `LOCAL_OVERRIDES_PACKAGES` takes out what `core.mk` still brings: TeleService (`com.android.phone`) and WAP push. `config_voice_capable` and `config_sms_capable` false, like a Wi-Fi tablet. The framework's telephony classes, Telecom and the telephony provider stay, for apps that ask | `nbox_arm64.mk`, `overlay/frameworks/base` |
+| No Bluetooth, NFC | Bluetooth and its MIDI service overridden as above (the service never started: `ro.kernel.qemu` makes system_server skip it); NFC was never built | `guest-net/Android.mk` |
+| Hardware features | `nbox_core_hardware.xml` instead of `handheld_core_hardware.xml`, which claims a camera, compass, accelerometer, network location and Bluetooth that Nestbox does not have | `nbox_core_hardware.xml` |
+| Home screen | Launcher3's default layout: Browser, Gallery, all apps, Downloads, Settings in the hotseat; Calculator, Calendar, Clock, Music on the first page. No Phone or Messaging, no Camera | `overlay/packages/apps/Launcher3` |
+| Root for apps | `su` lets any user in when `ro.boot.nestbox.su` is 1 and is 06755 (fs_config); the shim applies the set-user-ID bit on exec (syscalls.md section 5). nb-run's `--su` (the virtual phone's **Root access for apps** setting, settings-logs.md) puts `androidboot.nestbox.su=1` on the kernel command line; without it nb-run hides `/system/xbin/su`, so apps that look for root do not find it. Root in the guest gives nothing on the phone | `guest/patches/system/su.py`, `nb-run` |
+| Boot animation | a nest box that fades in over three pulsing dots, 256x256 at 20 fps, drawn by a script at build time (no image files in the repository) | `bootanimation/make.py` |
+
+Result: 1,660 files instead of 1,689, the package 293 MiB instead of
+317 MiB. `nb.py guest boottime` (cold boot through the app, start to
+`sys.boot_completed` as `VmService` sees it, which polls every 2 s):
+8.5 s in three of three runs (before R7: 8.5 and 10.6 s), 6.3 and 10.6 s for the
+first boot of two new containers; the SDK image 10.6 s. The card asked for
+under 25 s. `guest additionstest` checks the table above (7/7, or 8/8 with
+root for apps); every other suite passes on the ROM, `keytest` now 5/5.

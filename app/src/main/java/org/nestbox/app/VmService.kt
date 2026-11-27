@@ -327,6 +327,7 @@ class VmService : Service() {
         Log.i(Vm.TAG, "starting guest $id, rendering with ${if (gpu) "the GPU" else "software"}")
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
+        if (Library.settings(dir).rootForApps) command += "--su"
         // The size the machine was started with (the renderer has it too),
         // the density from the same container.json (card K8).
         val screen = Library.screen(dir).copy(width = s.width, height = s.height)

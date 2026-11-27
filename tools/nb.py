@@ -579,7 +579,15 @@ def cmd_guest_uitest(args) -> int:
     # A fresh instance, so that the list is at its top.
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
     check("settings opens", wait_focus("settings/.Settings "))
-    guest_input("tap", 360, 1090)
+    # Where the Display row is depends on the ROM's settings (Nestbox's has
+    # no telephony rows, card R7): ask the guest's UI.
+    ui = guest_sh("EXTERNAL_STORAGE=/sdcard uiautomator dump /data/local/tmp/nb-ui.xml >/dev/null; "
+                  "cat /data/local/tmp/nb-ui.xml; "
+                  "rm -f /data/local/tmp/nb-ui.xml", 60)
+    m = re.search(r'text="Display"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+    x, y = ((int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2) if m else (360, 1090)
+    print(f"# the Display row at {x},{y}")
+    guest_input("tap", x, y)
     check("a tap opens the row under it (Display)", wait_focus("DisplaySettingsActivity"))
     # The activity is focused before its window is; a key sent in between
     # is dropped by the guest ("no window focus").
@@ -827,6 +835,94 @@ def cmd_guest_audiotest(_args) -> int:
     return 0 if okc == len(results) else 1
 
 
+def cmd_guest_additionstest(_args) -> int:
+    """Card R7 against a running guest of Nestbox's own ROM: the network
+    agent is the ROM's, no telephony or Bluetooth, the boot animation and
+    the home screen's default icons, and su: hidden unless the guest was
+    booted with root for apps (`guest boot --su`, or the setting), and
+    then usable by an app's uid. TAP output."""
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    net = guest_sh("pm path org.nestbox.guest.net; getprop ro.nestbox.guest_net").split()
+    check("the network agent is built into the ROM",
+          "package:/system/priv-app/NestboxNet/NestboxNet.apk" in net and "rom" in net)
+    pkgs = set(guest_sh("pm list packages").replace("package:", "").split())
+    gone = ["com.android.phone", "com.android.dialer", "com.android.messaging",
+            "com.android.cellbroadcastreceiver", "com.android.carrierconfig", "com.android.smspush",
+            "com.android.bluetooth", "com.android.bluetoothmidiservice", "com.android.nfc"]
+    left = [p for p in gone if p in pkgs]
+    print(f"# telephony, Bluetooth and NFC packages left: {left}")
+    check("no telephony, Bluetooth or NFC packages", not left)
+    procs = guest_sh("ps")
+    check("no radio daemon", "rild" not in procs)
+    feats = guest_sh("pm list features")
+    check("no telephony or Bluetooth features",
+          "android.hardware.telephony" not in feats and "android.hardware.bluetooth" not in feats)
+    check("the boot animation is Nestbox's",
+          guest_sh("ls -l /system/media/bootanimation.zip").startswith("-rw"))
+    fav = guest_sh("content query --uri content://com.android.launcher3.settings/favorites "
+                   "--projection container:intent 2>&1")
+    hotseat = [ln for ln in fav.splitlines() if "container=-101" in ln]
+    print(f"# hotseat: {len(hotseat)} icons")
+    check("the home screen has Nestbox's hotseat (Settings, no Phone)",
+          any("android.settings.SETTINGS" in ln or "com.android.settings" in ln for ln in hotseat)
+          and not any("dialer" in ln.lower() or "DIAL" in ln for ln in hotseat))
+    su_on = "androidboot.nestbox.su=1" in guest_sh("cat /proc/cmdline")
+    present = guest_sh("ls /system/xbin/su 2>&1").strip() == "/system/xbin/su"
+    if su_on:
+        print("# booted with root for apps")
+        check("su is there", present)
+        out = guest_sh("/system/xbin/su 10050 /system/xbin/su 0 /system/bin/id 2>&1").strip()
+        print(f"# an app's uid runs su: {out}")
+        check("an app's uid becomes root with su", out.startswith("uid=0(root)"))
+    else:
+        print("# booted without root for apps")
+        check("su is hidden", not present)
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest additionstest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
+def cmd_guest_boottime(args) -> int:
+    """Cold boot as the user sees it (card R7): stops the guest, starts it
+    through the app's VmService (GPU mode) and reads the service's log from
+    "starting guest" to "running" (it polls the guest every 2 s). Leaves the
+    guest running."""
+    pkg = pkg_name(None)
+    times = []
+    for i in range(args.runs):
+        guest_stop(pkg)
+        time.sleep(3)
+        adb("logcat", "-c")
+        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.START")
+        t = {}
+        deadline = time.time() + args.timeout
+        while time.time() < deadline and "run" not in t:
+            time.sleep(1)
+            for ln in adb("logcat", "-d", "-v", "epoch", "-s", "Nestbox:I").splitlines():
+                m = re.match(r"\s*(\d+\.\d+)", ln)
+                if not m:
+                    continue
+                if "starting guest" in ln:
+                    t.setdefault("start", float(m.group(1)))
+                if ": running" in ln:
+                    t.setdefault("run", float(m.group(1)))
+        if len(t) == 2:
+            times.append(t["run"] - t["start"])
+            print(f"run {i + 1}: {times[-1]:.1f} s")
+        else:
+            print(f"run {i + 1}: not running after {args.timeout} s")
+    if times:
+        print(f"=== guest boottime: {len(times)} runs, median {sorted(times)[len(times) // 2]:.1f} s, "
+              f"max {max(times):.1f} s")
+    return 0 if len(times) == args.runs else 1
+
+
 def syscall_names(abi: str) -> dict[int, str]:
     """Number to name, from runtime/nb-abi's tables (first name wins)."""
     src = (RUNTIME / "nb-abi" / "src" / ("nr_arm64.rs" if abi == "arm64" else "nr_arm.rs")).read_text()
@@ -972,7 +1068,10 @@ def cmd_guest_boot(args) -> int:
     kernel log and running guest processes, then stops everything."""
     pkg = pkg_name(None)
     log = f"files/{CONTAINER}/log/kmsg.log"
-    flags = (["--trace"] if args.trace else []) + (["--trace-binder"] if args.trace_binder else [])
+    flags = (["--trace"] if args.trace else []) + (["--trace-binder"] if args.trace_binder else []) + \
+        (["--su"] if args.su else [])
+    if args.su and args.gpu:
+        die("--su is for software boots; with --gpu the app reads the virtual phone's setting")
     if args.display:
         if args.gpu:
             die("--display is for software boots; the app's service takes the screen from container.json")
@@ -1513,10 +1612,16 @@ def main() -> int:
     gb.add_argument("--gpu", action="store_true",
                     help="start through the app's VmService with GPU rendering (needs adb root)")
     gb.add_argument("--display", metavar="WxH@DPI", help="the guest's screen, e.g. 1080x1920@420 (card K8)")
+    gb.add_argument("--su", action="store_true", help="apps in the guest may use su (card R7)")
     gb.add_argument("--mic-tone", type=int, metavar="HZ",
                     help="with --gpu: the app sends a test tone as the guest's microphone (audiotest)")
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("displaytest").set_defaults(fn=cmd_guest_displaytest)
+    gsub.add_parser("additionstest").set_defaults(fn=cmd_guest_additionstest)
+    gbt = gsub.add_parser("boottime")
+    gbt.add_argument("--runs", type=int, default=3)
+    gbt.add_argument("--timeout", type=int, default=120, help="seconds per boot")
+    gbt.set_defaults(fn=cmd_guest_boottime)
     gstat = gsub.add_parser("stats", help="syscalls that reached the shim since boot (traps, fast calls)")
     gstat.add_argument("--container", default="main")
     gstat.add_argument("--top", type=int, default=25)

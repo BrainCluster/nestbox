@@ -206,6 +206,12 @@ fn meta_get(t: &Target) -> Option<Meta> {
     }
 }
 
+/// The guest owner and mode of the file at `hp`, following links, if it
+/// has any recorded (exec's set-user-ID rule).
+pub fn meta_of(hp: &HostPath) -> Option<Meta> {
+    meta_get(&Target::Path(hp, false))
+}
+
 fn meta_set(t: &Target, m: &Meta) -> isize {
     let b = nb_abi::meta_encode(m);
     let name = META_XATTR.as_ptr();

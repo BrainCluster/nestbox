@@ -1,7 +1,7 @@
 //! Development launcher (cards U1 and U2).
 //!
 //!   nb-run extract <rootfs.tar> <container-dir>
-//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu]
+//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su]
 //!              [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
@@ -428,6 +428,7 @@ mod android {
             .ok_or("missing -- before the guest program")?;
         let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
         let mut gpu = false;
+        let mut su = false;
         let mut display = None;
         let mut i = 1;
         while i < sep {
@@ -445,6 +446,9 @@ mod android {
                 // to the renderer in the app. Without it the guest renders
                 // in software into the framebuffer device.
                 "--gpu" => gpu = true,
+                // Apps in the guest may use su (card R7): the ROM's su
+                // reads ro.boot.nestbox.su.
+                "--su" => su = true,
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
                 "--boot" => boot = true,
@@ -582,21 +586,35 @@ mod android {
             "create",
             &selinuxfs.join("class"),
         )?;
-        // What a boot loader would pass on the kernel command line.
+        // What a boot loader would pass on the kernel command line. Written
+        // at boot only: a command that joins a running guest must not
+        // change it (it did, dropping the boot's flags). A joiner takes
+        // the running guest's root setting from it.
         let cmdline = dir.join("cmdline");
-        ctx(
-            fs::write(
-                &cmdline,
-                format!(
-                    "androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1{}\n",
-                    // Becomes ro.kernel.qemu.gles, which the guest's EGL
-                    // loader and gralloc read.
-                    if gpu { " qemu.gles=1" } else { "" }
+        if boot || !cmdline.exists() {
+            ctx(
+                fs::write(
+                    &cmdline,
+                    format!(
+                        "androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1{}{}
+",
+                        // Becomes ro.kernel.qemu.gles, which the guest's EGL
+                        // loader and gralloc read.
+                        if gpu { " qemu.gles=1" } else { "" },
+                        if su { " androidboot.nestbox.su=1" } else { "" }
+                    ),
                 ),
-            ),
-            "write",
-            &cmdline,
-        )?;
+                "write",
+                &cmdline,
+            )?;
+        } else {
+            su = fs::read_to_string(&cmdline)
+                .map(|c| {
+                    c.split_whitespace()
+                        .any(|w| w == "androidboot.nestbox.su=1")
+                })
+                .unwrap_or(false);
+        }
         if boot {
             let _ = fs::remove_dir_all(dir.join("procsys"));
         }
@@ -743,6 +761,18 @@ mod android {
             short(
                 &mut st.bindings[n].host,
                 h.as_os_str().as_bytes(),
+                "binding",
+            )?;
+            n += 1;
+        }
+        // Root for apps is off unless asked for (card R7): su is then hidden,
+        // so apps that look for it do not find it either. The guest's own
+        // root (init, nb.py's shell) does not need it.
+        if !su && n < st.bindings.len() {
+            st.bindings[n].guest.set(b"/system/xbin/su");
+            short(
+                &mut st.bindings[n].host,
+                dir.join("disabled").as_os_str().as_bytes(),
                 "binding",
             )?;
             n += 1;

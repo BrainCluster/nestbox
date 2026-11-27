@@ -65,6 +65,26 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): guest additions (R7)
+
+Spec: `docs/specs/rom-build.md` section 7. **R7 done**: the ROM has the
+host clipboard link (Android 8.0's `HostClipboardMonitor` patched into
+`ClipboardService`; `guest keytest` 5/5), NestboxNet built in (the app no
+longer copies it into this ROM), no telephony, Bluetooth or NFC (and a
+hardware feature list without what Nestbox lacks), Nestbox's default home
+screen icons, a boot animation drawn at build time, and `su` for apps
+behind a new per-phone **Root access for apps** setting (off: hidden).
+For that the shim now applies set-user-ID and set-group-ID on exec. Cold
+boot through the app, new `nb.py guest boottime`: 8.5 s (target: under
+25 s), 6.3 and 10.6 s for two new containers' first boots. New `guest additionstest`
+7/7 (8/8 with `guest boot --su`); `m4` 17/17, `m5` 10/10, `uitest` (now
+finds the Display row itself: the list moved), `displaytest`,
+`installtest`, `audiotest` pass; the SDK image still passes `installtest`,
+`keytest`, `m5`. Fixed on the way: a command joining a running guest
+(`nb.py`'s guest shell) rewrote the guest's kernel command line from its
+own flags, so `/proc/cmdline` lost `qemu.gles=1` in GPU mode; nb-run now
+writes it at boot only.
+
 ### M6 in progress (2026-11-27): audio HAL (R6)
 
 Spec: `docs/specs/audio.md` sections 2.2 to 4. **R6 done for everything a
@@ -736,7 +756,7 @@ New cards from this work:
 
 **R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — *done 2026-11-27 except the hand check with the real microphone (audio.md section 5)* — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
 
-**R7 — Guest additions** `[M]` (R2) — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
+**R7 — Guest additions** `[M]` (R2) — *done 2026-11-27: 8.5 s cold boot (rom-build.md section 7)* — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
 
 **R8 — Release pipeline** `[M]` (R3, F4) — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
 

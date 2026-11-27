@@ -82,8 +82,10 @@ only after registering the service. Until then system_server retries every
 
 A privileged, persistent, direct-boot-aware guest app
 (`org.nestbox.guest.net`, `guest-net/`), copied by the host app into
-`/system/priv-app/NestboxNet/` before every boot (`GuestFiles.kt`). At start
-it registers a `NetworkAgent`:
+`/system/priv-app/NestboxNet/` before every boot (`GuestFiles.kt`). Nestbox's
+own ROM builds it in (card R7, rom-build.md section 7) and says so with
+`ro.nestbox.guest_net=rom` in its `build.prop`; the host app then leaves the
+ROM's copy alone. At start it registers a `NetworkAgent`:
 
 | | |
 |---|---|

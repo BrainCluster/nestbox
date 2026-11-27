@@ -123,7 +123,14 @@ Applied to guest paths under `/proc/self`, `/proc/thread-self` and
    before committing.
 2. Read the ELF header to choose the loader by class.
 3. Write `ProcState[..used_len]` to a new memfd (no `MFD_CLOEXEC`); set
-   `exe` to the normalised guest path first.
+   `exe` to the normalised guest path first, and the credentials after
+   Linux's set-user-ID rule (`nb_abi::exec_creds`, card R7): a program (not
+   a script) whose guest mode has the set-user-ID bit gets the file's owner
+   as effective, saved and file-system user; set-group-ID with group
+   execute likewise for the group. Becoming root this way gives root's
+   capabilities (inheritable and bounding set, all effective). Without the
+   bits nothing changes; in particular capabilities are not recomputed on
+   other execs.
 4. `execve(loader, [loader, guest_path, argv...], envp + "NB_FD=<n>")`.
    File descriptors marked close-on-exec close as usual.
 5. If the real `execve` fails, close the memfd and return the error.

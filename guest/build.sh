@@ -10,8 +10,10 @@
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # build first copies Nestbox's device tree (guest/device next to this
-# script) into $AOSP/device/nestbox and applies Nestbox's changes to AOSP
-# projects (guest/patches: the bionic fast path, card R4).
+# script) into $AOSP/device/nestbox and the guest network app (guest-net
+# next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
+# Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
+# card R4; the host clipboard and su, card R7).
 #
 # Environment: AOSP (default /aosp), AOSP_TAG (default android-7.1.2_r39),
 # JOBS (default: number of CPUs), SYNC_JOBS (parallel downloads, default 8).
@@ -90,6 +92,14 @@ patches() {
     # Undo the emulator audio HAL's rate patch of card R4: since R6 the ROM
     # has its own HAL (device/nestbox/nbox_arm64/audio).
     git -C "$AOSP/device/generic/goldfish" checkout -q -- audio/audio_hw.c
+    # The emulator's host clipboard link, from Android 8.0 (card R7).
+    git -C "$AOSP/frameworks/base" checkout -q -- \
+        services/core/java/com/android/server/clipboard/ClipboardService.java
+    python3.8 "$HERE/patches/frameworks_base/clipboard.py" "$AOSP/frameworks/base"
+    # su for guest apps behind the virtual phone's setting (card R7).
+    git -C "$AOSP/system/extras" checkout -q -- su/su.c
+    git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.c
+    python3.8 "$HERE/patches/system/su.py" "$AOSP"
 }
 
 build() {
@@ -98,6 +108,18 @@ build() {
     [ -d "$HERE/device" ] || die "no device tree at $HERE/device"
     mkdir -p "$AOSP/device/nestbox"
     rsync -a --delete "$HERE/device/" "$AOSP/device/nestbox/"
+    python3.8 "$HERE/device/nbox_arm64/bootanimation/make.py" \
+        "$AOSP/device/nestbox/nbox_arm64/bootanimation/bootanimation.zip"
+    local net=$HERE/../guest-net
+    [ -f "$net/Android.mk" ] || die "no guest network app at $net"
+    mkdir -p "$AOSP/packages/apps/NestboxNet"
+    rsync -a --delete --exclude build --exclude '*.kts' "$net/" "$AOSP/packages/apps/NestboxNet/"
+    # aapt wants the package in the manifest; Gradle takes it from its
+    # namespace and refuses it there.
+    sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nestbox.guest.net" android:versionCode="1" android:versionName="1">|' \
+        "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml"
+    grep -q 'package="org.nestbox.guest.net"' "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml" \
+        || die "NestboxNet manifest patch did not apply"
     patches
     cd "$AOSP"
     export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache

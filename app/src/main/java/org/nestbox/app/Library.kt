@@ -94,6 +94,12 @@ object Library {
          * app's microphone permission. Off: the guest records silence.
          */
         val microphone: Boolean = false,
+        /**
+         * Apps in the guest may use `su` (card R7, rom-build.md section 7).
+         * Only Nestbox's own ROM has a `su` that apps can use; off, it is
+         * hidden. Root in the guest is not root on the phone.
+         */
+        val rootForApps: Boolean = false,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -147,6 +153,7 @@ object Library {
             gpu = s.optBoolean("gpu", true),
             clipboard = s.optBoolean("clipboard", true),
             microphone = s.optBoolean("microphone", false),
+            rootForApps = s.optBoolean("su", false),
         )
     }
 
@@ -180,7 +187,7 @@ object Library {
         j.put(
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
-                .put("microphone", settings.microphone),
+                .put("microphone", settings.microphone).put("su", settings.rootForApps),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

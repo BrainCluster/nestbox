@@ -148,7 +148,7 @@ impl Arena {
 /// Creates the state memfd for a new program image (SP1 sections 3 and 4).
 /// The live state is not modified, because a `vfork` child shares it with
 /// its parent.
-fn state_memfd(exe: &[u8]) -> Result<i32, isize> {
+fn state_memfd(exe: &[u8], creds: &nb_abi::Creds) -> Result<i32, isize> {
     // SAFETY: plain syscalls on our own memory.
     unsafe {
         let fd = sys!(nr::MEMFD_CREATE, c"nb-state".as_ptr(), 0);
@@ -171,6 +171,21 @@ fn state_memfd(exe: &[u8]) -> Result<i32, isize> {
             fd,
             p,
             core::mem::size_of_val(&field),
+            pwrite_off_lo(off),
+            off,
+            0
+        );
+        if w < 0 {
+            sys!(nr::CLOSE, fd);
+            return Err(w);
+        }
+        // And the credentials, which exec may change.
+        let off = core::mem::offset_of!(ProcState, creds);
+        let w = sys!(
+            nr::PWRITE64,
+            fd,
+            creds as *const nb_abi::Creds as *const u8,
+            core::mem::size_of::<nb_abi::Creds>(),
             pwrite_off_lo(off),
             off,
             0
@@ -267,7 +282,12 @@ pub unsafe fn execve(
         }
     }
 
-    let fd = state_memfd(g.bytes())?;
+    // Set-user-ID and set-group-ID programs (not scripts, as on Linux).
+    let creds = match crate::fs::meta_of(&hp) {
+        Some(m) if depth == 0 => nb_abi::exec_creds(&s.creds, m.mode, m.uid, m.gid),
+        _ => s.creds,
+    };
+    let fd = state_memfd(g.bytes(), &creds)?;
     let word = core::mem::size_of::<usize>();
     let mut arena =
         match Arena::new((argc + 3 * depth + 8) * word + 3 * (PATH_MAX + 64) + depth * 2 * HDR) {

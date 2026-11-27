@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nestbox's virtual phone (card R7): the hotseat, and on the first page
+     Calculator, Calendar, Clock and Music. Launcher3 places only apps'
+     launcher entries, so they are named directly. -->
+<favorites xmlns:launcher="http://schemas.android.com/apk/res-auto/com.android.launcher3">
+    <include launcher:workspace="@xml/dw_phone_hotseat" />
+    <favorite launcher:screen="0" launcher:x="0" launcher:y="-1"
+        launcher:packageName="com.android.calculator2" launcher:className="com.android.calculator2.Calculator" />
+    <favorite launcher:screen="0" launcher:x="1" launcher:y="-1"
+        launcher:packageName="com.android.calendar" launcher:className="com.android.calendar.AllInOneActivity" />
+    <favorite launcher:screen="0" launcher:x="2" launcher:y="-1"
+        launcher:packageName="com.android.deskclock" launcher:className="com.android.deskclock.DeskClock" />
+    <resolve launcher:screen="0" launcher:x="3" launcher:y="-1">
+        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
+    </resolve>
+</favorites>

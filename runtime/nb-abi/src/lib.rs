@@ -160,7 +160,7 @@ pub struct Binding {
 pub const BINDING_READ_ONLY: u32 = 1;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Creds {
     pub ruid: u32,
     pub euid: u32,
@@ -287,6 +287,39 @@ pub fn meta_decode(b: &[u8]) -> Option<Meta> {
     })
 }
 
+/// The credentials after `execve` of a file with guest `mode`, owned by
+/// `uid`:`gid` (syscalls.md section 5): Linux's set-user-ID and
+/// set-group-ID rule. The effective ids become the file's, and the saved
+/// and file-system ids follow the effective ones. A process that becomes
+/// root this way gets root's capabilities (the inheritable set and the
+/// bounding set, all effective), as on Linux without file capabilities.
+/// Without either bit nothing changes.
+pub fn exec_creds(c: &Creds, mode: u16, uid: u32, gid: u32) -> Creds {
+    const S_ISUID: u16 = 0o4000;
+    const S_ISGID: u16 = 0o2000;
+    let mut n = *c;
+    if mode & (S_ISUID | S_ISGID) == 0 {
+        return n;
+    }
+    if mode & S_ISUID != 0 {
+        n.euid = uid;
+    }
+    // Set-group-ID without group execute marks mandatory locking, not an
+    // identity change.
+    if mode & S_ISGID != 0 && mode & 0o010 != 0 {
+        n.egid = gid;
+    }
+    n.suid = n.euid;
+    n.fsuid = n.euid;
+    n.sgid = n.egid;
+    n.fsgid = n.egid;
+    if n.euid == 0 && c.euid != 0 {
+        n.cap_permitted = c.cap_inheritable | c.cap_bounding;
+        n.cap_effective = n.cap_permitted;
+    }
+    n
+}
+
 /// Mode bits the real file gets so the app can always use it (SP4 section 3).
 pub fn real_mode(guest_mode: u16, is_dir: bool) -> u16 {
     (guest_mode & 0o777) | if is_dir { 0o700 } else { 0o600 }
@@ -295,6 +328,43 @@ pub fn real_mode(guest_mode: u16, is_dir: bool) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_set_user_id() {
+        let app = Creds {
+            ruid: 10050,
+            euid: 10050,
+            suid: 10050,
+            fsuid: 10050,
+            rgid: 10050,
+            egid: 10050,
+            sgid: 10050,
+            fsgid: 10050,
+            ngroups: 0,
+            groups: [0; MAX_GROUPS],
+            securebits: 0,
+            cap_effective: 0,
+            cap_permitted: 0,
+            cap_inheritable: 0,
+            cap_bounding: 0x3f_ffff_ffff,
+        };
+        // No bit: unchanged.
+        assert_eq!(exec_creds(&app, 0o755, 0, 0), app);
+        // Set-user-ID root: effective root with root's capabilities, the
+        // real id kept.
+        let r = exec_creds(&app, 0o6755, 0, 2000);
+        assert_eq!((r.ruid, r.euid, r.suid, r.fsuid), (10050, 0, 0, 0));
+        assert_eq!((r.rgid, r.egid, r.sgid), (10050, 2000, 2000));
+        assert_eq!(
+            (r.cap_permitted, r.cap_effective),
+            (0x3f_ffff_ffff, 0x3f_ffff_ffff)
+        );
+        // Set-user-ID to another user: no capabilities.
+        let o = exec_creds(&app, 0o4755, 1000, 1000);
+        assert_eq!((o.euid, o.egid, o.cap_effective), (1000, 10050, 0));
+        // Set-group-ID without group execute: no change of group.
+        assert_eq!(exec_creds(&app, 0o2745, 0, 2000).egid, 10050);
+    }
 
     #[test]
     fn meta_round_trip() {

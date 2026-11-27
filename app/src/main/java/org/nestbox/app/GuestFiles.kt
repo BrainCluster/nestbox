@@ -9,7 +9,9 @@ import java.io.File
  *
  * NestboxNet (guest-net/, card W3) goes to /system/priv-app, where the
  * guest's package manager finds it at boot and grants it its privileged
- * permissions. It comes from the app's assets.
+ * permissions. It comes from the app's assets. Nestbox's own ROM has it
+ * built in (card R7; `ro.nestbox.guest_net=rom` in its build.prop), and its
+ * copy is left alone.
  *
  * The shared folder (card X2): the guest's /sdcard/Shared is a link to the
  * app's folder on the phone's shared storage, Android/data/<app>/files/
@@ -48,11 +50,20 @@ object GuestFiles {
     private const val NET_ASSET = "guest/NestboxNet.apk"
     private const val NET_DIR = "root/system/priv-app/NestboxNet"
 
+    private fun romHasNet(context: Context, id: String): Boolean = try {
+        File(Vm.containerDir(context, id), "root/system/build.prop").useLines { lines ->
+            lines.any { it.trim() == "ro.nestbox.guest_net=rom" }
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     /** Installs or updates the guest's system files. Safe to call before every boot. */
     fun install(context: Context, id: String = Vm.DEFAULT_CONTAINER) {
         linkShared(context, id)
         val dir = File(Vm.containerDir(context, id), NET_DIR)
         if (!dir.parentFile!!.isDirectory) return // no guest system installed
+        if (romHasNet(context, id)) return
         val target = File(dir, "NestboxNet.apk")
         try {
             val bytes = context.assets.open(NET_ASSET).use { it.readBytes() }
