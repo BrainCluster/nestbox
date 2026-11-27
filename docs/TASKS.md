@@ -65,6 +65,17 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-26): build machine (R1)
+
+Spec: `docs/specs/rom-build.md`. **R1 done** (without Docker: the build
+machine is a rented RunPod CPU pod, itself a container, so `guest/build.sh
+setup` prepares any Ubuntu 18.04 system instead of a Dockerfile). Stock
+`aosp_arm64-eng` of `android-7.1.2_r39` builds: 49,485 steps in 21 min on
+32 vCPUs, `system.img` 1.8 GB (fingerprint
+`Android/aosp_arm64/generic_arm64:7.1.2/N2G47J/...`). Shallow checkout
+without Mac prebuilts 30 GB, `out/` 56 GB, ccache 13 GB. The source server
+rate-limits 32 parallel fetches (HTTP 429); sync uses 8 with retries.
+
 ### M5 in progress (2026-11-26): screen per virtual phone (K8)
 
 Spec: `docs/specs/display-input.md` section 10. **K8 done** (and with it

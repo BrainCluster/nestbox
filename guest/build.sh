@@ -1,0 +1,99 @@
+#!/bin/bash
+# Builds the guest ROM from AOSP (cards R1-R3). Runs on an Ubuntu 18.04
+# machine, container or pod with about 300 GB of disk (docs/specs/rom-build.md).
+#
+#   guest/build.sh setup          as root, once: packages, OpenJDK 8, repo, build user
+#   guest/build.sh sync           AOSP 7.1.2 into $AOSP (shallow, about 30 GB)
+#   guest/build.sh build [TARGET] lunch TARGET (default aosp_arm64-eng) and make
+#
+# Environment: AOSP (default /aosp), AOSP_TAG (default android-7.1.2_r39),
+# JOBS (default: number of CPUs), SYNC_JOBS (parallel downloads, default 8).
+set -euo pipefail
+
+AOSP=${AOSP:-/aosp}
+AOSP_TAG=${AOSP_TAG:-android-7.1.2_r39}
+JOBS=${JOBS:-$(nproc)}
+# Parallel downloads; the source server rate-limits more.
+SYNC_JOBS=${SYNC_JOBS:-8}
+BUILD_USER=build
+
+# Android 7.1's prebuilt flex and bison abort in other locales.
+export LC_ALL=C
+
+die() { echo "build.sh: $*" >&2; exit 1; }
+
+setup() {
+    [ "$(id -u)" = 0 ] || die "setup runs as root"
+    grep -q 'VERSION_ID="18.04"' /etc/os-release || die "setup expects Ubuntu 18.04"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    # The packages AOSP lists for Ubuntu 18.04, plus OpenJDK 8 (7.1's Jack
+    # compiler), Python 2 (7.1's build scripts) and 3.8 (the repo tool).
+    apt-get install -y --no-install-recommends \
+        git-core gnupg flex bison build-essential zip unzip curl ca-certificates \
+        zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 libncurses5 \
+        lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev \
+        libxml2-utils xsltproc fontconfig openjdk-8-jdk python python3.8 \
+        rsync bc ccache zstd m4 lzop schedtool procps file less sudo locales
+    # Jack talks to its server over TLSv1, which some OpenJDK 8 updates
+    # disable ("Communication error with Jack server (35)"). The setting can
+    # span several lines.
+    sed -i -E '/^jdk\.tls\.disabledAlgorithms=/,/[^\\]$/ s/TLSv1(\.1)?, ?//g' \
+        /etc/java-8-openjdk/security/java.security
+    curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+    chmod 755 /usr/local/bin/repo
+    id "$BUILD_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$BUILD_USER"
+    mkdir -p "$AOSP"
+    chown "$BUILD_USER:$BUILD_USER" "$AOSP"
+    # git wants to return to the current directory, which root's may not allow.
+    cd /
+    sudo -H -u "$BUILD_USER" git config --global user.name "Nestbox build"
+    sudo -H -u "$BUILD_USER" git config --global user.email "build@localhost"
+    sudo -H -u "$BUILD_USER" git config --global color.ui false
+    echo "setup done; run sync and build as $BUILD_USER"
+}
+
+sync() {
+    [ "$(id -un)" = "$BUILD_USER" ] || die "sync runs as $BUILD_USER"
+    cd "$AOSP"
+    # Without the Mac prebuilts (group "darwin"), which a Linux build never uses.
+    python3.8 /usr/local/bin/repo init -u https://android.googlesource.com/platform/manifest \
+        -b "$AOSP_TAG" --depth=1 -g default,-darwin
+    # googlesource.com answers "429 Too Many Requests" to many parallel
+    # fetches: few at a time, and failed fetches retried.
+    local attempt
+    for attempt in 1 2 3; do
+        python3.8 /usr/local/bin/repo sync -c -j"$SYNC_JOBS" --no-tags --no-clone-bundle --retry-fetches=5 \
+            && break
+        [ "$attempt" = 3 ] && die "sync failed three times; see the errors above"
+        echo "sync attempt $attempt failed; again in a minute"
+        sleep 60
+    done
+    echo "sync done: $AOSP_TAG in $AOSP ($(du -sh "$AOSP" | cut -f1))"
+}
+
+build() {
+    [ "$(id -un)" = "$BUILD_USER" ] || die "build runs as $BUILD_USER"
+    local target=${1:-aosp_arm64-eng}
+    cd "$AOSP"
+    export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache
+    prebuilts/misc/linux-x86/ccache/ccache -M 50G >/dev/null
+    # The Jack server needs more heap than its default for a full build.
+    export JACK_SERVER_VM_ARGUMENTS="-Dfile.encoding=UTF-8 -XX:+TieredCompilation -Xmx6g"
+    set +u
+    source build/envsetup.sh
+    lunch "$target"
+    set -u
+    # make installs and starts the Jack server itself (it reads the heap
+    # setting above when it starts the server).
+    local t0=$SECONDS
+    make -j"$JOBS"
+    echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
+}
+
+case "${1:-}" in
+    setup) setup ;;
+    sync) sync ;;
+    build) shift; build "$@" ;;
+    *) die "usage: build.sh setup | sync | build [TARGET]" ;;
+esac
