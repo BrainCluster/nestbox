@@ -471,7 +471,11 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
             pid: getpid(),
             tid,
             euid: 0,
-            a: [base as u64, b[1] as u64, 0, 0, 0],
+            // Through usize: on arm `base` is an i32, and an address above
+            // 2 GiB would be sign-extended. The broker then hands out buffer
+            // addresses the guest truncates, and its BC_FREE_BUFFERs never
+            // match: every receive buffer leaks.
+            a: [base as usize as u64, b[1] as u64, 0, 0, 0],
         };
         status = simple(sock as i32, &req);
     }

@@ -219,3 +219,27 @@ libc wrapper. A transaction still costs about 240 microseconds per worker
 a real kernel's, and 32-bit binder is six to seven times slower than
 64-bit. Both are runtime work, not ROM work.
 
+**32-bit binder (fixed the same day).** It was not slow, it slowed down:
+2,000 iterations ran at 5,719 per second, 40,000 at 471, while 64-bit
+stayed at about 8,600. Both ABIs made the same four shim calls per
+transaction (`nb.py guest stats` before and after a run). The cause was
+in the shim: it told the broker where the receive buffer was mapped as
+`base as u64`, and on arm `base` is an `i32`, so an address above 2 GiB
+(every 32-bit process maps it at `0xe...`) was sign-extended. The broker
+then handed out buffer addresses whose upper half the 32-bit libbinder
+drops, its `BC_FREE_BUFFER`s matched no buffer, and every receive buffer
+stayed allocated; the first-fit search over them made each transaction
+slower than the last, and a long-running 32-bit service (audioserver,
+cameraserver, mediaserver) would in the end have run out of buffer space.
+With the address zero-extended:
+
+| | before | after |
+|---|---|---|
+| 32-bit, 2 workers | 1,197 / 1,069 / 1,105 | 7,540 / 7,657 / 7,653 |
+| 64-bit, 2 workers (unchanged) | 8,866 / 8,459 / 7,997 | 8,511 / 8,242 / 8,429 |
+| 64-bit, 4 workers (unchanged) | 9,548 / 9,627 / 9,600 | 9,494 / 9,436 / 9,647 |
+
+32-bit now runs as fast at 40,000 iterations as at 2,000 (7,377 to 7,488
+per second), and its latency is 64-bit's: median 0.2 ms, 99th percentile
+1 ms. What is left for R5 is the broker round trip.
+
