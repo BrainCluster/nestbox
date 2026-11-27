@@ -69,10 +69,15 @@ object Renderer {
         }
     }
 
-    /** Loads and starts the renderer. False if this phone cannot run it. */
+    /**
+     * Loads and starts the renderer, for a guest screen of [width] x
+     * [height]. Called before each guest starts: the renderer outlives a
+     * guest, and the next one may have another screen size. False if this
+     * phone cannot run it.
+     */
     @Synchronized
     fun start(width: Int, height: Int): Boolean {
-        if (started) return true
+        if (started) return nativeStart(width, height)
         started = try {
             System.loadLibrary("nbrender")
             nativeStart(width, height)

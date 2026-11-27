@@ -119,6 +119,12 @@ public:
     // Return the emulated GPU display height in pixels.
     int getHeight() const { return m_framebufferHeight; }
 
+    // Nestbox: sets the emulated display's size, which the guest reads with
+    // rcGetFBParam when it starts. The renderer lives as long as the app's
+    // process and serves one guest after another, each with the screen
+    // size of its virtual phone (card K8).
+    void setDisplaySize(int width, int height);
+
     // Return the list of configs available from this display.
     const FbConfigList* getConfigs() const { return m_configs; }
 

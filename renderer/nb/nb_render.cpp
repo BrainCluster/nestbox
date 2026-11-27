@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "DispatchTables.h"
+#include "FrameBuffer.h"
 #include "OpenGLESDispatch/EGLDispatch.h"
 #include "RenderThread.h"
 #include "RenderWindow.h"
@@ -161,11 +162,21 @@ Java_org_nestbox_app_Renderer_nativeSetFrameCounter(JNIEnv*, jobject, jint fd, j
     return JNI_TRUE;
 }
 
-// Starts the renderer with a guest display of width x height.
+// Starts the renderer with a guest display of width x height, or, when it
+// runs already (it lives as long as the app's process), gives the next
+// guest that size: a guest reads it once, when it starts.
 JNIEXPORT jboolean JNICALL
 Java_org_nestbox_app_Renderer_nativeStart(JNIEnv*, jobject, jint width, jint height) {
     std::lock_guard<std::mutex> guard(s_stateLock);
-    if (s_window) return JNI_TRUE;
+    if (s_window) {
+        FrameBuffer* fb = FrameBuffer::getFB();
+        if (!fb) return JNI_FALSE;
+        if (fb->getWidth() != width || fb->getHeight() != height) {
+            LOGI("renderer display %dx%d -> %dx%d", fb->getWidth(), fb->getHeight(), width, height);
+            fb->setDisplaySize(width, height);
+        }
+        return JNI_TRUE;
+    }
     redirectStdio();
     set_emugl_crash_reporter(crash);
     set_emugl_logger(logLine);

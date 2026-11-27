@@ -471,6 +471,26 @@ FrameBuffer::~FrameBuffer() {
     free(m_fbImage);
 }
 
+void FrameBuffer::setDisplaySize(int width, int height)
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    if (width == m_framebufferWidth && height == m_framebufferHeight) {
+        return;
+    }
+    m_framebufferWidth = width;
+    m_framebufferHeight = height;
+    // The post callback's readback buffer has the display's size.
+    if (m_fbImage) {
+        free(m_fbImage);
+        m_fbImage = (unsigned char*)malloc(4 * width * height);
+        if (!m_fbImage) {
+            ERR("out of memory, cancelling OnPost callback");
+            m_onPost = NULL;
+            m_onPostContext = NULL;
+        }
+    }
+}
+
 void FrameBuffer::setPostCallback(OnPostFn onPost, void* onPostContext)
 {
     emugl::Mutex::AutoLock mutex(m_lock);

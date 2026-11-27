@@ -257,7 +257,13 @@ renderer.
 
 `Renderer.start(width, height)` loads `libnbrender.so` and creates the
 renderer's framebuffer (an EGL display and a pbuffer context on the
-phone's GPU) once per process. `Renderer.connect(run/gl)` starts the
+phone's GPU) once per process. It is called before every guest start,
+and when the renderer runs already it only sets the display size the next
+guest reads (`FrameBuffer::setDisplaySize`): the renderer outlives a guest,
+and the next virtual phone may have another screen size. (Until
+2026-11-27 the first guest's size stayed for the whole process, so a phone
+started after another of a different size rendered at the old size,
+stretched to the new screen.) `Renderer.connect(run/gl)` starts the
 thread that receives guest connections; each is passed to
 `nativeAddClient`, which serves it on a thread of its own until the guest
 closes it.
