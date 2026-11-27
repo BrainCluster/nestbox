@@ -5,6 +5,9 @@
 #   guest/build.sh setup          as root, once: packages, OpenJDK 8, repo, build user
 #   guest/build.sh sync           AOSP 7.1.2 into $AOSP (shallow, about 30 GB)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
+#   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
+#                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
+#                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # build first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox.
@@ -94,13 +97,29 @@ build() {
     # make installs and starts the Jack server itself (it reads the heap
     # setting above when it starts the server).
     local t0=$SECONDS
-    make -j"$JOBS"
+    # fs_config: the host tool `package` reads owners and modes from.
+    make -j"$JOBS" droid fs_config
     echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
+}
+
+package() {
+    [ "$(id -un)" = "$BUILD_USER" ] || die "package runs as $BUILD_USER"
+    local device=${1:-nbox_arm64}
+    local product=$AOSP/out/target/product/$device
+    local tool=$AOSP/out/host/linux-x86/bin/fs_config
+    local out=$AOSP/out/nestbox/$device
+    [ -f "$product/system/build.prop" ] || die "no build in $product; run build first"
+    [ -x "$tool" ] || die "no $tool; run build first"
+    rm -rf "$out"
+    python3.8 "$HERE/mkrootfs.py" "$product" "$tool" "$out"
+    zstd -q -T0 -19 --rm "$out/rootfs.tar" -o "$out/rootfs.tar.zst"
+    echo "package done: $out ($(du -h "$out/rootfs.tar.zst" | cut -f1))"
 }
 
 case "${1:-}" in
     setup) setup ;;
     sync) sync ;;
     build) shift; build "$@" ;;
-    *) die "usage: build.sh setup | sync | build [TARGET]" ;;
+    package) shift; package "$@" ;;
+    *) die "usage: build.sh setup | sync | build [TARGET] | package [DEVICE]" ;;
 esac

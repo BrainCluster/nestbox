@@ -230,6 +230,9 @@ def cmd_instrument(args) -> int:
     cmd = ["shell", "am", "instrument", "-w", "-r"]
     if args.cls:
         cmd += ["-e", "class", args.cls]
+    for kv in args.arg or []:
+        key, _, value = kv.partition("=")
+        cmd += ["-e", key, value]
     out = adb(*cmd, f"{BASE_PKG}.test/androidx.test.runner.AndroidJUnitRunner", check=False,
               timeout=args.timeout)
     # `am instrument -r` prints one status block per test start and end:
@@ -950,13 +953,38 @@ def cmd_rom_pack(args) -> int:
     import tarfile
     from compression import zstd
 
-    src = Path(args.rootfs) if args.rootfs else ROOTFS_DIR / f"rootfs-{args.api}.tar"
-    if not src.exists():
-        die(f"{src} missing; run: nb.py rootfs fetch {args.api}")
+    build = None
+    if args.from_build:
+        # Nestbox's own ROM: guest/build.sh package made the archive and
+        # rootfs.json on the build machine (rom-build.md section 5).
+        bdir = Path(args.from_build)
+        src = bdir / "rootfs.tar.zst"
+        if not src.exists() or not (bdir / "rootfs.json").exists():
+            die(f"{bdir} needs rootfs.tar.zst and rootfs.json from guest/build.sh package")
+        info = json.loads((bdir / "rootfs.json").read_text(encoding="utf-8"))
+        args.api = info["android_api"]
+        abis = info["abis"]
+        args.id = args.id or "nbox-7-1-arm64"
+        args.name = args.name or f"Android {info['android_version']} (Nestbox)"
+        day = time.strftime("%Y.%m.%d", time.gmtime(info["date_utc"]))
+        build = {"version": day, "fingerprint": info["fingerprint"],
+                 "id": info["build_id"], "type": info["build_type"], "date_utc": info["date_utc"]}
+    else:
+        src = Path(args.rootfs) if args.rootfs else ROOTFS_DIR / f"rootfs-{args.api}.tar"
+        if not src.exists():
+            die(f"{src} missing; run: nb.py rootfs fetch {args.api}")
+        abis = ["arm64-v8a"]
+        args.id = args.id or "aosp-7-1-dev"
+        args.name = args.name or "Android 7.1 (emulator image, development)"
+    # The importer's rule (rompkg.rs valid_id).
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.id):
+        die(f"bad ROM id {args.id!r}: lowercase letters, digits and -, at most 32")
     work = ROM_OUT / args.id
     work.mkdir(parents=True, exist_ok=True)
     rootfs = work / "rootfs.tar.zst"
-    if not rootfs.exists() or rootfs.stat().st_mtime < src.stat().st_mtime:
+    if src.name.endswith(".zst"):
+        shutil.copyfile(src, rootfs)
+    elif not rootfs.exists() or rootfs.stat().st_mtime < src.stat().st_mtime:
         print(f"compressing {src.name} ...")
         with open(src, "rb") as fin, zstd.open(rootfs, "wb", level=args.level) as fout:
             shutil.copyfileobj(fin, fout, 1 << 20)
@@ -969,7 +997,7 @@ def cmd_rom_pack(args) -> int:
         "id": args.id,
         "name": args.name,
         "android_api": args.api,
-        "abis": ["arm64-v8a"],
+        "abis": abis,
         "profile": ["goldfish"],
         "rootfs": {"file": "rootfs.tar.zst", "size": rootfs.stat().st_size, "sha256": h.hexdigest()},
         "init": ["/init"],
@@ -977,6 +1005,8 @@ def cmd_rom_pack(args) -> int:
         "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
         "min_app_version": 1,
     }
+    if build:
+        manifest["build"] = build
     mpath = work / "rom.json"
     mpath.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     sig = work / "rom.json.minisig"
@@ -998,6 +1028,36 @@ def cmd_rom_pack(args) -> int:
         adb("push", str(out), f"{DEVICE_TMP}/{out.name}")
         print(f"pushed to {DEVICE_TMP}/{out.name}")
     return 0
+
+
+def cmd_rom_test(args) -> int:
+    """Card R3's check: imports a package through the app (K5:
+    RomImportTest), then makes a virtual phone from it, boots it and deletes
+    it (VmJobsTest). The package is copied into the app's files for the
+    test and removed afterwards; the imported ROM stays installed."""
+    import json
+    import tarfile
+
+    pkg_file = Path(args.package)
+    with tarfile.open(pkg_file) as t:
+        rom_id = json.load(t.extractfile("rom.json"))["id"]
+    pkg = pkg_name(None)
+    staged = "rom-test.nbrom"
+    print(f"copying {pkg_file.name} ({pkg_file.stat().st_size >> 20} MiB) into the app ...")
+    adb("push", str(pkg_file), f"{DEVICE_TMP}/{staged}", capture=False)
+    sh(f"run-as {pkg} sh -c 'cat > files/{staged}' < {DEVICE_TMP}/{staged}", timeout=600)
+    sh(f"rm {DEVICE_TMP}/{staged}")
+    code = 0
+    try:
+        for cls in ("RomImportTest", "VmJobsTest"):
+            ns = argparse.Namespace(cls=f"{BASE_PKG}.{cls}", timeout=args.timeout,
+                                    arg=[f"rom_file={staged}", f"rom_id={rom_id}"])
+            code = cmd_instrument(ns)
+            if code:
+                break
+    finally:
+        sh(f"run-as {pkg} rm -f files/{staged}", check=False)
+    return code
 
 
 def cmd_rootfs_fetch(args) -> int:
@@ -1250,6 +1310,7 @@ def main() -> int:
     ins = sub.add_parser("instrument", help="app instrumentation tests; keeps the app's data")
     ins.add_argument("--class", dest="cls", help="one test class, e.g. org.nestbox.app.IpcRoundTripTest")
     ins.add_argument("--timeout", type=int, default=900)
+    ins.add_argument("--arg", action="append", metavar="KEY=VALUE", help="test argument (-e)")
     ins.set_defaults(fn=cmd_instrument)
 
     t = sub.add_parser("test")
@@ -1275,15 +1336,21 @@ def main() -> int:
 
     rm = sub.add_parser("rom")
     rmsub = rm.add_subparsers(dest="rom_cmd", required=True)
-    rp = rmsub.add_parser("pack", help="make a signed .nbrom from a rootfs tar (local use only)")
+    rp = rmsub.add_parser("pack", help="make a signed .nbrom from a ROM build or a development rootfs tar")
     rp.add_argument("--api", type=int, default=25)
     rp.add_argument("--rootfs", help="rootfs tar (default: rootfs/rootfs-<api>.tar)")
-    rp.add_argument("--id", default="aosp-7-1-dev")
-    rp.add_argument("--name", default="Android 7.1 (emulator image, development)")
+    rp.add_argument("--from-build", metavar="DIR",
+                    help="own ROM: rootfs.tar.zst and rootfs.json from guest/build.sh package")
+    rp.add_argument("--id", help="lowercase letters, digits and -, at most 32; default: nbox-7-1-arm64 (--from-build), aosp-7-1-dev")
+    rp.add_argument("--name")
     rp.add_argument("--level", type=int, default=9, help="zstd level")
     rp.add_argument("--unsigned", action="store_true")
     rp.add_argument("--push", action="store_true", help=f"copy it to {DEVICE_TMP} on the phone")
     rp.set_defaults(fn=cmd_rom_pack)
+    rt = rmsub.add_parser("test", help="import a package through the app and boot a virtual phone from it")
+    rt.add_argument("package", help=".nbrom file")
+    rt.add_argument("--timeout", type=int, default=1200)
+    rt.set_defaults(fn=cmd_rom_test)
 
     g = sub.add_parser("guest")
     gsub = g.add_subparsers(dest="guest_cmd", required=True)

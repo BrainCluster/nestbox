@@ -16,7 +16,8 @@ import java.util.concurrent.TimeUnit
  * Cards K4 and K5 against the real :vm process and files: makes a virtual
  * phone from an installed ROM (`nb.py rom pack --push`, then import it),
  * boots it, and deletes it again, checking that the delete leaves the
- * phone's shared folder alone. About a minute.
+ * phone's shared folder alone. About a minute. Uses the ROM given as the
+ * argument `rom_id` (`nb.py rom test`), else the first installed one.
  */
 @RunWith(AndroidJUnit4::class)
 class VmJobsTest {
@@ -44,7 +45,8 @@ class VmJobsTest {
 
     @Test
     fun createBootDelete() {
-        val rom = Library.roms(app.filesDir).firstOrNull()
+        val wanted = InstrumentationRegistry.getArguments().getString("rom_id")
+        val rom = Library.roms(app.filesDir).firstOrNull { wanted == null || it.id == wanted }
         assumeTrue("no ROM installed", rom != null)
         val ready = CountDownLatch(1)
         InstrumentationRegistry.getInstrumentation().runOnMainSync {

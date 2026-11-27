@@ -105,7 +105,7 @@ payload, so a refused package costs nothing.
 ```json
 {
   "version": 1,
-  "id": "aosp-7.1-arm64",
+  "id": "nbox-7-1-arm64",
   "name": "Android 7.1.2 (AOSP)",
   "android_api": 25,
   "abis": ["arm64-v8a", "armeabi-v7a"],
@@ -119,7 +119,9 @@ payload, so a refused package costs nothing.
 ```
 
 The signature covers the manifest; the manifest's `sha256` and `size`
-cover the payload. `abis` must include `arm64-v8a`.
+cover the payload. `abis` must include `arm64-v8a`. `id`: lowercase
+letters, digits and `-`, at most 32, starting with a letter or digit (it
+names the ROM's folder).
 
 ### 3.0 Keys and trust
 
@@ -149,7 +151,9 @@ processes with it.
 
 `python tools/nb.py rom pack [--push]` makes a signed package from the
 development image on the PC (local use only: the emulator image is under
-the Android SDK licence).
+the Android SDK licence); `rom pack --from-build DIR` from Nestbox's own
+ROM build (rom-build.md section 5), and `rom test` imports a package
+through the app and boots it.
 ### 3.1 Archive rules
 
 - POSIX `ustar` or `pax` format, zstd-compressed. Entry names start with `./`.
@@ -160,7 +164,8 @@ the Android SDK licence).
 - Paths containing a `..` component, or absolute names, fail the import.
 - Symlink targets may be absolute (guest namespace) or relative.
 - Extended attributes in pax headers are ignored except
-  `SCHILY.xattr.security.capability`, stored per SP4 section 7.
+  `SCHILY.xattr.security.capability`, to be stored per SP4 section 7 (not
+  read yet; Nestbox's own ROM does not write it).
 
 ### 3.2 Development images
 

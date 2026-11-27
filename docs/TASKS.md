@@ -65,6 +65,20 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): own ROM package (R3)
+
+Spec: `docs/specs/rom-build.md` section 5. **R3 done**: `guest/build.sh
+package` turns the build into `rootfs.tar.zst` + `rootfs.json` on the build
+machine without mounting (`guest/mkrootfs.py`: owners and modes from AOSP's
+`fs_config`; `/system` matches the loop-mounted `system.img`; sorted,
+fixed times). `nb.py rom pack --from-build` signs it on the PC as
+`nbox-7-1-arm64.nbrom` (316 MiB; manifest with ABIs arm64-v8a,
+armeabi-v7a, armeabi and a `build` block). `nb.py rom test` (new
+instrumented `RomImportTest`, then `VmJobsTest` with that ROM): the app
+imported it, verified, in 3.1 s, and a virtual phone made from it booted
+to `sys.boot_completed`. File capabilities are not stored (Nestbox does
+not read them). ROM ids allow no dots; `rom pack` now checks.
+
 ### M6 in progress (2026-11-27): own ROM boots (R2)
 
 Spec: `docs/specs/rom-build.md` section 4. **R2 done**: `nbox_arm64-userdebug`
@@ -657,7 +671,7 @@ New cards from this work:
 
 **R2 — `nbox_arm64` device tree** `[M]` (R1) — *done 2026-11-27* — Derived from the goldfish/ranchu emulator device: arm64 with arm32 secondary ABI, no kernel, no recovery, SELinux disabled, `fstab` empty, init `.rc` trimmed (no ueventd coldboot, no mounts). *Done when:* image boots under Nestbox to the launcher.
 
-**R3 — ROM packaging** `[S]` (R2, SP8) — Produce `tar.zst` + manifest (ownership, modes, version, ABI list) + minisign signature. *Done when:* K5 imports the package.
+**R3 — ROM packaging** `[S]` (R2, SP8) — *done 2026-11-27* — Produce `tar.zst` + manifest (ownership, modes, version, ABI list) + minisign signature. *Done when:* K5 imports the package.
 
 **R4 — Fast path: libc** `[L]` (R2, SP1) — Patch bionic syscall wrappers for path and id calls to call the shim entry table directly when the auxv tag is present. *Done when:* trap count during boot drops by >80% (measured with the shim's counters) and all suites still pass.
 

@@ -3,7 +3,9 @@
 Status: card R1 done 2026-11-26: stock `aosp_arm64-eng` builds in 21
 minutes on 32 vCPUs (30 GB of source, 56 GB `out/`, 13 GB ccache). Card R2
 done 2026-11-27: `nbox_arm64-userdebug` boots under Nestbox to the launcher
-(section 4). Code: `guest/build.sh`, `guest/device/nbox_arm64`.
+(section 4). Card R3 done 2026-11-27: the build becomes a signed `.nbrom`
+that the app imports and boots (section 5). Code: `guest/build.sh`,
+`guest/device/nbox_arm64`, `guest/mkrootfs.py`.
 
 ## 1. Build machine
 
@@ -41,10 +43,10 @@ in the tree) and a 6 GB heap for the Jack server.
 
 ## 3. What leaves the build machine
 
-Only the built system: card R3 turns it into a root file system archive,
-which is copied to the PC. The ROM is signed on the PC with `nb.py rom pack`;
-the signing key never goes to the build machine (container-layout.md
-section 3.0).
+Only the built system as a root file system archive (section 5), which is
+copied to the PC. The ROM is signed on the PC with `nb.py rom pack`; the
+signing key never goes to the build machine (container-layout.md section
+3.0).
 
 ## 4. The `nbox_arm64` device
 
@@ -97,10 +99,50 @@ the 64-bit-only SDK image never had (syscalls.md section 18), and a
 "terrible failure" about kernel wakelocks before the activity manager is
 registered, and dies.
 
-From the build to a phone, for development:
+For development the build can also go straight into the development
+container, through the phone (it loop-mounts `system.img` as root):
 
 ```
 scp <pod>:/aosp/out/target/product/nbox_arm64/{system,ramdisk}.img build/nbox/
 python tools/nb.py rootfs import build/nbox      # rootfs/rootfs-nbox-25.tar
 python tools/nb.py guest setup --rootfs nbox-25  # the development container
 ```
+
+## 5. ROM package (card R3)
+
+```
+guest/build.sh package                          # build machine: out/nestbox/nbox_arm64/
+scp <pod>:/aosp/out/nestbox/nbox_arm64/rootfs.{tar.zst,json} build/nbox/
+python tools/nb.py rom pack --from-build build/nbox   # PC: signs, build/roms/nbox-7-1-arm64.nbrom
+python tools/nb.py rom test build/roms/nbox-7-1-arm64.nbrom   # phone: import and boot through the app
+```
+
+`package` (`guest/mkrootfs.py`) writes the root file system archive of
+container-layout.md section 3.1 without mounting anything: the ramdisk
+(`root/`) with the system partition (`system/`) at `/system`, as a pax
+tar, zstd level 19 (317 MB; 12 s on 32 vCPUs). Owners, groups and modes
+come from AOSP's `fs_config` host tool (`make fs_config`, which `build`
+now includes), the table `system.img` and the ramdisk are made with: the
+archive's `/system` matches the loop-mounted `system.img` entry for entry
+(apart from ext4's `lost+found`). Every entry has the build's time and
+the entries are sorted, so the same build gives the same archive. File
+capabilities (fs_config's `capabilities=` column, e.g. surfaceflinger's
+`CAP_SYS_NICE`) are not stored: Nestbox emulates capabilities and its
+extractor does not read them.
+
+`rootfs.json` carries what the manifest takes from the build: API level,
+ABIs (`ro.product.cpu.abilist`: arm64-v8a, armeabi-v7a, armeabi),
+fingerprint, build id, type and time. `nb.py rom pack --from-build` uses
+the archive unchanged, writes `rom.json` (id `nbox-7-1-arm64`, name
+"Android 7.1.2 (Nestbox)", and a `build` object: `version` = the build
+day as `YYYY.MM.DD`, fingerprint, id, type, time), signs it with the
+project key and bundles the three.
+
+`nb.py rom test` copies the package into the app's files and runs two
+instrumented tests: `RomImportTest` imports it through the app's own path
+(`VmClient.importRom`, the `:vm` job, `nb-run rom import`) and checks that
+it is listed and verified; `VmJobsTest` then makes a virtual phone from
+it, boots it until `sys.boot_completed` through `VmService` and deletes
+it. Result 2026-11-27: 316 MiB imported in 3.1 s, both tests pass. The
+ROM stays installed.
+
