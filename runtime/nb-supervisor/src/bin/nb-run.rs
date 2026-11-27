@@ -492,6 +492,13 @@ mod android {
         if boot {
             // Returns in the child only; the parent stays as supervisor.
             nb_supervisor::broker::supervise(&dir, trace_binder, gpu, display)?;
+            // Syscall statistics of this boot (card R4): every guest
+            // process maps the file and adds to it.
+            let stats = dir.join("run").join(nb_abi::STATS_FILE);
+            let mut page = vec![0u8; nb_abi::STATS_SIZE];
+            page[..4].copy_from_slice(&nb_abi::STATS_MAGIC.to_le_bytes());
+            page[4..8].copy_from_slice(&nb_abi::STATS_VERSION.to_le_bytes());
+            ctx(fs::write(&stats, page), "write", &stats)?;
         }
 
         // The loaders live next to this program in nativeLibraryDir. In shell

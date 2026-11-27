@@ -10,7 +10,8 @@
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # build first copies Nestbox's device tree (guest/device next to this
-# script) into $AOSP/device/nestbox.
+# script) into $AOSP/device/nestbox and applies Nestbox's changes to AOSP
+# projects (guest/patches: the bionic fast path, card R4).
 #
 # Environment: AOSP (default /aosp), AOSP_TAG (default android-7.1.2_r39),
 # JOBS (default: number of CPUs), SYNC_JOBS (parallel downloads, default 8).
@@ -79,12 +80,29 @@ sync() {
     echo "sync done: $AOSP_TAG in $AOSP ($(du -sh "$AOSP" | cut -f1))"
 }
 
+# Nestbox's changes to AOSP's own projects, on a clean copy of the files
+# they touch, so that a changed patch never stacks on an older one.
+patches() {
+    local bionic=$AOSP/bionic
+    git -C "$bionic" checkout -q -- libc/arch-arm64/syscalls libc/arch-arm/syscalls
+    rm -f "$bionic"/libc/arch-arm64/syscalls/__nb_svc.S "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
+    python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
+    # The emulator's /dev/eac audio HAL plays at 44100 Hz; Nestbox's sound
+    # path runs at 48000 (docs/specs/audio.md), so a 440 Hz tone came out at
+    # 478 Hz. Card R6 replaces the HAL.
+    local hal=$AOSP/device/generic/goldfish/audio/audio_hw.c
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- audio/audio_hw.c
+    sed -i 's/^#define OUT_SAMPLING_RATE 44100$/#define OUT_SAMPLING_RATE 48000/' "$hal"
+    grep -q '^#define OUT_SAMPLING_RATE 48000$' "$hal" || die "audio HAL patch did not apply"
+}
+
 build() {
     [ "$(id -un)" = "$BUILD_USER" ] || die "build runs as $BUILD_USER"
     local target=${1:-nbox_arm64-userdebug}
     [ -d "$HERE/device" ] || die "no device tree at $HERE/device"
     mkdir -p "$AOSP/device/nestbox"
     rsync -a --delete "$HERE/device/" "$AOSP/device/nestbox/"
+    patches
     cd "$AOSP"
     export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache
     prebuilts/misc/linux-x86/ccache/ccache -M 50G >/dev/null

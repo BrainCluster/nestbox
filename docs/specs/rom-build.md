@@ -4,8 +4,9 @@ Status: card R1 done 2026-11-26: stock `aosp_arm64-eng` builds in 21
 minutes on 32 vCPUs (30 GB of source, 56 GB `out/`, 13 GB ccache). Card R2
 done 2026-11-27: `nbox_arm64-userdebug` boots under Nestbox to the launcher
 (section 4). Card R3 done 2026-11-27: the build becomes a signed `.nbrom`
-that the app imports and boots (section 5). Code: `guest/build.sh`,
-`guest/device/nbox_arm64`, `guest/mkrootfs.py`.
+that the app imports and boots (section 5). Card R4 done 2026-11-27: libc calls the shim directly instead
+of trapping (section 6). Code: `guest/build.sh`, `guest/device/nbox_arm64`,
+`guest/mkrootfs.py`, `guest/patches`.
 
 ## 1. Build machine
 
@@ -69,6 +70,8 @@ framebuffer), so the emulator's HALs work unchanged.
 | Variant | `eng` | `userdebug`, framework compiled ahead of time |
 | Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images |
 | Settings overlay | no lock screen, keyboard with hardware keyboard | the same |
+| Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | the HAL patched to 48000 Hz (build.sh) and an `audio_policy.conf` asking for it: Nestbox's sound path runs at 48000 (audio.md) |
+| libc | traps into the kernel | the Nestbox fast path (section 6) |
 
 Still the same as the emulator, for card R7: telephony (emulated in Java,
 `ro.radio.noril`), Bluetooth, the camera and GPS HALs, `adbd` (it would
@@ -145,4 +148,47 @@ it is listed and verified; `VmJobsTest` then makes a virtual phone from
 it, boots it until `sys.boot_completed` through `VmService` and deletes
 it. Result 2026-11-27: 316 MiB imported in 3.1 s, both tests pass. The
 ROM stays installed.
+
+## 6. Fast path in libc (card R4)
+
+`build.sh build` first applies Nestbox's changes to AOSP projects
+(`patches`, on a clean copy of the files each time):
+`guest/patches/bionic/fastpath.py` adds `__nb_svc` to libc's generated
+syscall wrappers for arm64 and arm (`__nb_svc_arm64.S`, `__nb_svc_arm.S`)
+and makes 49 (arm64) and 51 (arm) wrappers call it instead of `svc #0` /
+`swi #0`. The wrappers are linked into `libc.so`, the dynamic linker and
+static programs such as `init`, so all of them take the fast path.
+
+`__nb_svc` gets the number (x8 / r7) and the arguments (x0-x5 / r0-r5).
+The first time in a process it looks for the shim's entry table at
+`ZONE_BASE + 0x40_0000` with `mincore` (works before libc is set up, and an
+unmapped address is an error, not a fault) and checks its magic. With a
+table it calls the table's `syscall(nr, &args)`, which runs the shim's
+dispatcher on a handler stack as a trap would; without one it makes the
+syscall. The result is the raw one, so the wrappers' error handling is
+unchanged, and the ROM still runs where there is no Nestbox.
+
+The wrappers: every call Nestbox always traps (`TRAPS_A64`, `TRAPS_A32`:
+path, metadata, xattr, id, socket-address and signal calls, `close`),
+plus `ioctl` and `mmap`, which the filter traps only for some arguments;
+the dispatcher passes the others through. Process control (`execve`,
+`clone`, `exit`, `kill`, `prctl`, the `set*id` calls, `capset`,
+`unshare`, `brk`, ...) and `socket` keep trapping: their handlers rely on
+the filter's choice, or they are rare.
+
+Result, the same ROM with and without the patch, 120 s boots in the
+development container (`nb.py guest stats`, the container-wide counters
+of address-space.md section 2):
+
+| | traps | through the entry table |
+|---|---|---|
+| without (R3 build) | 143,465 to 152,829 | 0 |
+| with | 1,862 to 2,115 | 170,000 to 270,000 |
+
+98.7% fewer traps; what is left is `prctl`, `execve`, `brk` and the
+`set*id` calls. The boot time does not change measurably
+(`boot_progress_start` to `enable_screen`: 7.2 to 7.5 s either way), and
+20 runs of `ls -lR /system` take 1.97 s instead of 2.03 s: on this phone a
+trap costs a few microseconds, small next to the shim's path translation
+and metadata work. All guest suites pass as before.
 

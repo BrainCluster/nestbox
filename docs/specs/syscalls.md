@@ -495,3 +495,15 @@ services). What running them took:
   the 32-bit ART heap.
 - The old `sigaction` call (section 10).
 
+## 19. The entry table (M6, card R4)
+
+Calls through the entry table (address-space.md section 6) reach the same
+dispatcher with `uc` NULL. Nestbox's libc sends it the always-trapped
+calls plus every `ioctl` and `mmap`, so the dispatcher also sees calls the
+filter would have let through: `ioctl` goes to the binder emulation only
+for binder's request type (`'b'`), and any other request not handled by
+ashmem, framebuffer or input is made unchanged; `mmap` was already passed
+through unless it maps the binder device. Calls whose handlers assume the
+filter's selection (`prctl`, `kill`, `socket`) are not sent through the
+table.
+

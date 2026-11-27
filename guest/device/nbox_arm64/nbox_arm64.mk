@@ -46,6 +46,7 @@ LOCAL_PATH := device/nestbox/nbox_arm64
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \
     $(LOCAL_PATH)/fstab.ranchu:root/fstab.ranchu \
+    $(LOCAL_PATH)/audio_policy.conf:system/etc/audio_policy.conf \
     device/generic/goldfish/ueventd.ranchu.rc:root/ueventd.ranchu.rc \
     device/generic/goldfish/data/etc/apns-conf.xml:system/etc/apns-conf.xml \
     device/generic/goldfish/camera/media_profiles.xml:system/etc/media_profiles.xml \

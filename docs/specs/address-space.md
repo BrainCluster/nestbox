@@ -36,9 +36,14 @@ existing `-nostdlib -nostartfiles -static -no-pie`.
 | `0x00_0000` | up to 4 MiB | loader + shim text, rodata, data, bss (from the ELF) | as linked |
 | `0x40_0000` | 64 KiB | **entry table** (section 6) | R |
 | `0x80_0000` | 1 MiB | **process state** (section 4) | RW |
-| `0x90_0000` | 7 MiB | reserved | unmapped |
+| `0x90_0000` | 20 KiB | **statistics**: `<sock_dir>/stats` mapped shared (`nb_abi::Stats`) | RW, shared |
+| `0x90_5000` | rest | reserved | unmapped |
 
-The entry table is not mapped yet; it arrives with the fast-path cards (R4, R5).
+The loader maps the entry table (card R4) and the statistics page before
+the guest runs. The statistics are the whole container's: per ABI and
+syscall number, how many calls reached the shim through a trap and how
+many through the entry table, added to atomically by every process;
+`nb-run run --boot` zeroes the file, `nb.py guest stats` reads it.
 
 Areas other than the ELF image are mapped by the loader with
 `MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS` before anything else. If
@@ -191,9 +196,12 @@ struct EntryTable {
 }
 ```
 
-`syscall` enters the same dispatcher as the `SIGSYS` handler. Patched guest
-libraries (cards R4, R5) call it instead of trapping. More entries may be
-appended; `count` tells the guest how many exist.
+`syscall` enters the same dispatcher as the `SIGSYS` handler, on a stack
+from the same pool, with no signal frame. Patched guest libraries (cards
+R4, R5; rom-build.md section 6) call it instead of trapping; Nestbox's own
+libc finds the table by probing its address with `mincore` and checking
+`magic`. More entries may be appended; `count` tells the guest how many
+exist.
 
 ## 7. Scripts
 

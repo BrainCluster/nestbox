@@ -8,8 +8,9 @@ use crate::sys;
 use crate::sys::*;
 use crate::trap;
 use nb_abi::{
-    AT_FLAGS_NESTBOX, PATH_MAX, ProcState, STATE_AREA_SIZE, STATE_MAGIC, STATE_OFFSET,
-    STATE_VERSION, ZONE_BASE, nr,
+    AT_FLAGS_NESTBOX, ENTRY_MAGIC, ENTRY_TABLE_OFFSET, ENTRY_TABLE_SIZE, ENTRY_VERSION, EntryTable,
+    PATH_MAX, ProcState, STATE_AREA_SIZE, STATE_MAGIC, STATE_OFFSET, STATE_VERSION, STATS_FILE,
+    STATS_OFFSET, STATS_SIZE, ZONE_BASE, nr,
 };
 
 const PAGE: usize = 4096;
@@ -283,6 +284,71 @@ fn load_state(fd: i32) {
     }
 }
 
+/// Maps the entry table (address-space.md section 6), read-only, before the
+/// guest runs: patched guest libraries find it through `AT_FLAGS`.
+fn map_entry_table() {
+    let addr = ZONE_BASE + ENTRY_TABLE_OFFSET;
+    // SAFETY: the reserved, unused entry table area of the zone.
+    let r = unsafe {
+        mmap(
+            addr,
+            ENTRY_TABLE_SIZE,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        )
+    };
+    if r as usize != addr {
+        die(b"cannot map the entry table", 126);
+    }
+    // SAFETY: the page was just mapped writable.
+    unsafe {
+        (addr as *mut EntryTable).write(EntryTable {
+            magic: ENTRY_MAGIC,
+            version: ENTRY_VERSION,
+            count: 1,
+            _pad: 0,
+            syscall: trap::entry_syscall as *const () as usize,
+        });
+        sys!(nr::MPROTECT, addr, ENTRY_TABLE_SIZE, PROT_READ);
+    }
+}
+
+/// Maps the container's shared statistics page (`<sock_dir>/stats`, card
+/// R4). Without the file (a container from before it) nothing is counted.
+fn map_stats() {
+    let dir = st().sock_dir.as_bytes();
+    let mut path = [0u8; 300];
+    let name = STATS_FILE.as_bytes();
+    if dir.len() + 1 + name.len() >= path.len() {
+        return;
+    }
+    path[..dir.len()].copy_from_slice(dir);
+    path[dir.len()] = b'/';
+    path[dir.len() + 1..dir.len() + 1 + name.len()].copy_from_slice(name);
+    // SAFETY: NUL-terminated path; the stats area of the zone is unused.
+    unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, path.as_ptr(), O_RDWR | O_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        let addr = ZONE_BASE + STATS_OFFSET;
+        let r = mmap(
+            addr,
+            STATS_SIZE,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED | MAP_FIXED_NOREPLACE,
+            fd as i32,
+            0,
+        );
+        sys!(nr::CLOSE, fd);
+        if r as usize == addr {
+            trap::STATS_MAPPED.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// Entry point called from `_start` with the kernel-provided stack pointer.
 ///
 /// # Safety
@@ -319,6 +385,8 @@ pub unsafe fn loader_main(sp: *mut usize) -> ! {
         load_state(fd);
         sys!(nr::UMASK, 0); // SP4 section 3: the guest's umask is emulated
 
+        map_entry_table();
+        map_stats();
         trap::init_pool();
         if trap::install_handler() < 0 {
             die(b"cannot install the SIGSYS handler", 126);

@@ -21,7 +21,10 @@ the first library's path to the second, so the guest loads it under the
 name its `ro.hardware.audio.primary` asks for. Nestbox's own ROM
 (`nbox_arm64`, AOSP 7.1.2) ships the `/dev/eac` HAL itself as
 `audio.primary.goldfish`; the binding is skipped there because the image has
-no `goldfish_legacy` library.
+no `goldfish_legacy` library. That HAL plays at a fixed 44100 Hz, which
+Nestbox would play 9% high (a 440 Hz tone at 478 Hz); the ROM patches it
+to 48000 Hz and ships an `audio_policy.conf` asking for that rate
+(rom-build.md section 4).
 
 ## 2. `/dev/eac`
 

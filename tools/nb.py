@@ -789,6 +789,62 @@ def cmd_guest_audiotest(_args) -> int:
     return 0 if okc == len(results) else 1
 
 
+def syscall_names(abi: str) -> dict[int, str]:
+    """Number to name, from runtime/nb-abi's tables (first name wins)."""
+    src = (RUNTIME / "nb-abi" / "src" / ("nr_arm64.rs" if abi == "arm64" else "nr_arm.rs")).read_text()
+    names: dict[int, str] = {}
+    for m in re.finditer(r"pub const (\w+): u32 = (\d+);", src):
+        names.setdefault(int(m.group(2)), m.group(1).lower())
+    return names
+
+
+def read_stats(container: str) -> dict[str, list[tuple[int, int]]] | None:
+    """The container's syscall statistics (card R4, nb_abi::Stats): for
+    "trap"/"fast" x "arm64"/"arm32", (count, nr) pairs, largest first."""
+    pkg = pkg_name(None)
+    tmp = f"{DEVICE_TMP}/stats.bin"
+    sh(f"run-as {pkg} cat files/containers/{container}/run/stats > {tmp}", check=False)
+    local = ROOT / "build" / "stats.bin"
+    local.parent.mkdir(exist_ok=True)
+    local.unlink(missing_ok=True)
+    adb("pull", tmp, str(local), check=False)
+    sh(f"rm -f {tmp}", check=False)
+    if not local.exists() or local.stat().st_size < 16:
+        return None
+    raw = local.read_bytes()
+    local.unlink()
+    magic, version = struct.unpack_from("<II", raw)
+    if magic != 0x4E425354 or version != 1:
+        return None
+    n = 512
+    out = {}
+    for k, kind in enumerate(("trap", "fast")):
+        for a, abi in enumerate(("arm64", "arm32")):
+            off = 16 + (k * 2 + a) * n * 8
+            vals = struct.unpack_from(f"<{n}Q", raw, off)
+            out[f"{kind} {abi}"] = sorted(((v, i) for i, v in enumerate(vals) if v), reverse=True)
+    return out
+
+
+def cmd_guest_stats(args) -> int:
+    """Syscalls that reached the shim since the container's boot (card R4):
+    traps and entry-table calls, by ABI, the most frequent first."""
+    st = read_stats(args.container)
+    if st is None:
+        die("no statistics: boot the container with this version of the runtime")
+    for key, rows in st.items():
+        total = sum(v for v, _ in rows)
+        names = syscall_names(key.split()[1])
+        print(f"{key}: {total}")
+        for v, i in rows[:args.top]:
+            print(f"  {v:9d} {100 * v / max(1, total):5.1f}%  {names.get(i, str(i))}")
+    traps = sum(v for k, rows in st.items() if k.startswith("trap") for v, _ in rows)
+    fast = sum(v for k, rows in st.items() if k.startswith("fast") for v, _ in rows)
+    print(f"=== guest stats: {traps} traps, {fast} fast calls"
+          f" ({100 * fast / max(1, traps + fast):.1f}% of shim calls without a trap)")
+    return 0
+
+
 def cmd_guest_keytest(_args) -> int:
     """Card X3 against a running guest with testapps/hello installed (run
     installtest first): types into a guest text field through the keyboard,
@@ -1090,10 +1146,20 @@ def cmd_rootfs_fetch(args) -> int:
 
 
 def cmd_rootfs_import(args) -> int:
-    """Turns a ROM build's system.img and ramdisk.img (from
-    out/target/product/<device> on the build machine) into
-    rootfs/rootfs-<name>.tar, the same way as `rootfs fetch`."""
+    """Turns a ROM build into rootfs/rootfs-<name>.tar on the PC and the
+    phone: from rootfs.tar.zst (guest/build.sh package) when DIR has it,
+    else from system.img and ramdisk.img through the phone, the same way
+    as `rootfs fetch`."""
     img_dir = Path(args.dir)
+    if (img_dir / "rootfs.tar.zst").exists():
+        from compression import zstd
+        out = ROOTFS_DIR / f"rootfs-{args.name}.tar"
+        ROOTFS_DIR.mkdir(parents=True, exist_ok=True)
+        with zstd.open(img_dir / "rootfs.tar.zst") as fin, open(out, "wb") as fout:
+            shutil.copyfileobj(fin, fout, 1 << 22)
+        write_manifest(out)
+        adb("push", str(out), f"{DEVICE_TMP}/rootfs-{args.name}.tar", capture=False)
+        return 0
     for f in ("system.img", "ramdisk.img"):
         if not (img_dir / f).exists():
             die(f"{img_dir / f} missing")
@@ -1329,8 +1395,8 @@ def main() -> int:
     f = rfsub.add_parser("fetch")
     f.add_argument("api")
     f.set_defaults(fn=cmd_rootfs_fetch)
-    ri = rfsub.add_parser("import", help="rootfs tar from a ROM build's system.img and ramdisk.img")
-    ri.add_argument("dir", help="directory with system.img and ramdisk.img")
+    ri = rfsub.add_parser("import", help="rootfs tar from a ROM build (rootfs.tar.zst, or system.img and ramdisk.img)")
+    ri.add_argument("dir", help="directory with rootfs.tar.zst (build.sh package), or system.img and ramdisk.img")
     ri.add_argument("--name", default="nbox-25", help="result: rootfs/rootfs-<name>.tar")
     ri.set_defaults(fn=cmd_rootfs_import)
 
@@ -1401,6 +1467,10 @@ def main() -> int:
     gb.add_argument("--display", metavar="WxH@DPI", help="the guest's screen, e.g. 1080x1920@420 (card K8)")
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("displaytest").set_defaults(fn=cmd_guest_displaytest)
+    gstat = gsub.add_parser("stats", help="syscalls that reached the shim since boot (traps, fast calls)")
+    gstat.add_argument("--container", default="main")
+    gstat.add_argument("--top", type=int, default=25)
+    gstat.set_defaults(fn=cmd_guest_stats)
     gsub.add_parser("sh").set_defaults(fn=cmd_guest_sh)
 
     sub.add_parser("licences", help="regenerate the app's licences screen data").set_defaults(fn=cmd_licences)

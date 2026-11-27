@@ -589,6 +589,62 @@ unsafe extern "C" fn run_call(c: *mut Call) {
     unsafe { (*c).ret = dispatch((*c).n, &(*c).args, (*c).uc) };
 }
 
+/// Whether `<sock_dir>/stats` is mapped in this process (the loader sets it).
+pub static STATS_MAPPED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+const ABI_INDEX: usize = if cfg!(target_arch = "arm") { 1 } else { 0 };
+
+/// Adds one to the container's statistics (card R4): a trap (`fast` false)
+/// or an entry-table call.
+fn count(n: usize, fast: bool) {
+    if n >= nb_abi::STATS_NR || !STATS_MAPPED.load(Ordering::Relaxed) {
+        return;
+    }
+    let s = (nb_abi::ZONE_BASE + nb_abi::STATS_OFFSET) as *mut nb_abi::Stats;
+    // SAFETY: the page is mapped (STATS_MAPPED) and shared; u64 counters are
+    // naturally aligned, and every writer uses atomic adds.
+    unsafe {
+        let slot = if fast {
+            &raw mut (*s).fast[ABI_INDEX][n]
+        } else {
+            &raw mut (*s).traps[ABI_INDEX][n]
+        };
+        AtomicU64::from_ptr(slot).fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The entry table's `syscall` (address-space.md section 6): patched guest
+/// libraries call it instead of trapping (card R4). Runs the dispatcher on
+/// a handler stack from the pool, as a trap does, so a call from a small
+/// signal stack does not overflow it.
+///
+/// # Safety
+/// `args` points to six words; pointers among them follow the syscall's
+/// contract.
+pub unsafe extern "C" fn entry_syscall(n: usize, args: *const [usize; 6]) -> isize {
+    count(n, true);
+    // SAFETY: caller contract.
+    let mut call = Call {
+        n: n as u32,
+        args: unsafe { *args },
+        uc: core::ptr::null_mut(),
+        ret: 0,
+    };
+    // SAFETY: as in on_sigsys.
+    unsafe {
+        match claim_slot() {
+            Some(i) => {
+                let top = POOL_BASE.load(Ordering::Relaxed) + (i + 1) * SLOT_SIZE;
+                nb_on_stack(run_call, &mut call, top);
+                release_slot(i);
+            }
+            None => run_call(&mut call),
+        }
+    }
+    call.ret
+}
+
 unsafe extern "C" fn on_sigsys(_sig: i32, info: *mut i32, uc: *mut u8) {
     // SAFETY: the kernel passes valid siginfo and ucontext pointers to an
     // SA_SIGINFO handler; register slots are word-aligned.
@@ -597,6 +653,7 @@ unsafe extern "C" fn on_sigsys(_sig: i32, info: *mut i32, uc: *mut u8) {
             return; // a stray kill(SIGSYS); ignore
         }
         let regs = uc.add(UC_REGS).cast::<usize>();
+        count(*regs.add(REG_NR), false);
         let mut call = Call {
             n: *regs.add(REG_NR) as u32,
             args: [
@@ -832,11 +889,14 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             }
             nr::SENDTO => flat(net::with_addr(n, a, 4)),
             // Trapped by request number: 'b' is binder, 'w' is ashmem,
-            // 'F' is the framebuffer.
+            // 'F' is the framebuffer, 'E' input.
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x77 => ashmem::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x46 => fbdev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x45 => crate::dev::ioctl(a),
-            nr::IOCTL => binder::ioctl(a),
+            nr::IOCTL if (a[1] >> 8) & 0xff == 0x62 => binder::ioctl(a),
+            // Any other request: only through the entry table (card R4),
+            // which sends every ioctl here.
+            nr::IOCTL => raw(nr::IOCTL as usize, a),
             nr::MMAP2 => binder::mmap(n, a),
             nr::CLOSE => binder::close_hook(a),
             nr::TIMERFD_CREATE | nr::TIMER_CREATE => {

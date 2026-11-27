@@ -41,6 +41,47 @@ pub const STATE_AREA_SIZE: usize = 0x10_0000;
 /// guest libraries can detect the entry table.
 pub const AT_FLAGS_NESTBOX: usize = 0x6E62;
 
+/// The entry table at `ZONE_BASE + ENTRY_TABLE_OFFSET` (address-space.md
+/// section 6), read-only. Patched guest libraries (card R4) call `syscall`
+/// instead of trapping. The same layout on both ABIs up to `syscall`, whose
+/// width is the process's.
+#[repr(C)]
+pub struct EntryTable {
+    pub magic: u32,
+    pub version: u32,
+    /// Entries after the header; 1: `syscall`.
+    pub count: u32,
+    pub _pad: u32,
+    /// `extern "C" fn(nr: usize, args: *const [usize; 6]) -> isize`,
+    /// -errno on failure. Enters the same dispatcher as a trap.
+    pub syscall: usize,
+}
+pub const ENTRY_MAGIC: u32 = 0x4E42_4554; // "NBET"
+pub const ENTRY_VERSION: u32 = 1;
+
+/// Syscall statistics of the whole container (card R4): `<sock_dir>/stats`,
+/// shared by every guest process at `ZONE_BASE + STATS_OFFSET`, zeroed at
+/// each boot. Counters are added to atomically; `nb.py guest stats` reads
+/// them.
+#[repr(C)]
+pub struct Stats {
+    pub magic: u32,
+    pub version: u32,
+    pub _pad: [u32; 2],
+    /// Syscalls that reached the shim through a trap, by ABI (0 arm64,
+    /// 1 arm32) and number.
+    pub traps: [[u64; STATS_NR]; 2],
+    /// Syscalls that reached it through the entry table.
+    pub fast: [[u64; STATS_NR]; 2],
+}
+pub const STATS_NR: usize = 512;
+pub const STATS_MAGIC: u32 = 0x4E42_5354; // "NBST"
+pub const STATS_VERSION: u32 = 1;
+pub const STATS_OFFSET: usize = 0x90_0000;
+pub const STATS_SIZE: usize = (core::mem::size_of::<Stats>() + 4095) & !4095;
+pub const STATS_FILE: &str = "stats";
+const _: () = assert!(STATS_OFFSET + STATS_SIZE <= ZONE_SIZE as usize);
+
 // ---------------------------------------------------------------------------
 // errno values (identical on arm and arm64)
 // ---------------------------------------------------------------------------

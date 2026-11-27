@@ -65,6 +65,22 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): libc fast path (R4)
+
+Spec: `docs/specs/rom-build.md` section 6. **R4 done**: the shim maps the
+entry table and a container-wide statistics page (`nb.py guest stats`);
+`guest/patches/bionic` makes 49/51 libc syscall wrappers (arm64/arm: every
+always-trapped call plus `ioctl` and `mmap`) call the table instead of
+trapping, found with `mincore` so the ROM still runs without Nestbox; they
+are in libc, the linker and static `init`. Traps in a 120 s boot: 143,465
+to 152,829 before, 1,862 to 2,115 after (98.7% fewer; the rest is
+process control). Boot time unchanged within noise, `ls -lR` 3% faster:
+traps cost a few microseconds here. All suites pass (keytest's clipboard
+still R7), in software and GPU mode, and on the SDK image. Found on the
+way: the ROM's audio HAL played at 44100 Hz (a 440 Hz tone at 478 Hz in
+GPU mode); now patched to 48000 with an `audio_policy.conf`. `nb.py rootfs
+import` takes `build.sh package`'s `rootfs.tar.zst`.
+
 ### M6 in progress (2026-11-27): own ROM package (R3)
 
 Spec: `docs/specs/rom-build.md` section 5. **R3 done**: `guest/build.sh
@@ -673,7 +689,7 @@ New cards from this work:
 
 **R3 — ROM packaging** `[S]` (R2, SP8) — *done 2026-11-27* — Produce `tar.zst` + manifest (ownership, modes, version, ABI list) + minisign signature. *Done when:* K5 imports the package.
 
-**R4 — Fast path: libc** `[L]` (R2, SP1) — Patch bionic syscall wrappers for path and id calls to call the shim entry table directly when the auxv tag is present. *Done when:* trap count during boot drops by >80% (measured with the shim's counters) and all suites still pass.
+**R4 — Fast path: libc** `[L]` (R2, SP1) — *done 2026-11-27* — Patch bionic syscall wrappers for path and id calls to call the shim entry table directly when the auxv tag is present. *Done when:* trap count during boot drops by >80% (measured with the shim's counters) and all suites still pass.
 
 **R5 — Fast path: binder and ashmem** `[L]` (R4) — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
 
