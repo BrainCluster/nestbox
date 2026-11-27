@@ -155,6 +155,11 @@ struct Thread {
     need_return: bool,
     stack: Option<Id>,
     todo: VecDeque<Work>,
+    /// `todo` holds work that wakes the thread (the driver's
+    /// `process_todo`): false while it holds only deferred work, the
+    /// `BR_TRANSACTION_COMPLETE` of a synchronous call, which is delivered
+    /// with the reply instead of in a read of its own.
+    process_todo: bool,
     return_error: u32,
     return_error2: u32,
     pending: Option<Pending>,
@@ -480,7 +485,7 @@ impl<F> Binder<F> {
                 || pr
                     .threads
                     .values()
-                    .any(|t| t.pending.is_none() && (!t.todo.is_empty() || t.return_error != BR_OK))
+                    .any(|t| t.pending.is_none() && (t.process_todo || t.return_error != BR_OK))
         })
     }
 
@@ -503,6 +508,7 @@ impl<F> Binder<F> {
             need_return: true,
             stack: None,
             todo: VecDeque::new(),
+            process_todo: false,
             return_error: BR_OK,
             return_error2: BR_OK,
             pending: None,
@@ -543,6 +549,11 @@ impl<F> Binder<F> {
         if let Some(q) = self.list(l) {
             q.push_back(w);
         }
+        if let ListId::Thread(p, t) = l
+            && let Some(th) = self.th_opt((p, t))
+        {
+            th.process_todo = true;
+        }
         match l {
             ListId::Thread(p, _) | ListId::Proc(p) => {
                 self.mark(p);
@@ -551,9 +562,23 @@ impl<F> Binder<F> {
         }
     }
 
+    /// Appends work to a thread's list without waking it
+    /// (binder_enqueue_deferred_thread_work_ilocked).
+    fn push_deferred(&mut self, p: ProcId, tid: i32, w: Work) {
+        if let Some(th) = self.th_opt((p, tid)) {
+            th.todo.push_back(w);
+        }
+    }
+
     fn unqueue(&mut self, l: ListId, w: Work) {
         if let Some(q) = self.list(l) {
             q.retain(|x| *x != w);
+        }
+        if let ListId::Thread(p, t) = l
+            && let Some(th) = self.th_opt((p, t))
+            && th.todo.is_empty()
+        {
+            th.process_todo = false;
         }
     }
 
@@ -1171,7 +1196,13 @@ impl<F> Binder<F> {
                 }
             }
             self.push(list, Work::Txn(id));
-            self.push(ListId::Thread(p, tid), Work::TxnComplete);
+            if reply || oneway {
+                self.push(ListId::Thread(p, tid), Work::TxnComplete);
+            } else {
+                // The caller learns of it together with the reply: one
+                // read instead of two (Linux 4.14 and later).
+                self.push_deferred(p, tid, Work::TxnComplete);
+            }
             Ok(())
         };
 
@@ -1385,8 +1416,14 @@ impl<F> Binder<F> {
             let pr = self.procs.get_mut(&p).expect("proc exists");
             let proc_todo = !pr.todo.is_empty();
             let th = pr.threads.get_mut(&tid).expect("thread exists");
+            if th.todo.is_empty() {
+                th.process_todo = false;
+            }
             let proc_work = th.stack.is_none() && th.todo.is_empty();
             if th.return_error != BR_OK && out.len() + 4 <= avail {
+                // Deferred work queued before the error goes out with the
+                // next read.
+                th.process_todo |= !th.todo.is_empty();
                 if th.return_error2 != BR_OK {
                     out.extend_from_slice(&th.return_error2.to_le_bytes());
                     th.return_error2 = BR_OK;
@@ -1401,7 +1438,7 @@ impl<F> Binder<F> {
                 || if proc_work {
                     proc_todo
                 } else {
-                    !th.todo.is_empty()
+                    th.process_todo
                 };
             if !has_work {
                 return Read::Block(proc_work);
@@ -1551,6 +1588,11 @@ impl<F> Binder<F> {
         }
         // Ask for another pool thread when none is left idle.
         let pr = self.procs.get_mut(&p).unwrap();
+        if let Some(th) = pr.threads.get_mut(&tid)
+            && th.todo.is_empty()
+        {
+            th.process_todo = false;
+        }
         let looper = pr.threads[&tid].looper & (LOOPER_REGISTERED | LOOPER_ENTERED) != 0;
         if first
             && pr.requested_threads + pr.ready_threads == 0

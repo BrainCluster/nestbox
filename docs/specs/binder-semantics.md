@@ -26,6 +26,11 @@ for any behaviour not spelled out here:
 When porting a later Android version, diff its kernel's driver against 3.18
 and apply the differences here.
 
+One later change is already in: the deferred `BR_TRANSACTION_COMPLETE` of
+Linux 4.14 (`binder_enqueue_deferred_thread_work_ilocked`, the thread's
+`process_todo`), section 5. Android 7.1's libbinder handles it, as every
+libbinder does on current kernels.
+
 ## 2. Interface of the crate
 
 `Binder<F>` is pure logic. `F` is whatever stands for a descriptor in transit
@@ -117,7 +122,14 @@ is a looper thread.
   `BR_DEAD_REPLY`; if it was a reply that failed, the replier reads
   `BR_TRANSACTION_COMPLETE` and the original caller reads the error.
 - The sender always gets `BR_TRANSACTION_COMPLETE` once the transaction is
-  queued; a synchronous caller then waits for `BR_REPLY`.
+  queued. For a one-way call and a reply it wakes the sender like any work.
+  For a synchronous call it is **deferred**: queued without making the
+  thread's list readable (`process_todo` stays false), so the caller's read
+  waits and returns it together with `BR_REPLY`, or with anything else that
+  arrives first, such as a nested call. A synchronous call costs the caller
+  one ioctl instead of two; the first ioctl of a new thread still returns at
+  once (`need_return`). A return error makes deferred work visible again, so
+  it is never stranded.
 
 Scheduling priority inheritance (`binder_set_nice`) is not implemented.
 
@@ -151,7 +163,8 @@ answered with `BR_DEAD_BINDER` at once. The `BC_DEAD_BINDER_DONE` /
 ## 7. poll
 
 `poll_ready(proc)` is true while the process's todo list is not empty, or a
-thread that is not waiting in a read has work or a return error queued. After
+thread that is not waiting in a read has work that wakes it
+(`process_todo`) or a return error queued. After
 each request the broker compares it with the eventfd's state for every
 process whose queues changed and writes to or drains the eventfd on a
 transition. Processes whose threads wait in blocking reads never see a
@@ -163,7 +176,8 @@ readable for work that another of its threads will take.
 
 ## 8. Tests
 
-`cargo test -p nb-binder` (build machine): call and reply; an object
+`cargo test -p nb-binder` (build machine): call and reply, and a second
+call whose `BR_TRANSACTION_COMPLETE` waits for the reply; an object
 published through the manager and called by a third process; a handle coming
 home as a pointer; death notification, `BR_DEAD_REPLY` for calls in flight
 and for new calls, and a leak check (no node, ref, transaction or death left

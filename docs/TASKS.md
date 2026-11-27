@@ -65,6 +65,20 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-27): binder (R5)
+
+Spec: `docs/specs/rom-build.md` sections 6.1 and 6.2. **R5 done**, redefined
+by its benchmark (`tools/guest/binderbench.sh`): R4 already sends binder's
+ioctls through the entry table, so no libbinder shortcut. Instead: 32-bit
+binder leaked every receive buffer (the shim sign-extended a map address
+above 2 GiB) and slowed down the longer it ran, now fixed (6.5x on a
+20,000-call run, and no more buffer exhaustion in long-running 32-bit
+services); `BR_TRANSACTION_COMPLETE` of a synchronous call is deferred as
+in Linux 4.14, 3 requests per call instead of 4: +18 to 24% (64-bit), +22%
+(32-bit). Broker profiling: its time is `sendmsg` waking guest threads
+(22 us of the ~35 per request); spinning, priority and reordering did not
+help (6.2). All suites pass on the own ROM and the SDK image.
+
 ### M6 in progress (2026-11-27): libc fast path (R4)
 
 Spec: `docs/specs/rom-build.md` section 6. **R4 done**: the shim maps the
@@ -691,7 +705,7 @@ New cards from this work:
 
 **R4 — Fast path: libc** `[L]` (R2, SP1) — *done 2026-11-27* — Patch bionic syscall wrappers for path and id calls to call the shim entry table directly when the auxv tag is present. *Done when:* trap count during boot drops by >80% (measured with the shim's counters) and all suites still pass.
 
-**R5 — Fast path: binder and ashmem** `[L]` (R4) — *benchmark first (2026-11-27, rom-build.md section 6.1): R4's `ioctl` fast path already gives binder +15 to 24% (64-bit); a libbinder shortcut would add little; the cost is the broker round trip (~240 µs). 32-bit binder was 6-7x slower: receive buffers leaked (a sign-extended map address in the shim); fixed, now 7,600/s against 64-bit's 8,400* — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
+**R5 — Fast path: binder and ashmem** `[L]` (R4) — *done 2026-11-27, redefined by its benchmark (rom-build.md sections 6.1, 6.2): no libbinder shortcut (R4 already covers its ioctls); instead the 32-bit buffer leak fixed and `BR_TRANSACTION_COMPLETE` deferred as in Linux 4.14, binder +18 to 24% (64-bit) and 22% (32-bit) on top of R4; the rest is wake-up cost in the kernel, see 6.2* — *benchmark first (2026-11-27, rom-build.md section 6.1): R4's `ioctl` fast path already gives binder +15 to 24% (64-bit); a libbinder shortcut would add little; the cost is the broker round trip (~240 µs). 32-bit binder was 6-7x slower: receive buffers leaked (a sign-extended map address in the shim); fixed, now 7,600/s against 64-bit's 8,400* — `libbinder` and `libcutils` call shim entries directly. *Done when:* binder round-trip benchmark improves and is recorded.
 
 **R6 — `audio.primary.nbox` HAL** `[M]` (R2, X1) — Output and input streams over the audio pipe service. *Done when:* guest media playback is audible and the mic records.
 

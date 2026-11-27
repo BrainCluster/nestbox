@@ -283,6 +283,41 @@ fn call_and_reply() {
         vec![Br::Simple(BR_NOOP), Br::Simple(BR_TRANSACTION_COMPLETE)]
     );
     assert_eq!(w.b.counts().2, 0, "no transaction left behind");
+
+    // A second call from the same thread: its BR_TRANSACTION_COMPLETE is
+    // deferred, so the caller waits and gets it with the reply.
+    let Br::Txn {
+        buffer: reply_buf, ..
+    } = txn_of(&caller.3)
+    else {
+        unreachable!()
+    };
+    assert!(w.wr(sm, 10, &[]).is_empty(), "the manager waits again");
+    let mut t = cmd64(BC_FREE_BUFFER, reply_buf);
+    t.extend(w.txn(20, BC_TRANSACTION, 0, 8, 0, b"again", &[]));
+    let r = w.wr(c, 21, &t);
+    assert!(r.iter().all(|x| x.0 != c), "the caller waits for the reply");
+    assert!(
+        !w.b.poll_ready(c),
+        "deferred work does not make it readable"
+    );
+    let got = r.iter().find(|x| x.0 == sm).unwrap();
+    let Br::Txn { buffer, .. } = txn_of(&got.3) else {
+        unreachable!()
+    };
+    let mut reply = cmd64(BC_FREE_BUFFER, buffer);
+    reply.extend(w.txn(10, BC_REPLY, 0, 0, 0, b"ok2", &[]));
+    let r = w.wr(sm, 10, &reply);
+    let caller = r.iter().find(|x| x.0 == c).unwrap();
+    assert_eq!(
+        caller.3[..2],
+        [Br::Simple(BR_NOOP), Br::Simple(BR_TRANSACTION_COMPLETE)]
+    );
+    let Br::Txn { cmd, data, .. } = txn_of(&caller.3) else {
+        unreachable!()
+    };
+    assert_eq!((cmd, data.as_slice()), (BR_REPLY, &b"ok2"[..]));
+    assert!(w.wr(c, 21, &[]).is_empty(), "nothing left for the caller");
 }
 
 /// Registers a service object of process `svc` with the manager and hands it

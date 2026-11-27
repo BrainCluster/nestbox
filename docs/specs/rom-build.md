@@ -243,3 +243,45 @@ With the address zero-extended:
 per second), and its latency is 64-bit's: median 0.2 ms, 99th percentile
 1 ms. What is left for R5 is the broker round trip.
 
+### 6.2 The broker round trip (card R5)
+
+Measured in the guest with `binderThroughputTest`, `nb.py guest stats` and,
+in a throw-away build, timers around each step of the broker's loop
+(2026-11-27, POCO F3, software-mode boot, 64-bit, 2 workers):
+
+| per request (3 per transaction) | microseconds |
+|---|---|
+| `recvmsg` of the request | 2.2 |
+| `process_vm_readv` of the write buffer | 2.0 |
+| the driver (`nb-binder`) | 4 to 5 |
+| `poll` eventfd bookkeeping | 1.1 |
+| `sendmsg` of the answer | **22** |
+
+The broker is busy for about 105 microseconds of every transaction, so at
+9,000 transactions per second its one thread is occupied all the time and
+four workers get little more than two; yet it uses only 45 to 50% of a CPU.
+The time goes into `sendmsg` waking a guest thread that sleeps in
+`recvmsg`, not into work: spike S5 (`nb-testbins`, `spike_s5`, run in the
+app with `nb.py test spike_s5 --mode app`) shows the same send costing
+2.3 microseconds when nobody waits, 25 when it wakes a sleeping thread and
+2.8 when the reader spins, and every hop twice as expensive in the app as in
+the shell (a direct ping-pong 23.5 against 9.7 microseconds).
+
+Tried, and measured with the benchmark:
+
+| change | 64-bit 2 / 4 workers, 32-bit | result |
+|---|---|---|
+| none (after the 32-bit fix) | 8,400 / 9,500 / 7,600 | |
+| **deferred `BR_TRANSACTION_COMPLETE`** (binder-semantics.md section 5): 3 requests per transaction instead of 4 | **9,790 to 10,030 / 11,620 to 11,900 / 9,170 to 9,350** | **+18% / +24% / +22%, kept** |
+| broker spins up to 20, 50, 100 microseconds before blocking | no change | dropped |
+| guest spins (30, 100 non-blocking receives) before blocking | 5,460 and 3,540 (2 workers) | much worse: the spinning takes the broker's CPU; dropped |
+| broker thread at nice -10 | 5,780 | worse; dropped |
+| answer woken threads before the caller | no change | dropped |
+| wake the guest through an eventfd instead of the socket (spike) | ten times slower round trip | not tried in the broker |
+
+Latency after the change: median 0.2 ms, 99th percentile 0.6 to 1 ms,
+32-bit as 64-bit. What remains is the cost of a wake-up on this kernel in an
+app's cgroup, paid once per request. Going below it means fewer requests or
+fewer threads in between, for example a driver in shared memory that guest
+threads run themselves, with the broker only for what needs a third party.
+That is a design change, not a card of M6.
