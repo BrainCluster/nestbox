@@ -1,0 +1,65 @@
+name: Release
+
+# docs/specs/release.md. A pushed tag v<version> builds the unsigned APK
+# into a draft release; `nb.py release finish --publish` signs it on the
+# maintainer's PC (the keys never come here), adds the ROM and publishes.
+# A published release is then rebuilt here from its tag and compared with
+# the signed APK, apart from the signature: the check F-Droid makes.
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
+      # The pinned tools (release.md section 4): the same ones give the same APK.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+      - name: Build the unsigned APK
+        run: python3 tools/nb.py release build "${TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nestbox-unsigned
+          path: build/release/*/nestbox-*-unsigned.apk
+      - name: Put it in a draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${TAG#v}"
+          f="build/release/$V/nestbox-$V-unsigned.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$f" --clobber
+          else
+            gh release create "$TAG" --draft --verify-tag --title "Nestbox $V" \
+              --notes "Built by CI from $TAG. To be signed and published with nb.py release finish." "$f"
+          fi
+      - name: Compare with the published APK
+        if: github.event_name == 'release'
+        run: |
+          V="${TAG#v}"
+          python3 tools/nb.py release verify "$V" --unsigned "build/release/$V/nestbox-$V-unsigned.apk"

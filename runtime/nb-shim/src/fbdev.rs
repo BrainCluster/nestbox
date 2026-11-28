@@ -185,12 +185,16 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             unsafe {
                 core::ptr::write_bytes(p, 0, fix::SIZE);
                 core::ptr::copy_nonoverlapping(b"nestbox".as_ptr(), p, 7);
-                p.add(fix::SMEM_LEN).cast::<u32>().write_unaligned(d.smem_len());
+                p.add(fix::SMEM_LEN)
+                    .cast::<u32>()
+                    .write_unaligned(d.smem_len());
                 p.add(fix::VISUAL)
                     .cast::<u32>()
                     .write_unaligned(FB_VISUAL_TRUECOLOR);
                 p.add(fix::YPANSTEP).cast::<u16>().write_unaligned(1);
-                p.add(fix::LINE_LENGTH).cast::<u32>().write_unaligned(d.width * 4);
+                p.add(fix::LINE_LENGTH)
+                    .cast::<u32>()
+                    .write_unaligned(d.width * 4);
             }
             0
         }

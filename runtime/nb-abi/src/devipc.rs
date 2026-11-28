@@ -45,8 +45,8 @@ impl Display {
             && self.width <= Self::MAX_SIDE
             && self.height >= Self::MIN_SIDE
             && self.height <= Self::MAX_SIDE
-            && self.width % 2 == 0
-            && self.height % 2 == 0
+            && self.width.is_multiple_of(2)
+            && self.height.is_multiple_of(2)
             && self.dpi >= Self::MIN_DPI
             && self.dpi <= Self::MAX_DPI
     }
@@ -72,37 +72,6 @@ impl Display {
     }
 }
 
-#[cfg(test)]
-mod display_tests {
-    use super::*;
-
-    #[test]
-    fn parse_and_sizes() {
-        assert_eq!(Display::parse("720x1280@320"), Some(Display::DEFAULT));
-        assert_eq!(
-            Display::parse("1080x1920@420"),
-            Some(Display::new(1080, 1920, 420))
-        );
-        for bad in [
-            "",
-            "1080x1920",
-            "1080@420",
-            "x1920@420",
-            "1081x1920@420",
-            "100x200@320",
-            "720x1280@700",
-            "720x1280@-1",
-        ] {
-            assert_eq!(Display::parse(bad), None, "{bad}");
-        }
-        assert_eq!(Display::DEFAULT.smem_len(), 720 * 1280 * 8);
-        // Rounded up to a page.
-        assert_eq!(Display::new(1080, 2340, 440).smem_len() % 4096, 0);
-        assert!(Display::new(1082, 2338, 440).smem_len() >= 1082 * 2338 * 8);
-        let zero = Display::new(0, 0, 0);
-        assert_eq!(zero.or_default(), Display::DEFAULT);
-    }
-}
 /// Name of the memfd; the shim recognises framebuffer descriptors by it.
 pub const FB_MEMFD_NAME: &core::ffi::CStr = c"nb-fb0";
 
@@ -467,26 +436,6 @@ pub mod input {
         })
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn us_keyboard() {
-            assert_eq!(key_for_char('q'), Some((16, false)));
-            assert_eq!(key_for_char('M'), Some((50, true)));
-            assert_eq!(key_for_char('0'), Some((11, false)));
-            assert_eq!(key_for_char('@'), Some((3, true)));
-            assert_eq!(key_for_char('?'), Some((53, true)));
-            assert_eq!(key_for_char('é'), None);
-            // Every printable ASCII character has a key on the keyboard.
-            for c in ' '..='~' {
-                let (k, _) = key_for_char(c).unwrap();
-                assert!(KEYBOARD.iter().any(|&(a, b)| (a..=b).contains(&k)), "{c}");
-            }
-        }
-    }
-
     pub const ABS_MT_SLOT: u16 = 0x2f;
     pub const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
     pub const ABS_MT_POSITION_X: u16 = 0x35;
@@ -515,5 +464,57 @@ pub mod input {
             ABS_MT_TRACKING_ID => 65535,
             _ => return None,
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn us_keyboard() {
+            assert_eq!(key_for_char('q'), Some((16, false)));
+            assert_eq!(key_for_char('M'), Some((50, true)));
+            assert_eq!(key_for_char('0'), Some((11, false)));
+            assert_eq!(key_for_char('@'), Some((3, true)));
+            assert_eq!(key_for_char('?'), Some((53, true)));
+            assert_eq!(key_for_char('é'), None);
+            // Every printable ASCII character has a key on the keyboard.
+            for c in ' '..='~' {
+                let (k, _) = key_for_char(c).unwrap();
+                assert!(KEYBOARD.iter().any(|&(a, b)| (a..=b).contains(&k)), "{c}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_sizes() {
+        assert_eq!(Display::parse("720x1280@320"), Some(Display::DEFAULT));
+        assert_eq!(
+            Display::parse("1080x1920@420"),
+            Some(Display::new(1080, 1920, 420))
+        );
+        for bad in [
+            "",
+            "1080x1920",
+            "1080@420",
+            "x1920@420",
+            "1081x1920@420",
+            "100x200@320",
+            "720x1280@700",
+            "720x1280@-1",
+        ] {
+            assert_eq!(Display::parse(bad), None, "{bad}");
+        }
+        assert_eq!(Display::DEFAULT.smem_len(), 720 * 1280 * 8);
+        // Rounded up to a page.
+        assert_eq!(Display::new(1080, 2340, 440).smem_len() % 4096, 0);
+        assert!(Display::new(1082, 2338, 440).smem_len() >= 1082 * 2338 * 8);
+        let zero = Display::new(0, 0, 0);
+        assert_eq!(zero.or_default(), Display::DEFAULT);
     }
 }

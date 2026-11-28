@@ -90,8 +90,8 @@ def tool_env() -> dict:
     return env
 
 
-def run(cmd, cwd=None, check=True, capture=False, timeout=None):
-    env = tool_env()
+def run(cmd, cwd=None, check=True, capture=False, timeout=None, env=None):
+    env = {**tool_env(), **(env or {})}
     # Windows resolves the program with the parent's PATH, not the child's.
     cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or str(cmd[0]), *map(str, cmd[1:])]
     r = subprocess.run(cmd, cwd=cwd, env=env, text=True, timeout=timeout,
@@ -178,11 +178,23 @@ def lib_name(program: str, abi: str) -> str:
     return f"lib{program.replace('-', '_')}{ABIS[abi][2]}.so"
 
 
-def cmd_build(args) -> int:
+def rust_flags() -> dict:
+    """Reproducible native programs (card R8, docs/specs/release.md): the
+    machine's paths (the checkout, Cargo's registry) are written as fixed
+    ones into panic messages. These flags replace runtime/.cargo/config.toml's
+    per-target ones, so they repeat them."""
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    flags = ["-C", "link-arg=-Wl,-z,max-page-size=16384",
+             f"--remap-path-prefix={ROOT}=/nestbox",
+             f"--remap-path-prefix={cargo_home}=/cargo"]
+    return {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
+
+
+def build_runtime() -> None:
     targets = []
     for _triple, ndk_abi, _ in ABIS.values():
         targets += ["-t", ndk_abi]
-    run(["cargo", "ndk", *targets, "--platform", NDK_API, "build", "--release"], cwd=RUNTIME)
+    run(["cargo", "ndk", *targets, "--platform", NDK_API, "build", "--release"], cwd=RUNTIME, env=rust_flags())
 
     if JNILIBS.exists():
         shutil.rmtree(JNILIBS)
@@ -192,9 +204,15 @@ def cmd_build(args) -> int:
             shutil.copyfile(path, JNILIBS / lib_name(name, abi))
     print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
 
+
+def gradlew() -> str:
+    return str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
+
+
+def cmd_build(args) -> int:
+    build_runtime()
     if not args.no_apk:
-        gradlew = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
-        cmd = [str(gradlew), "assembleDebug", "-q"]
+        cmd = [gradlew(), "assembleDebug", "-q"]
         if args.target_sdk:
             cmd.append(f"-PnbTargetSdk={args.target_sdk}")
         run(cmd, cwd=ROOT)
@@ -1169,7 +1187,9 @@ def cmd_rom_pack(args) -> int:
         abis = info["abis"]
         args.id = args.id or "nbox-7-1-arm64"
         args.name = args.name or f"Android {info['android_version']} (Nestbox)"
-        day = time.strftime("%Y.%m.%d", time.gmtime(info["date_utc"]))
+        # The build's time (UTC), so that a later build compares greater
+        # (rompkg.rs: it replaces the installed one, card R8).
+        day = time.strftime("%Y.%m.%d.%H%M", time.gmtime(info["date_utc"]))
         build = {"version": day, "fingerprint": info["fingerprint"],
                  "id": info["build_id"], "type": info["build_type"], "date_utc": info["date_utc"]}
     else:
@@ -1243,7 +1263,9 @@ def cmd_rom_test(args) -> int:
 
     pkg_file = Path(args.package)
     with tarfile.open(pkg_file) as t:
-        rom_id = json.load(t.extractfile("rom.json"))["id"]
+        man = json.load(t.extractfile("rom.json"))
+    rom_id = man["id"]
+    rom_version = man.get("build", {}).get("version", "")
     pkg = pkg_name(None)
     staged = "rom-test.nbrom"
     print(f"copying {pkg_file.name} ({pkg_file.stat().st_size >> 20} MiB) into the app ...")
@@ -1254,7 +1276,7 @@ def cmd_rom_test(args) -> int:
     try:
         for cls in ("RomImportTest", "VmJobsTest"):
             ns = argparse.Namespace(cls=f"{BASE_PKG}.{cls}", timeout=args.timeout,
-                                    arg=[f"rom_file={staged}", f"rom_id={rom_id}"])
+                                    arg=[f"rom_file={staged}", f"rom_id={rom_id}", f"rom_version={rom_version}"])
             code = cmd_instrument(ns)
             if code:
                 break
@@ -1505,6 +1527,292 @@ def cmd_root(args) -> int:
     return 0
 
 
+# --- Releases (card R8, docs/specs/release.md) ---
+
+GITHUB_REPO = "BrainCluster/nestbox"
+APK_KEY = Path.home() / ".nestbox" / "apk-release.p12"
+APK_KEY_PASS = Path.home() / ".nestbox" / "apk-release.pass"
+APK_KEY_ALIAS = "nestbox"
+APK_CERT_SHA256 = ROOT / "keys" / "apk-signing.sha256"
+ROM_PUB = ROOT / "keys" / "rom-signing.pub"
+RELEASE_OUT = ROOT / "build" / "release"
+# The release's ROM, under a name without a version, so that
+# releases/latest/download/<name> always finds the newest (Updates.kt).
+RELEASE_ROM = "nbox-7-1-arm64"
+
+
+def app_version() -> tuple[str, int]:
+    g = (ROOT / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    name = re.search(r'versionName = "([^"]+)"', g)
+    code = re.search(r"versionCode = (\d+)", g)
+    if not name or not code:
+        die("app/build.gradle.kts: versionName or versionCode not found")
+    return name.group(1), int(code.group(1))
+
+
+def version_code(name: str) -> int:
+    """The rule app/build.gradle.kts follows: 1.2.3 is 10203."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", name)
+    if not m or int(m.group(2)) > 99 or int(m.group(3)) > 99:
+        die(f"bad version {name!r}: MAJOR.MINOR.PATCH, minor and patch below 100")
+    return int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3))
+
+
+def checked_version(want: str | None) -> str:
+    name, code = app_version()
+    if want and want.removeprefix("v") != name:
+        die(f"the app is version {name} (app/build.gradle.kts), not {want}")
+    if code != version_code(name):
+        die(f"versionCode {code} does not follow versionName {name}: it should be {version_code(name)}")
+    return name
+
+
+def build_tool(name: str) -> str:
+    bt = sorted((sdk_root() / "build-tools").iterdir(), key=lambda p: [int(x) for x in re.findall(r"\d+", p.name)])
+    if not bt:
+        die("no Android build-tools installed")
+    return str(bt[-1] / (name + (".bat" if os.name == "nt" else "")))
+
+
+def zip_parts(data: bytes) -> tuple[int, int, int]:
+    """Central directory offset and size, and the end record's offset."""
+    eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557))
+    if eocd < 0:
+        raise ValueError("not a zip file")
+    cd_size, cd_off = struct.unpack_from("<II", data, eocd + 12)
+    if cd_off + cd_size != eocd:
+        raise ValueError("zip comment or zip64: not an APK this tool knows")
+    return cd_off, cd_size, eocd
+
+
+def apk_matches(signed: bytes, unsigned: bytes) -> str | None:
+    """None if `signed` is `unsigned` with an APK signing block (v2/v3)
+    inserted before its central directory and nothing else changed: the
+    check F-Droid makes of a reproducible build (apksigcopier). Otherwise
+    what differs."""
+    try:
+        su, ss, se = zip_parts(unsigned)
+        gu, gs, ge = zip_parts(signed)
+    except ValueError as e:
+        return str(e)
+    if signed[:su] != unsigned[:su]:
+        n = next(i for i in range(su) if i >= len(signed) or signed[i] != unsigned[i])
+        return f"the entries differ from byte {n}"
+    if not signed[su:gu].endswith(b"APK Sig Block 42"):
+        return "no APK signing block between the entries and the central directory"
+    if signed[gu:gu + gs] != unsigned[su:su + ss]:
+        return "the central directories differ"
+    eu, eg = bytearray(unsigned[se:]), bytearray(signed[ge:])
+    eu[16:20] = eg[16:20] = b"\0\0\0\0"
+    if eu != eg:
+        return "the end records differ"
+    return None
+
+
+def release_apk_unsigned() -> Path:
+    return ROOT / "app" / "build" / "outputs" / "apk" / "release" / "app-release-unsigned.apk"
+
+
+def cmd_release_build(args) -> int:
+    """The unsigned release APK, as CI builds it from a tag (and as F-Droid
+    would): build/release/<version>/nestbox-<version>-unsigned.apk."""
+    v = checked_version(args.version)
+    build_runtime()
+    # No build cache: every output comes from this checkout.
+    run([gradlew(), ":app:clean", ":app:assembleRelease", "-q", "--no-build-cache", "--no-configuration-cache"], cwd=ROOT)
+    out = RELEASE_OUT / v
+    out.mkdir(parents=True, exist_ok=True)
+    dst = out / f"nestbox-{v}-unsigned.apk"
+    shutil.copyfile(release_apk_unsigned(), dst)
+    print(f"{dst} ({dst.stat().st_size // (1 << 20)} MiB) sha256 {hashlib.sha256(dst.read_bytes()).hexdigest()}")
+    return 0
+
+
+def git(*a, check=True) -> str:
+    r = subprocess.run(["git", *a], cwd=ROOT, text=True, capture_output=True)
+    if check and r.returncode != 0:
+        die(f"git {' '.join(a)}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def rom_package_info(path: Path) -> dict:
+    """Checks a .nbrom's signature with the project key; returns its rom.json."""
+    import tarfile
+    import tempfile
+    with tarfile.open(path) as t, tempfile.TemporaryDirectory() as d:
+        names = t.getnames()
+        if names[:2] != ["rom.json", "rom.json.minisig"]:
+            die(f"{path.name} is not signed (entries {names})")
+        for n in names[:2]:
+            Path(d, n).write_bytes(t.extractfile(n).read())
+        if not NB_SIGN.exists():
+            run(["cargo", "build", "--release", "--manifest-path", str(ROOT / "tools" / "nb-sign" / "Cargo.toml")])
+        r = run([str(NB_SIGN), "verify", str(ROM_PUB), str(Path(d, "rom.json"))], check=False, capture=True)
+        if r.returncode != 0:
+            die(f"{path.name}: the signature does not verify with {ROM_PUB.name}: {r.stdout.strip()}")
+        return {"manifest": json.loads(Path(d, "rom.json").read_text(encoding="utf-8")),
+                "manifest_bytes": Path(d, "rom.json").read_bytes()}
+
+
+def cmd_release_tag(args) -> int:
+    """Tags HEAD as v<version> (locally). Pushing the tag starts CI's
+    release build; this command only prints how."""
+    v = checked_version(args.version)
+    if git("status", "--porcelain"):
+        die("the working tree has changes: commit them first")
+    rom = ROM_OUT / f"{RELEASE_ROM}.nbrom"
+    if not rom.exists():
+        die(f"{rom} missing: nb.py rom pack --from-build build/nbox")
+    info = rom_package_info(rom)["manifest"]
+    tag = f"v{v}"
+    if git("tag", "--list", tag):
+        die(f"{tag} exists already")
+    git("tag", "-a", tag, "-m", f"Nestbox {v}")
+    print(f"tagged {git('rev-parse', '--short', 'HEAD')} as {tag}; ROM {info['id']} build {info.get('build', {}).get('version')}")
+    print(f"next: git push origin {tag}   (CI builds the APK into a draft release)")
+    print(f"then: python tools/nb.py release finish {v} --publish")
+    return 0
+
+
+def gh(*a, capture=True) -> str:
+    if not shutil.which("gh"):
+        die("the GitHub CLI (gh) is needed: https://cli.github.com, then gh auth login")
+    r = subprocess.run(["gh", *a, "-R", GITHUB_REPO], cwd=ROOT, text=True,
+                       capture_output=capture, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        die(f"gh {' '.join(a)} failed: {(r.stderr or '').strip()}")
+    return (r.stdout or "").strip()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def cmd_release_finish(args) -> int:
+    """Signs CI's unsigned APK on this PC (the key never leaves it), checks
+    it is that build plus a signature, adds the signed ROM, the checksums
+    and the notes, and with --publish uploads them and publishes the
+    draft release."""
+    v = checked_version(args.version)
+    tag = f"v{v}"
+    out = RELEASE_OUT / v
+    out.mkdir(parents=True, exist_ok=True)
+    unsigned = out / f"nestbox-{v}-unsigned.apk"
+    if args.apk:
+        if Path(args.apk).resolve() != unsigned.resolve():
+            shutil.copyfile(args.apk, unsigned)
+    else:
+        unsigned.unlink(missing_ok=True)
+        gh("release", "download", tag, "-p", unsigned.name, "-D", str(out))
+    for f in (APK_KEY, APK_KEY_PASS):
+        if not f.exists():
+            die(f"{f} missing: the APK signing key (release.md section 3)")
+
+    apk = out / f"nestbox-{v}.apk"
+    apk.unlink(missing_ok=True)
+    run([build_tool("apksigner"), "sign", "--ks", APK_KEY, "--ks-pass", f"file:{APK_KEY_PASS}",
+         "--ks-key-alias", APK_KEY_ALIAS, "--alignment-preserved", "--v1-signing-enabled", "false",
+         "--out", apk, unsigned])
+    Path(str(apk) + ".idsig").unlink(missing_ok=True)
+    certs = run([build_tool("apksigner"), "verify", "--print-certs", apk], capture=True).stdout
+    m = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})", certs)
+    want = APK_CERT_SHA256.read_text(encoding="utf-8").strip()
+    if not m or m.group(1) != want:
+        die(f"signed with {m.group(1) if m else '?'}, not the key in {APK_CERT_SHA256.name} ({want})")
+    diff = apk_matches(apk.read_bytes(), unsigned.read_bytes())
+    if diff:
+        die(f"the signed APK is not the unsigned build plus a signature: {diff}")
+    print(f"signed {apk.name}: certificate {want[:16]}..., otherwise the unsigned build byte for byte")
+
+    rom_src = Path(args.rom) if args.rom else ROM_OUT / f"{RELEASE_ROM}.nbrom"
+    info = rom_package_info(rom_src)
+    man = info["manifest"]
+    if man["id"] != RELEASE_ROM:
+        die(f"{rom_src.name} is ROM {man['id']}, the release carries {RELEASE_ROM}")
+    rom = out / f"{RELEASE_ROM}.nbrom"
+    if rom_src.resolve() != rom.resolve():
+        shutil.copyfile(rom_src, rom)
+    (out / f"{RELEASE_ROM}.json").write_bytes(info["manifest_bytes"])
+
+    assets = [apk, rom, out / f"{RELEASE_ROM}.json"]
+    sums = out / "SHA256SUMS"
+    with open(sums, "w", encoding="utf-8", newline="\n") as f:
+        for a in assets:
+            f.write(f"{sha256_file(a)}  {a.name}\n")
+    assets.append(sums)
+
+    commit = git("rev-list", "-n", "1", tag, check=False) or git("rev-parse", "HEAD")
+    b = man.get("build", {})
+    aosp = re.search(r'AOSP_TAG:-([A-Za-z0-9_.-]+)', (ROOT / "guest" / "build.sh").read_text(encoding="utf-8"))
+    notes = out / "NOTES.md"
+    notes.write_text(f"""Nestbox {v}.
+
+| File | What |
+|---|---|
+| `{apk.name}` | the app (Android 10 or later, arm64) |
+| `{rom.name}` | {man['name']}, build {b.get('version', '?')}: in the app, **Download ROM...** |
+| `{RELEASE_ROM}.json` | the ROM's signed manifest, which the app's update check reads |
+| `SHA256SUMS` | checksums of the above |
+
+The APK's signing certificate has the SHA-256 fingerprint
+`{want}` (`keys/apk-signing.sha256`).
+The ROM is signed with the project key in `keys/rom-signing.pub`; the app
+checks that signature and the archive's checksum before it installs the ROM.
+
+The APK is built by CI from tag `{tag}` (commit `{commit[:12]}`) and can be rebuilt
+from source byte for byte, apart from its signature: `python tools/nb.py release verify {v}`
+(docs/specs/release.md).
+
+The ROM is built from AOSP `{aosp.group(1) if aosp else '?'}` with the patches and device
+files under `guest/` at this commit (fingerprint `{b.get('fingerprint', '?')}`).
+""", encoding="utf-8", newline="\n")
+    print(f"release {tag} ready in {out}:")
+    for a in assets:
+        print(f"  {a.name} ({a.stat().st_size:,} bytes)")
+
+    if args.publish:
+        gh("release", "upload", tag, *map(str, assets), "--clobber", capture=False)
+        gh("release", "delete-asset", tag, unsigned.name, "--yes")
+        gh("release", "edit", tag, "--title", f"Nestbox {v}", "--notes-file", str(notes),
+           "--draft=false", "--latest")
+        print(f"published: https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
+    else:
+        print("not published (--publish uploads these and publishes the draft)")
+    return 0
+
+
+def cmd_release_verify(args) -> int:
+    """Rebuilds the APK from this checkout (or takes --unsigned) and checks
+    the published one is that build plus a signature."""
+    v = checked_version(args.version)
+    out = RELEASE_OUT / v
+    if args.unsigned:
+        unsigned = Path(args.unsigned)
+    else:
+        cmd_release_build(argparse.Namespace(version=v))
+        unsigned = out / f"nestbox-{v}-unsigned.apk"
+    if args.signed:
+        signed = Path(args.signed)
+    else:
+        import urllib.request
+        out.mkdir(parents=True, exist_ok=True)
+        signed = out / f"nestbox-{v}.published.apk"
+        url = f"https://github.com/{GITHUB_REPO}/releases/download/v{v}/nestbox-{v}.apk"
+        print(f"downloading {url}")
+        with urllib.request.urlopen(url, timeout=120) as r, open(signed, "wb") as f:
+            shutil.copyfileobj(r, f)
+    diff = apk_matches(signed.read_bytes(), unsigned.read_bytes())
+    if diff:
+        print(f"not reproduced: {diff}")
+        return 1
+    print(f"reproduced: {signed.name} is {unsigned.name} plus a signature")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="nb.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1564,6 +1872,26 @@ def main() -> int:
     rt.add_argument("package", help=".nbrom file")
     rt.add_argument("--timeout", type=int, default=1200)
     rt.set_defaults(fn=cmd_rom_test)
+
+    rel = sub.add_parser("release", help="releases (docs/specs/release.md)")
+    relsub = rel.add_subparsers(dest="release_cmd", required=True)
+    rb = relsub.add_parser("build", help="the unsigned release APK, as CI builds it")
+    rb.add_argument("version", nargs="?", help="check the app is this version")
+    rb.set_defaults(fn=cmd_release_build)
+    rtg = relsub.add_parser("tag", help="tag HEAD as v<version> (not pushed)")
+    rtg.add_argument("version")
+    rtg.set_defaults(fn=cmd_release_tag)
+    rfi = relsub.add_parser("finish", help="sign CI's APK on this PC, add the ROM and checksums")
+    rfi.add_argument("version")
+    rfi.add_argument("--apk", help="the unsigned APK (default: download it from the draft release)")
+    rfi.add_argument("--rom", help=f"the ROM package (default: build/roms/{RELEASE_ROM}.nbrom)")
+    rfi.add_argument("--publish", action="store_true", help="upload and publish the draft release")
+    rfi.set_defaults(fn=cmd_release_finish)
+    rve = relsub.add_parser("verify", help="rebuild the APK and compare it with the published one")
+    rve.add_argument("version")
+    rve.add_argument("--unsigned", help="an unsigned build to compare (default: build it now)")
+    rve.add_argument("--signed", help="the signed APK (default: download the published one)")
+    rve.set_defaults(fn=cmd_release_verify)
 
     g = sub.add_parser("guest")
     gsub = g.add_subparsers(dest="guest_cmd", required=True)

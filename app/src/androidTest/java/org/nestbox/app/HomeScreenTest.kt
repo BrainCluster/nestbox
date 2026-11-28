@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -53,6 +54,9 @@ class HomeScreenTest {
         override fun openChecks() { calls += "openChecks" }
         override fun openSettings(containerId: String) { calls += "openSettings $containerId" }
         override fun openLicences() { calls += "openLicences" }
+        override fun checkUpdates() { calls += "checkUpdates" }
+        override fun dismissUpdate() { calls += "dismissUpdate" }
+        override fun openPage(url: String) { calls += "openPage $url" }
     }
 
     private val roms = listOf(
@@ -145,9 +149,38 @@ class HomeScreenTest {
         rule.onNodeWithText("New virtual phone").assertIsNotEnabled()
         rule.onNodeWithText("Import ROM…").assertIsEnabled().performClick()
         rule.onNodeWithText("Download ROM…").performClick()
+        // It starts as the latest release's ROM.
+        rule.onNodeWithTag("rom-url").assertTextContains(Updates.ROM_URL)
         rule.onNodeWithTag("rom-url").performTextReplacement("https://example.org/a.nbrom")
         rule.onNodeWithText("Download").performClick()
         assertEquals(listOf("importFile", "importUrl https://example.org/a.nbrom"), calls)
+    }
+
+    @Test
+    fun updates() {
+        var state by mutableStateOf(HomeState(containers, emptyMap(), roms))
+        rule.setContent { MaterialTheme { HomeScreen(state, actions) } }
+        scrollTo("Check for updates")
+        rule.onNodeWithText("Check for updates").performClick()
+        assertEquals(listOf("checkUpdates"), calls)
+
+        val release = Updates.Release("0.2.0", "https://example.org/r", "https://example.org/m.json", "https://example.org/r.nbrom")
+        state = state.copy(update = Updates.Result.Found(release, true, "2026.12.01", true))
+        rule.onNodeWithText("Nestbox 0.2.0 is available.").assertExists()
+        rule.onNodeWithText("The release's ROM, build 2026.12.01, is newer than the one installed.").assertExists()
+        rule.onNodeWithText("Release page").performClick()
+        rule.onNodeWithText("Download ROM").performClick()
+        assertEquals(
+            listOf("checkUpdates", "openPage https://example.org/r", "dismissUpdate", "importUrl https://example.org/r.nbrom"),
+            calls,
+        )
+
+        calls.clear()
+        state = state.copy(update = Updates.Result.NoRelease)
+        rule.onNodeWithText("No release has been published yet.").assertExists()
+        rule.onNodeWithText("Release page").assertDoesNotExist()
+        rule.onNodeWithText("Close").performClick()
+        assertEquals(listOf("dismissUpdate"), calls)
     }
 
     @Test

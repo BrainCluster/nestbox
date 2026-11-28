@@ -1,0 +1,6 @@
+# Pinned for reproducible release builds (docs/specs/release.md): the same
+# compiler gives the same native programs.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-linux-android", "armv7-linux-androideabi"]

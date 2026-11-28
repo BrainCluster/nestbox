@@ -143,7 +143,9 @@ the signature, then streams the payload into `roms/.import-<id>/` while
 hashing it. A wrong size or checksum, or a cut-off package, removes the
 partial folder. Only a complete import is renamed to `roms/<id>/`. Exit
 status: 0 imported, 2 unsigned (needs the user's yes), 3 bad signature, 4
-already installed, 1 anything else.
+already installed, 1 anything else. A ROM already installed is replaced
+only by a later signed build of it (`build.version`, card R8, release.md
+section 7).
 
 The app runs imports in its `:vm` process as a foreground job (host-ipc.md
 section 4.1): a background app gets frozen by Android, and its child

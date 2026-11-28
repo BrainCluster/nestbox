@@ -43,10 +43,15 @@ class RomImportTest {
         assumeTrue("no package given (nb.py rom test)", name != null && id != null)
         val pkg = File(app.filesDir, name!!)
         assertTrue("$pkg missing", pkg.exists())
-        assertTrue(
-            "ROM $id is already installed",
-            Library.roms(app.filesDir).none { it.id == id },
-        )
+        // Installed already: only a later build of it may replace it (card R8).
+        val version = args.getString("rom_version")?.takeIf { it.isNotEmpty() }
+        Library.roms(app.filesDir).firstOrNull { it.id == id }?.let { old ->
+            assertTrue(
+                "ROM $id ${old.buildVersion} is already installed, and the package's build $version is not later",
+                version != null && old.buildVersion != null && Updates.newer(version, old.buildVersion),
+            )
+            println("nb: updating $id from ${old.buildVersion} to $version")
+        }
         val ready = CountDownLatch(1)
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             VmClient.withService(app, 10_000) { ready.countDown() }
@@ -65,6 +70,7 @@ class RomImportTest {
         val rom = Library.roms(app.filesDir).firstOrNull { it.id == id }
         assertNotNull("ROM $id listed after the import", rom)
         assertTrue("signed by the project key", rom!!.verified)
+        if (version != null) assertEquals("the package's build", version, rom.buildVersion)
         assertTrue(File(Library.romsDir(app.filesDir), "$id/rootfs.tar.zst").exists())
     }
 }

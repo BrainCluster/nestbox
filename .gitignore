@@ -20,6 +20,13 @@ tools/nb-sign/target/
 # secret key lives in the user's profile (~/.nestbox/rom-signing.key).
 *.key
 *.minisig.tmp
+# The APK release key and its password stay in ~/.nestbox too
+# (docs/specs/release.md section 3). NestboxNet's key is public on purpose.
+*.p12
+*.jks
+*.keystore
+*.pass
+!guest-net/nestboxnet-public.p12
 
 # Python
 __pycache__/

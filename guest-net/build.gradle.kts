@@ -19,18 +19,36 @@ android {
         versionName = "1"
     }
 
+    // Any key will do: a privileged app in /system/priv-app needs no
+    // particular signature on Android 7. A fixed one, published here, so
+    // that the host app, which carries this APK, builds the same everywhere
+    // (docs/specs/release.md); Nestbox's own ROM builds it with its own.
+    signingConfigs {
+        create("public") {
+            storeFile = file("nestboxnet-public.p12")
+            storePassword = "nestboxnet"
+            keyAlias = "nestboxnet"
+            keyPassword = "nestboxnet"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Any key will do: a privileged app in /system/priv-app needs no
-            // particular signature on Android 7.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("public")
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    // Not in the APK: AGP's dependency list, encrypted for Google Play with
+    // a random key, would make every build differ (docs/specs/release.md).
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     lint {

@@ -138,7 +138,7 @@ ABIs (`ro.product.cpu.abilist`: arm64-v8a, armeabi-v7a, armeabi),
 fingerprint, build id, type and time. `nb.py rom pack --from-build` uses
 the archive unchanged, writes `rom.json` (id `nbox-7-1-arm64`, name
 "Android 7.1.2 (Nestbox)", and a `build` object: `version` = the build
-day as `YYYY.MM.DD`, fingerprint, id, type, time), signs it with the
+time in UTC as `YYYY.MM.DD.HHMM` (the day only before card R8, release.md section 2), fingerprint, id, type, time), signs it with the
 project key and bundles the three.
 
 `nb.py rom test` copies the package into the app's files and runs two

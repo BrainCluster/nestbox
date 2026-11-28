@@ -17,8 +17,10 @@ android {
         applicationId = "org.nestbox.app"
         minSdk = 29
         targetSdk = nbTargetSdk ?: 36
-        versionCode = 1
-        versionName = "0.0.1"
+        // Releases (docs/specs/release.md): MAJOR.MINOR.PATCH, and the code
+        // MAJOR * 10000 + MINOR * 100 + PATCH. The tag is v<versionName>.
+        versionCode = 100
+        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (nbTargetSdk != null) {
             applicationIdSuffix = ".t$nbTargetSdk"
@@ -72,6 +74,13 @@ android {
         }
     }
 
+    // Not in the APK: AGP's dependency list, encrypted for Google Play with
+    // a random key, would make every build differ (docs/specs/release.md).
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     lint {
         // Low target SDK variants exist only for spike S1.
         disable += "ExpiredTargetSdkVersion"
@@ -91,7 +100,8 @@ val copyGuestApks = tasks.register<Copy>("copyGuestApks") {
 android.sourceSets.getByName("main").assets.srcDir(guestAssets)
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(copyGuestApks) }
-tasks.matching { it.name.startsWith("generate") && it.name.endsWith("LintModel") || it.name.startsWith("lintAnalyze") }
+// Lint reads the assets too (release builds run lint-vital tasks).
+tasks.matching { it.name.contains("Lint") || it.name.startsWith("lint") }
     .configureEach { dependsOn(copyGuestApks) }
 
 dependencies {
@@ -103,6 +113,7 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
+    testImplementation(libs.json)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.test.ext.junit)

@@ -13,7 +13,8 @@ jobs:
         working-directory: runtime
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain runtime/rust-toolchain.toml pins (docs/specs/release.md).
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
           targets: aarch64-linux-android, armv7-linux-androideabi
@@ -32,16 +33,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: runtime
-      - run: cargo install cargo-ndk --locked
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
       - uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865"
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6"
       - uses: gradle/actions/setup-gradle@v4
       - run: python3 tools/nb.py build
       - uses: actions/upload-artifact@v4

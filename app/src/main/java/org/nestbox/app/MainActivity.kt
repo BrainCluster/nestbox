@@ -78,6 +78,8 @@ class MainActivity : ComponentActivity() {
                     var state by remember { mutableStateOf(HomeState()) }
                     var dismissedJob by remember { mutableStateOf<VmClient.Job?>(null) }
                     var installStatus by remember { mutableStateOf<String?>(null) }
+                    var updateChecking by remember { mutableStateOf(false) }
+                    var update by remember { mutableStateOf<Updates.Result?>(null) }
                     val scope = rememberCoroutineScope()
 
                     // Re-read the library whenever a job ends, and count sizes.
@@ -163,6 +165,30 @@ class MainActivity : ComponentActivity() {
                             override fun openLicences() {
                                 startActivity(Intent(this@MainActivity, LicencesActivity::class.java))
                             }
+
+                            override fun checkUpdates() {
+                                updateChecking = true
+                                scope.launch {
+                                    update = withContext(Dispatchers.IO) {
+                                        val app = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                                        val rom = Library.roms(filesDir).firstOrNull { it.id == Updates.ROM_ID }?.buildVersion
+                                        Updates.check(app, rom)
+                                    }
+                                    updateChecking = false
+                                }
+                            }
+
+                            override fun dismissUpdate() {
+                                update = null
+                            }
+
+                            override fun openPage(url: String) {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    toast("No browser to open $url")
+                                }
+                            }
                         }
                     }
                     HomeScreen(
@@ -173,6 +199,8 @@ class MainActivity : ComponentActivity() {
                             installStatus = installStatus,
                             checkProblem = checkProblem,
                             hostScreen = Library.Screen.host(this@MainActivity),
+                            updateChecking = updateChecking,
+                            update = update,
                         ),
                         actions,
                         Modifier.safeDrawingPadding(),

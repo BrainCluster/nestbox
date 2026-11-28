@@ -13,6 +13,11 @@
 //! The order lets the signature be checked before the large payload is
 //! read, so a refused package costs nothing. Importing stores the three
 //! files under `roms/<rom-id>/`; containers are made from them later.
+//!
+//! A ROM already installed is kept, except that a newer build of it
+//! replaces it (card R8: the ROM update): both signed, the new
+//! `build.version` greater. Virtual phones made from the old build keep
+//! their own copy.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -65,6 +70,22 @@ pub struct Manifest {
     pub boot_props: BTreeMap<String, String>,
     #[serde(default)]
     pub min_app_version: u32,
+    /// Nestbox's own ROMs (`nb.py rom pack --from-build`); others have none.
+    #[serde(default)]
+    pub build: Option<Build>,
+}
+
+/// `build` in `rom.json`: which build of the ROM this is.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Build {
+    /// The build day, `YYYY.MM.DD`: later builds compare greater.
+    pub version: String,
+}
+
+impl Manifest {
+    pub fn build_version(&self) -> Option<&str> {
+        self.build.as_ref().map(|b| b.version.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,7 +288,7 @@ pub fn import<R: Read>(
     }
 
     let dest = roms.join(&manifest.id);
-    if dest.exists() {
+    if dest.exists() && !replaces(&dest, &manifest, trust) {
         return Err(ImportError::Exists(manifest.id.clone()));
     }
     fs::create_dir_all(roms).map_err(|e| io_err("create the ROM folder", e))?;
@@ -311,9 +332,44 @@ pub fn import<R: Read>(
         Some(s) => fs::write(tmp.join(SIGNATURE), s).map_err(|e| io_err("write signature", e))?,
         None => fs::write(tmp.join(UNVERIFIED_MARK), b"").map_err(|e| io_err("write mark", e))?,
     }
-    fs::rename(&tmp, &dest).map_err(|e| io_err("finish the import", e))?;
+    if dest.exists() {
+        // The update: the old build moves aside first, so a failure leaves
+        // one of the two in place.
+        let old = roms.join(format!(".old-{}", manifest.id));
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(&dest, &old).map_err(|e| io_err("move the old build aside", e))?;
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            let _ = fs::rename(&old, &dest);
+            return Err(io_err("finish the import", e));
+        }
+        let _ = fs::remove_dir_all(&old);
+    } else {
+        fs::rename(&tmp, &dest).map_err(|e| io_err("finish the import", e))?;
+    }
     staging.0 = None;
     Ok((manifest, trust))
+}
+
+/// Whether `new` may replace the ROM installed in `dir`: both verified and
+/// `new` a later build. The installed manifest was checked when it was
+/// imported.
+fn replaces(dir: &Path, new: &Manifest, trust: Trust) -> bool {
+    if trust != Trust::Verified
+        || !dir.join(SIGNATURE).exists()
+        || dir.join(UNVERIFIED_MARK).exists()
+    {
+        return false;
+    }
+    let Ok(old) = fs::read(dir.join(MANIFEST)) else {
+        return false;
+    };
+    let Ok(old) = serde_json::from_slice::<Manifest>(&old) else {
+        return false;
+    };
+    match (old.build_version(), new.build_version()) {
+        (Some(o), Some(n)) => n > o,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -392,6 +448,88 @@ mod tests {
             Err(ImportError::Exists("test-rom".into()))
         );
         assert!(dir.join(ROOTFS).exists());
+        fs::remove_dir_all(&roms).unwrap();
+    }
+
+    #[test]
+    fn a_newer_build_replaces_the_installed_one() {
+        const KEY: &str = include_str!("../fixtures/update-rom.pub");
+        let pkg = |v: &str| {
+            let (m, s) = match v {
+                "old" => (
+                    &include_bytes!("../fixtures/rom-2026.01.10.json")[..],
+                    include_str!("../fixtures/rom-2026.01.10.json.minisig"),
+                ),
+                _ => (
+                    &include_bytes!("../fixtures/rom-2026.02.20.json")[..],
+                    include_str!("../fixtures/rom-2026.02.20.json.minisig"),
+                ),
+            };
+            package(&[
+                (MANIFEST, m),
+                (SIGNATURE, s.as_bytes()),
+                (ROOTFS, ROOTFS_BYTES),
+            ])
+        };
+        let imp = |p: &[u8], roms: &Path, unsigned: bool| import(p, roms, KEY, unsigned, |_, _| {});
+        let roms = scratch("update");
+        let dir = roms.join("test-rom");
+        let version = |d: &Path| {
+            parse_manifest(&fs::read(d.join(MANIFEST)).unwrap())
+                .unwrap()
+                .build_version()
+                .map(String::from)
+        };
+        imp(&pkg("old"), &roms, false).unwrap();
+        assert_eq!(version(&dir).as_deref(), Some("2026.01.10"));
+        let (m, _) = imp(&pkg("new"), &roms, false).unwrap();
+        assert_eq!(m.build_version(), Some("2026.02.20"));
+        assert_eq!(version(&dir).as_deref(), Some("2026.02.20"));
+        assert_eq!(fs::read(dir.join(ROOTFS)).unwrap(), ROOTFS_BYTES);
+        // Nothing left beside it.
+        assert_eq!(fs::read_dir(&roms).unwrap().count(), 1);
+        // The same build again, or an older one: refused, the newer stays.
+        for v in ["new", "old"] {
+            assert_eq!(
+                imp(&pkg(v), &roms, false),
+                Err(ImportError::Exists("test-rom".into()))
+            );
+        }
+        assert_eq!(version(&dir).as_deref(), Some("2026.02.20"));
+        fs::remove_dir_all(&roms).unwrap();
+
+        // An unsigned ROM installed under the id is never replaced, nor
+        // does an unsigned package replace a signed one.
+        let unsigned = |m: &[u8]| package(&[(MANIFEST, m), (ROOTFS, ROOTFS_BYTES)]);
+        imp(
+            &unsigned(include_bytes!("../fixtures/rom-2026.01.10.json")),
+            &roms,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            imp(&pkg("new"), &roms, false),
+            Err(ImportError::Exists("test-rom".into()))
+        );
+        fs::remove_dir_all(&roms).unwrap();
+        imp(&pkg("old"), &roms, false).unwrap();
+        assert_eq!(
+            imp(
+                &unsigned(include_bytes!("../fixtures/rom-2026.02.20.json")),
+                &roms,
+                true
+            ),
+            Err(ImportError::Exists("test-rom".into()))
+        );
+        // A ROM without a build version (the development image) is kept.
+        fs::remove_dir_all(&roms).unwrap();
+        imp(&unsigned(SIGNED), &roms, true).unwrap();
+        fs::remove_file(dir.join(UNVERIFIED_MARK)).unwrap();
+        fs::write(dir.join(SIGNATURE), SIGNATURE_TEXT).unwrap();
+        assert_eq!(
+            imp(&pkg("new"), &roms, false),
+            Err(ImportError::Exists("test-rom".into()))
+        );
         fs::remove_dir_all(&roms).unwrap();
     }
 

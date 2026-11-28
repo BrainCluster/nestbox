@@ -65,6 +65,24 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M6 in progress (2026-11-28): release pipeline (R8)
+
+Spec: `docs/specs/release.md`. **R8 done up to GitHub**:
+- **Pipeline:** `nb.py release tag | build | finish | verify` and `.github/workflows/release.yml`. A pushed tag builds the unsigned APK on CI, in a draft release. `release finish --publish` signs it on the PC with the new APK release key (`~/.nestbox/apk-release.p12`, fingerprint in `keys/apk-signing.sha256`), checks that it is CI's build plus a signature, adds the signed ROM, its manifest, `SHA256SUMS` and notes, and publishes. Publishing rebuilds the APK on CI and compares it.
+- **Reproducible APK:**
+  - Rust and the renderer no longer write machine paths into the binaries.
+  - AGP's encrypted dependency list is left out.
+  - NestboxNet has a fixed, published key.
+  - The tools are pinned.
+  - Two checkouts at different paths now build the same APK.
+  - Windows builds differ from Linux ones only in Rust's path separators, so releases come from CI.
+  - A draft of the F-Droid metadata is in release.md section 5.1.
+- **App:** **Download ROM...** starts with the latest release's ROM. A new **Check for updates** button asks GitHub only when the user presses it (`Updates.kt`; `UpdatesTest` 3/3, `HomeScreenTest` 10/10, `UpdatesCheckTest` against GitHub). The version is now 0.1.0 (code 100).
+- **ROM updates:** the importer lets a later signed build of an installed ROM replace it. `rom test` passes with R7's ROM over R3's. ROM build versions now include the time.
+- **CI fixes:** the first clippy run with the pinned compiler found two errors in `devipc.rs`; both are fixed, and `fbdev.rs` is formatted as rustfmt wants, so `ci.yml` can pass.
+
+Not yet run: the GitHub half (no release has been pushed yet), and the release APK on the test phone (it has the debug build, which has another signature).
+
 ### M6 in progress (2026-11-27): guest additions (R7)
 
 Spec: `docs/specs/rom-build.md` section 7. **R7 done**: the ROM has the
@@ -758,7 +776,7 @@ New cards from this work:
 
 **R7 — Guest additions** `[M]` (R2) — *done 2026-11-27: 8.5 s cold boot (rom-build.md section 7)* — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
 
-**R8 — Release pipeline** `[M]` (R3, F4) — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
+**R8 — Release pipeline** `[M]` (R3, F4) — *done 2026-11-28 up to the first push to GitHub (release.md)* — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
 
 ---
 

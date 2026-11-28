@@ -47,6 +47,9 @@ data class HomeState(
     val checkProblem: String? = null,
     /** This phone's screen, if a guest can have it (card K8): the recommended one. */
     val hostScreen: Library.Screen? = null,
+    /** The update check (card R8): running, or what it found. */
+    val updateChecking: Boolean = false,
+    val update: Updates.Result? = null,
 )
 
 /** What the home screen asks for; the activity does it. */
@@ -66,6 +69,10 @@ interface HomeActions {
     fun openChecks()
     fun openSettings(containerId: String)
     fun openLicences()
+    /** Asks GitHub for the latest release (the user's request only). */
+    fun checkUpdates()
+    fun dismissUpdate()
+    fun openPage(url: String)
 }
 
 fun formatBytes(b: Long): String = when {
@@ -187,6 +194,9 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             Row(modifier = Modifier.padding(bottom = 24.dp)) {
                 TextButton(onClick = actions::openChecks) { Text("Phone check") }
                 TextButton(onClick = actions::openLicences) { Text("Licences") }
+                TextButton(onClick = actions::checkUpdates, enabled = !state.updateChecking) {
+                    Text(if (state.updateChecking) "Checking…" else "Check for updates")
+                }
             }
         }
     }
@@ -224,7 +234,8 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
         )
     }
     if (askingUrl) {
-        var url by remember { mutableStateOf("https://") }
+        // The latest release's ROM (card R8); any other https address works.
+        var url by remember { mutableStateOf(Updates.ROM_URL) }
         AlertDialog(
             onDismissRequest = { askingUrl = false },
             title = { Text("Download a ROM") },
@@ -246,6 +257,7 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             dismissButton = { TextButton(onClick = { askingUrl = false }) { Text("Cancel") } },
         )
     }
+    state.update?.let { UpdateDialog(it, busy, actions) }
     if (state.job.state == VmJobs.NEEDS_CONFIRMATION && !state.jobDismissed) {
         AlertDialog(
             onDismissRequest = actions::dismissJob,
@@ -255,6 +267,52 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             dismissButton = { TextButton(onClick = actions::dismissJob) { Text("Cancel") } },
         )
     }
+}
+
+/** What the update check found, with the next step it offers. */
+@Composable
+private fun UpdateDialog(r: Updates.Result, busy: Boolean, actions: HomeActions) {
+    AlertDialog(
+        onDismissRequest = actions::dismissUpdate,
+        title = { Text("Updates") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("update-result")) {
+                when (r) {
+                    is Updates.Result.Found -> {
+                        Text(
+                            if (r.appUpdate) "Nestbox ${r.release.version} is available."
+                            else "Nestbox is up to date (${r.release.version} is the latest).",
+                        )
+                        if (r.romUpdate) {
+                            Text("The release's ROM" + (r.romVersion?.let { ", build $it," } ?: "") + " is newer than the one installed.")
+                        } else if (r.romVersion != null) {
+                            Text("The installed ROM is the latest build (${r.romVersion}).")
+                        }
+                    }
+                    Updates.Result.NoRelease -> Text("No release has been published yet.")
+                    is Updates.Result.Failed -> Text("The check failed: ${r.reason}")
+                }
+                Text(
+                    "This asked github.com/${Updates.REPO} for its latest release; nothing else was sent.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            Row {
+                if (r is Updates.Result.Found && r.appUpdate) {
+                    TextButton(onClick = { actions.openPage(r.release.page) }) { Text("Release page") }
+                }
+                val rom = (r as? Updates.Result.Found)?.takeIf { it.romUpdate }?.release?.romUrl
+                if (rom != null) {
+                    TextButton(enabled = !busy, onClick = { actions.dismissUpdate(); actions.importUrl(rom) }) {
+                        Text("Download ROM")
+                    }
+                }
+                TextButton(onClick = actions::dismissUpdate) { Text("Close") }
+            }
+        },
+    )
 }
 
 @Composable

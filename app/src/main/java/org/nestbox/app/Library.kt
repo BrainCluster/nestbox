@@ -22,6 +22,8 @@ object Library {
         /** Signed by the project key; false: the user accepted it unsigned. */
         val verified: Boolean,
         val bytes: Long,
+        /** `build.version` (`YYYY.MM.DD`) of Nestbox's own ROMs; null for others. */
+        val buildVersion: String? = null,
     )
 
     data class Container(
@@ -118,6 +120,7 @@ object Library {
                         androidApi = j.optInt("android_api"),
                         verified = File(dir, "rom.json.minisig").exists() && !File(dir, "UNVERIFIED").exists(),
                         bytes = File(dir, "rootfs.tar.zst").length(),
+                        buildVersion = j.optJSONObject("build")?.optString("version")?.takeIf { it.isNotEmpty() },
                     )
                 } catch (_: Exception) {
                     null

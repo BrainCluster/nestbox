@@ -95,4 +95,10 @@ endif()
 target_compile_options(nbrender PRIVATE -w -fvisibility=hidden -fno-strict-aliasing)
 # Loadable on devices with 16 KB pages.
 target_link_options(nbrender PRIVATE -Wl,-z,max-page-size=16384)
+# Reproducible builds (docs/specs/release.md): no machine paths in the
+# library (file names in assertions and debug information).
+target_compile_options(nbrender PRIVATE
+    "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/renderer"
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build"
+    "-ffile-prefix-map=${ANDROID_NDK}=/ndk")
 target_link_libraries(nbrender PRIVATE android nativewindow log EGL GLESv2 GLESv1_CM dl)
