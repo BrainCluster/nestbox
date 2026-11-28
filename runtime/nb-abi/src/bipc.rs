@@ -15,6 +15,10 @@ pub const BINDER_SET_IDLE_PRIORITY: u32 = 0x4004_6206;
 pub const BINDER_SET_CONTEXT_MGR: u32 = 0x4004_6207;
 pub const BINDER_THREAD_EXIT: u32 = 0x4004_6208;
 pub const BINDER_VERSION: u32 = 0xc004_6209;
+/// Android 8 and later (card B11): `BINDER_SET_CONTEXT_MGR` with a
+/// `flat_binder_object` whose flags the driver keeps for the node. Handled
+/// as `BINDER_SET_CONTEXT_MGR`.
+pub const BINDER_SET_CONTEXT_MGR_EXT: u32 = 0x4018_620d;
 /// Every request number above: the shim traps exactly these.
 pub const BINDER_IOCTLS: &[u32] = &[
     BINDER_WRITE_READ,
@@ -24,10 +28,26 @@ pub const BINDER_IOCTLS: &[u32] = &[
     BINDER_SET_CONTEXT_MGR,
     BINDER_THREAD_EXIT,
     BINDER_VERSION,
+    BINDER_SET_CONTEXT_MGR_EXT,
 ];
 
 /// File name of the broker's listening socket inside the container's `run/`.
 pub const SOCK_NAME: &[u8] = b"binder";
+
+/// The binder contexts (card B11): device path and the broker's socket in
+/// `run/`. Each is a driver of its own, with its own context manager and
+/// handles; binder objects cannot pass from one to another. Only
+/// `/dev/binder` exists without the `hwbinder` profile.
+pub const CONTEXTS: [(&[u8], &[u8]); 3] = [
+    (b"/dev/binder", SOCK_NAME),
+    (b"/dev/hwbinder", b"hwbinder"),
+    (b"/dev/vndbinder", b"vndbinder"),
+];
+
+/// Set in a fix-up offset of an `OP_WR` answer: a descriptor of a
+/// `BINDER_TYPE_FDA` object. The driver closes those in the receiver when it
+/// frees the buffer (Linux 4.14), so the shim does it on `BC_FREE_BUFFER`.
+pub const FIX_CLOSE_ON_FREE: u32 = 1 << 31;
 
 /// First message on a process connection. Answer: status, and the receive
 /// buffer's memfd as `SCM_RIGHTS`.

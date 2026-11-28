@@ -648,8 +648,8 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     {
         return Ok(fd);
     }
-    if g.bytes() == b"/dev/binder" {
-        return Ok(crate::binder::open(flags));
+    if let Some(c) = crate::binder::context_of_path(g.bytes()) {
+        return Ok(crate::binder::open(c, flags));
     }
     if g.bytes() == b"/dev/ashmem" {
         return Ok(crate::ashmem::open(flags));

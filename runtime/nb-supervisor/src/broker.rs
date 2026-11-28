@@ -11,7 +11,8 @@
 use nb_abi::bipc::*;
 use nb_abi::{ProcState, STATE_OFFSET, ShortPath, ZONE_BASE_ARM, ZONE_BASE_ARM64};
 use nb_binder::wire::{
-    BC_REPLY, BC_TRANSACTION, TR_DATA_PTR, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TYPE_FD,
+    BC_REPLY, BC_REPLY_SG, BC_TRANSACTION, BC_TRANSACTION_SG, FDA_SIZE, OBJ_SIZE, TR_DATA_PTR,
+    TR_DATA_SIZE, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TYPE_FD, TYPE_FDA, TYPE_PTR,
 };
 use nb_binder::{Binder, Host, MAX_MAP, ProcId};
 use std::collections::HashMap;
@@ -62,10 +63,14 @@ struct ProcIo {
     pid: i32,
     memfd: OwnedFd,
     map: *mut u8,
-    /// What the guest holds as its binder descriptor. Readable (counter
-    /// non-zero) while the process has work nobody is waiting for, so that
-    /// `poll` and `epoll` on it behave like on the real driver.
+    /// What the guest holds as its binder descriptor: one end of a socket
+    /// pair, readable (a byte queued) while the process has work nobody is
+    /// waiting for, so that `poll` and `epoll` on it behave like on the real
+    /// driver. A socket, not an eventfd: every socket has an inode of its
+    /// own, by which the shim tells its contexts apart (card B11).
     event: OwnedFd,
+    /// The other end, which queues the byte.
+    event_peer: OwnedFd,
     signalled: bool,
 }
 
@@ -82,13 +87,23 @@ impl ProcIo {
             return;
         }
         self.signalled = on;
-        let mut v = 1u64;
-        // SAFETY: an eventfd transfers exactly eight bytes.
+        let mut v = 1u8;
+        // SAFETY: one byte to or from our own non-blocking sockets.
         unsafe {
             if on {
-                libc::write(self.event.as_raw_fd(), (&v as *const u64).cast(), 8);
+                libc::send(
+                    self.event_peer.as_raw_fd(),
+                    (&v as *const u8).cast(),
+                    1,
+                    libc::MSG_DONTWAIT,
+                );
             } else {
-                libc::read(self.event.as_raw_fd(), (&mut v as *mut u64).cast(), 8);
+                libc::recv(
+                    self.event.as_raw_fd(),
+                    (&mut v as *mut u8).cast(),
+                    1,
+                    libc::MSG_DONTWAIT,
+                );
             }
         }
     }
@@ -120,8 +135,14 @@ impl ProcIo {
             if map == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
-            let ev = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
-            if ev < 0 {
+            let mut pair = [-1; 2];
+            if libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                0,
+                pair.as_mut_ptr(),
+            ) != 0
+            {
                 let e = io::Error::last_os_error();
                 libc::munmap(map, MAX_MAP);
                 return Err(e);
@@ -130,7 +151,8 @@ impl ProcIo {
                 pid,
                 memfd,
                 map: map.cast(),
-                event: OwnedFd::from_raw_fd(ev),
+                event: OwnedFd::from_raw_fd(pair[0]),
+                event_peer: OwnedFd::from_raw_fd(pair[1]),
                 signalled: false,
             })
         }
@@ -305,6 +327,10 @@ fn scan_fds(pid: i32, w: &[u8]) -> Vec<u32> {
         }
         let arg = &w[pos + 4..pos + 4 + sz];
         pos += 4 + sz;
+        if cmd == BC_TRANSACTION_SG || cmd == BC_REPLY_SG {
+            scan_sg_fds(pid, arg, &mut need);
+            continue;
+        }
         if cmd != BC_TRANSACTION && cmd != BC_REPLY {
             continue;
         }
@@ -350,7 +376,69 @@ fn scan_fds(pid: i32, w: &[u8]) -> Vec<u32> {
     need
 }
 
+/// The descriptors of an `_SG` transaction (Linux 4.14): `FD` objects, and
+/// the arrays of `FDA` objects, which lie in the buffer of a `PTR` object.
+/// The data is read whole: objects differ in size, and an `FDA` names its
+/// parent by index.
+fn scan_sg_fds(pid: i32, arg: &[u8], need: &mut Vec<u32>) {
+    let u64at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let u32at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let n = (u64at(arg, TR_OFFSETS_SIZE) / 8) as usize;
+    let dsz = u64at(arg, TR_DATA_SIZE) as usize;
+    if n == 0 || n > MAX_MAP / 8 || dsz > MAX_MAP {
+        return;
+    }
+    let mut offs = vec![0u8; n * 8];
+    let mut data = vec![0u8; dsz];
+    if !read_mem(pid, u64at(arg, TR_OFFSETS_PTR), &mut offs)
+        || !read_mem(pid, u64at(arg, TR_DATA_PTR), &mut data)
+    {
+        return;
+    }
+    let add = |fd: u32, need: &mut Vec<u32>| {
+        if !need.contains(&fd) && need.len() < MAX_FDS {
+            need.push(fd);
+        }
+    };
+    let objs: Vec<usize> = offs.chunks(8).map(|o| u64at(o, 0) as usize).collect();
+    for &o in &objs {
+        if o.checked_add(OBJ_SIZE).is_none_or(|e| e > dsz) {
+            continue;
+        }
+        match u32at(&data, o) {
+            TYPE_FD => add(u64at(&data, o + 8) as u32, need),
+            TYPE_FDA if o + FDA_SIZE <= dsz => {
+                let (num, parent, poff) = (
+                    u64at(&data, o + 8) as usize,
+                    u64at(&data, o + 16) as usize,
+                    u64at(&data, o + 24),
+                );
+                let Some(&po) = objs.get(parent) else {
+                    continue;
+                };
+                if num == 0
+                    || num > MAX_FDS
+                    || po.checked_add(16).is_none_or(|e| e > dsz)
+                    || u32at(&data, po) != TYPE_PTR
+                {
+                    continue;
+                }
+                let mut fds = vec![0u8; num * 4];
+                if read_mem(pid, u64at(&data, po + 8).wrapping_add(poff), &mut fds) {
+                    for f in fds.chunks(4) {
+                        add(u32at(f, 0), need);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One binder context (card B11): `/dev/binder`, `/dev/hwbinder` or
+/// `/dev/vndbinder`, each a driver of its own.
 struct Broker {
+    listener: RawFd,
     core: Binder<OwnedFd>,
     io: Io,
     ep: RawFd,
@@ -399,12 +487,46 @@ impl Broker {
     /// Sends every answer the state machine has produced.
     fn deliver(&mut self) {
         for c in self.core.take_completions() {
+            if self.core.trace {
+                self.trace_delivery(c.proc, c.tid, &c.data);
+            }
             let Some(&fd) = self.threads.get(&(c.proc, c.tid)) else {
                 continue;
             };
             let fix: Vec<u32> = c.fds.iter().map(|f| f.0).collect();
             let fds: Vec<RawFd> = c.fds.iter().map(|f| f.1.as_raw_fd()).collect();
             send_resp(fd, c.status, c.write_consumed, &fix, &c.data, &fds);
+        }
+    }
+
+    /// With `--trace-binder`: the offsets of each transaction as the
+    /// receiver will find them.
+    fn trace_delivery(&mut self, p: ProcId, tid: i32, d: &[u8]) {
+        let base = self.core.map_base(p);
+        let mut pos = 0;
+        while pos + 4 <= d.len() {
+            let cmd = u32::from_le_bytes(d[pos..pos + 4].try_into().unwrap());
+            let sz = ((cmd >> 16) & 0x3fff) as usize;
+            if (cmd == 0x8040_7202 || cmd == 0x8040_7203) && pos + 4 + 64 <= d.len() {
+                let a = &d[pos + 4..pos + 4 + 64];
+                let u = |i: usize| u64::from_le_bytes(a[i..i + 8].try_into().unwrap());
+                let (osz, optr) = (u(40) as usize, u(56));
+                if osz > 0 {
+                    let mem = self.io.buf(p);
+                    let at = optr.wrapping_sub(base) as usize;
+                    let v: Vec<u64> = (0..osz / 8)
+                        .filter_map(|i| mem.get(at + i * 8..at + i * 8 + 8))
+                        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                        .collect();
+                    eprintln!(
+                        "binder:   deliver to {}:{tid} buf {:#x} data {} -> {v:?}",
+                        self.core.pid_of(p).unwrap_or(0),
+                        u(48).wrapping_sub(base),
+                        u(32)
+                    );
+                }
+            }
+            pos += 4 + sz;
         }
     }
 
@@ -693,19 +815,33 @@ fn listen_at(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
 /// `gpu`: guest GL connections go to the renderer in the app
 /// (`gfpipe`), which connects to `run/gl`. `display`: the guest's screen,
 /// which sizes the framebuffer (card K8).
+///
+/// `hwbinder`: the guest also has `/dev/hwbinder` and `/dev/vndbinder`
+/// (Android 8 and later, the `hwbinder` profile).
 pub fn supervise(
     dir: &Path,
     trace_binder: bool,
     gpu: bool,
     display: nb_abi::devipc::Display,
+    hwbinder: bool,
 ) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
-    let sock_path: PathBuf = run.join(std::ffi::OsStr::from_bytes(SOCK_NAME));
-    let _ = std::fs::remove_file(&sock_path);
+    let ncontexts = if hwbinder { CONTEXTS.len() } else { 1 };
+    let mut sock_paths: Vec<PathBuf> = Vec::new();
+    let mut listeners: Vec<RawFd> = Vec::new();
+    for (_, name) in &CONTEXTS[..ncontexts] {
+        let path = run.join(std::ffi::OsStr::from_bytes(name));
+        let _ = std::fs::remove_file(&path);
+        listeners.push(listen_at(&path, libc::SOCK_SEQPACKET)?);
+        sock_paths.push(path);
+    }
+    // Leftovers of a boot with more contexts.
+    for (_, name) in &CONTEXTS[ncontexts..] {
+        let _ = std::fs::remove_file(run.join(std::ffi::OsStr::from_bytes(name)));
+    }
     let pipe_path = run.join("pipe");
     let _ = std::fs::remove_file(&pipe_path);
-    let listener = listen_at(&sock_path, libc::SOCK_SEQPACKET)?;
     let pipe_listener = listen_at(&pipe_path, libc::SOCK_STREAM)?;
     let dev_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::DEV_SOCK));
     let host_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::HOST_SOCK));
@@ -761,7 +897,9 @@ pub fn supervise(
         }
         if child == 0 {
             libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-            libc::close(listener);
+            for &l in &listeners {
+                libc::close(l);
+            }
             libc::close(pipe_listener);
             libc::close(dev_listener);
             if gl_listener >= 0 {
@@ -779,19 +917,28 @@ pub fn supervise(
         (sfd, child)
     };
 
-    let mut b = Broker {
-        core: Binder::new(),
-        io: Io::default(),
-        // SAFETY: no preconditions.
-        ep: unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) },
-        conns: HashMap::new(),
-        by_pid: HashMap::new(),
-        threads: HashMap::new(),
-    };
-    b.core.trace = trace_binder;
-    b.watch(listener);
+    // SAFETY: no preconditions.
+    let ep = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    let mut ctxs: Vec<Broker> = listeners
+        .iter()
+        .map(|&listener| {
+            let mut b = Broker {
+                listener,
+                core: Binder::new(),
+                io: Io::default(),
+                ep,
+                conns: HashMap::new(),
+                by_pid: HashMap::new(),
+                threads: HashMap::new(),
+            };
+            b.core.trace = trace_binder;
+            b.watch(listener);
+            b
+        })
+        .collect();
+    let b = &ctxs[0];
     b.watch(sfd);
-    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, b.ep);
+    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, ep);
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
     let mut devs = crate::devhub::DevHub::new(
@@ -799,7 +946,7 @@ pub fn supervise(
         host_listener,
         audio_listener,
         mic_listener,
-        b.ep,
+        ep,
         display,
     )?;
     // Threads only now, in the parent: the guest's process was forked
@@ -809,7 +956,9 @@ pub fn supervise(
     let root = dir.join("root");
     let finish = |code: i32| -> ! {
         kill_guest(&root);
-        let _ = std::fs::remove_file(&sock_path);
+        for p in &sock_paths {
+            let _ = std::fs::remove_file(p);
+        }
         let _ = std::fs::remove_file(&pipe_path);
         let _ = std::fs::remove_file(&dev_path);
         let _ = std::fs::remove_file(&gl_path);
@@ -822,11 +971,11 @@ pub fn supervise(
         // SAFETY: epoll_event is plain data.
         let mut evs: [libc::epoll_event; 64] = unsafe { std::mem::zeroed() };
         // SAFETY: valid buffer of 64 events.
-        let n = unsafe { libc::epoll_wait(b.ep, evs.as_mut_ptr(), 64, SWEEP_MS) };
+        let n = unsafe { libc::epoll_wait(ep, evs.as_mut_ptr(), 64, SWEEP_MS) };
         for ev in evs.iter().take(n.max(0) as usize) {
             let fd = ev.u64 as RawFd;
-            if fd == listener {
-                b.accept(listener);
+            if let Some(b) = ctxs.iter_mut().find(|b| b.listener == fd) {
+                b.accept(fd);
             } else if fd == sfd {
                 loop {
                     // SAFETY: signalfd_siginfo is plain data; valid buffer.
@@ -862,12 +1011,17 @@ pub fn supervise(
                         finish(code);
                     }
                 }
-            } else if !pipes.on_readable(fd) && !devs.on_readable(fd) {
+            } else if !pipes.on_readable(fd)
+                && !devs.on_readable(fd)
+                && let Some(b) = ctxs.iter_mut().find(|b| b.conns.contains_key(&fd))
+            {
                 b.on_readable(fd);
             }
         }
         if last_sweep.elapsed().as_millis() as i32 >= SWEEP_MS {
-            b.sweep();
+            for b in &mut ctxs {
+                b.sweep();
+            }
             last_sweep = std::time::Instant::now();
         }
     }

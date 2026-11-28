@@ -6,7 +6,7 @@
 // traps them.
 pub use nb_abi::bipc::{
     BINDER_SET_CONTEXT_MGR, BINDER_SET_MAX_THREADS, BINDER_THREAD_EXIT, BINDER_VERSION,
-    BINDER_WRITE_READ, PROTOCOL_VERSION,
+    BINDER_WRITE_READ, FIX_CLOSE_ON_FREE, PROTOCOL_VERSION,
 };
 
 // Commands a process writes. Bits 16..30 of each value are the size of the
@@ -28,6 +28,11 @@ pub const BC_EXIT_LOOPER: u32 = 0x0000_630d;
 pub const BC_REQUEST_DEATH_NOTIFICATION: u32 = 0x400c_630e;
 pub const BC_CLEAR_DEATH_NOTIFICATION: u32 = 0x400c_630f;
 pub const BC_DEAD_BINDER_DONE: u32 = 0x4008_6310;
+/// Android 8 and later (Linux 4.14): `binder_transaction_data_sg`, the
+/// transaction followed by `u64 buffers_size`, the room the `PTR` objects'
+/// buffers take.
+pub const BC_TRANSACTION_SG: u32 = 0x4048_6311;
+pub const BC_REPLY_SG: u32 = 0x4048_6312;
 
 // Commands a process reads.
 pub const BR_ERROR: u32 = 0x8004_7200;
@@ -70,3 +75,16 @@ pub const TYPE_HANDLE: u32 = 0x7368_2a85;
 pub const TYPE_WEAK_HANDLE: u32 = 0x7768_2a85;
 pub const TYPE_FD: u32 = 0x6664_2a85;
 pub const FLAG_ACCEPTS_FDS: u32 = 0x100;
+
+// Android 8 and later (Linux 4.14). `struct binder_buffer_object`:
+// { u32 type; u32 flags; u64 buffer; u64 length; u64 parent; u64 parent_offset }.
+pub const TYPE_PTR: u32 = 0x7074_2a85;
+pub const PTR_SIZE: usize = 40;
+/// The `parent` and `parent_offset` fields are valid: the buffer's address
+/// is also written into the parent buffer at that offset.
+pub const PTR_HAS_PARENT: u32 = 0x01;
+// `struct binder_fd_array_object`:
+// { u32 type; u32 pad; u64 num_fds; u64 parent; u64 parent_offset }.
+// The descriptors are u32 values inside the parent buffer.
+pub const TYPE_FDA: u32 = 0x6664_6185;
+pub const FDA_SIZE: usize = 32;

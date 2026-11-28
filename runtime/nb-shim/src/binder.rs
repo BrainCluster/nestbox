@@ -1,12 +1,14 @@
-//! What a guest process sees as `/dev/binder`.
+//! What a guest process sees as `/dev/binder`, and, with the `hwbinder`
+//! profile (card B11), `/dev/hwbinder` and `/dev/vndbinder`.
 //! Specs: docs/specs/binder-wire.md (SP5), binder-semantics.md (SP6).
 //!
 //! The driver itself runs in the supervisor (crate `nb-binder`). This module
 //! only carries requests to it:
 //!
-//! - `open("/dev/binder")` returns an eventfd created by the broker, which
+//! - `open("/dev/binder")` returns a socket created by the broker, which
 //!   keeps it readable while the process has work nobody waits for. That is
-//!   all `poll` and `epoll` need.
+//!   all `poll` and `epoll` need. Its inode tells which context a
+//!   descriptor belongs to.
 //! - binder ioctls are trapped by request number and forwarded over a
 //!   per-thread socket. The broker reads the write buffer and the transaction
 //!   payload straight from this process's memory.
@@ -14,7 +16,8 @@
 //!   buffer instead: a memfd, also created by the broker, which writes
 //!   incoming transactions into it.
 //!
-//! One binder context per process: a second `open` shares the first one's.
+//! Each context is separate, with state of its own below (index `c` into
+//! `CONTEXTS`). A second `open` of a device shares the first one's.
 
 use crate::sys;
 use crate::sys::*;
@@ -49,27 +52,39 @@ const ST_INO: usize = 1;
 #[cfg(target_arch = "arm")]
 const ST_INO: usize = 12;
 
+/// Number of binder contexts.
+const N: usize = CONTEXTS.len();
+
 /// Pid that owns the state below. A forked child inherits a copy and must
 /// not use it.
 static OWNER: AtomicI32 = AtomicI32::new(0);
-static PROC_SOCK: AtomicI32 = AtomicI32::new(-1);
+static PROC_SOCK: [AtomicI32; N] = [const { AtomicI32::new(-1) }; N];
 /// The receive buffer (a memfd).
-static BUF_FD: AtomicI32 = AtomicI32::new(-1);
-/// The eventfd the guest's binder descriptors are duplicates of, and its
-/// device and inode numbers, by which such a duplicate is recognised. All
-/// eventfds share them, but no other eventfd can be mapped at all.
-static EVENT_FD: AtomicI32 = AtomicI32::new(-1);
-static EVENT_DEV: AtomicU64 = AtomicU64::new(0);
-static EVENT_INO: AtomicU64 = AtomicU64::new(0);
-/// Writable mapping of the receive buffer (the guest's is read-only).
-static SHADOW: AtomicUsize = AtomicUsize::new(0);
-static SHADOW_LEN: AtomicUsize = AtomicUsize::new(0);
+static BUF_FD: [AtomicI32; N] = [const { AtomicI32::new(-1) }; N];
+/// The socket the guest's binder descriptors are duplicates of, and its
+/// device and inode numbers, by which such a duplicate is recognised.
+static EVENT_FD: [AtomicI32; N] = [const { AtomicI32::new(-1) }; N];
+static EVENT_DEV: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+static EVENT_INO: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+/// Writable mapping of the receive buffer (the guest's is read-only), and
+/// the guest's address of it.
+static SHADOW: [AtomicUsize; N] = [const { AtomicUsize::new(0) }; N];
+static SHADOW_LEN: [AtomicUsize; N] = [const { AtomicUsize::new(0) }; N];
+static MAP_BASE: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static LOCK: AtomicBool = AtomicBool::new(false);
 
 /// Per-thread connections: `tid << 32 | (fd + 1)`, open addressing.
 const SLOTS: usize = 1024;
 const TOMB: u64 = u64::MAX;
-static THREADS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
+static THREADS: [[AtomicU64; SLOTS]; N] = [const { [const { AtomicU64::new(0) }; SLOTS] }; N];
+
+/// Descriptors of `FDA` objects to close when their buffer is freed
+/// (Linux 4.14 closes them in the receiver): `buffer offset << 32 | (fd + 1)`.
+const FDA_SLOTS: usize = 512;
+static FDA_FDS: [[AtomicU64; FDA_SLOTS]; N] =
+    [const { [const { AtomicU64::new(0) }; FDA_SLOTS] }; N];
+/// How many of them are in use: none, for everything before Android 8.
+static FDA_USED: [AtomicUsize; N] = [const { AtomicUsize::new(0) }; N];
 
 fn getpid() -> i32 {
     // SAFETY: no preconditions.
@@ -129,20 +144,21 @@ struct SockaddrUn {
     path: [u8; 108],
 }
 
-/// A new connection to the broker, or a negative errno.
-fn connect() -> isize {
+/// A new connection to the broker of context `c`, or a negative errno.
+fn connect(c: usize) -> isize {
     let dir = st().sock_dir.as_bytes();
+    let name = CONTEXTS[c].1;
     let mut addr = SockaddrUn {
         family: AF_UNIX,
         path: [0; 108],
     };
-    let n = dir.len() + 1 + SOCK_NAME.len();
+    let n = dir.len() + 1 + name.len();
     if n >= addr.path.len() {
         return -(ENAMETOOLONG as isize);
     }
     addr.path[..dir.len()].copy_from_slice(dir);
     addr.path[dir.len()] = b'/';
-    addr.path[dir.len() + 1..n].copy_from_slice(SOCK_NAME);
+    addr.path[dir.len() + 1..n].copy_from_slice(name);
     // SAFETY: plain syscalls on local data.
     unsafe {
         let fd = sys!(nr::SOCKET, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -272,33 +288,59 @@ fn simple(sock: i32, req: &Req) -> isize {
 
 /// Forgets everything inherited from the parent across `fork`.
 fn reset_inherited() {
-    for slot in &THREADS {
-        let v = slot.swap(0, Relaxed);
-        if v != 0 && v != TOMB {
-            close((v as u32) as i32 - 1);
+    for c in 0..N {
+        for slot in &THREADS[c] {
+            let v = slot.swap(0, Relaxed);
+            if v != 0 && v != TOMB {
+                close((v as u32) as i32 - 1);
+            }
         }
-    }
-    for fd in [&PROC_SOCK, &BUF_FD, &EVENT_FD] {
-        let v = fd.swap(-1, Relaxed);
-        if v >= 0 {
-            close(v);
+        // The parent's received descriptors stay open in the child: closing
+        // them is the parent's business, as with any other descriptor.
+        for slot in &FDA_FDS[c] {
+            slot.store(0, Relaxed);
         }
+        FDA_USED[c].store(0, Relaxed);
+        for fd in [&PROC_SOCK[c], &BUF_FD[c], &EVENT_FD[c]] {
+            let v = fd.swap(-1, Relaxed);
+            if v >= 0 {
+                close(v);
+            }
+        }
+        SHADOW[c].store(0, Relaxed);
+        SHADOW_LEN[c].store(0, Relaxed);
+        MAP_BASE[c].store(0, Relaxed);
     }
-    SHADOW.store(0, Relaxed);
-    SHADOW_LEN.store(0, Relaxed);
 }
 
-/// True when this process has an open binder context of its own.
-fn active() -> Option<i32> {
-    let pid = getpid();
-    (PROC_SOCK.load(Relaxed) >= 0 && OWNER.load(Relaxed) == pid).then_some(pid)
+/// The context a guest device path names, if this guest has it.
+pub fn context_of_path(guest: &[u8]) -> Option<usize> {
+    let c = CONTEXTS.iter().position(|(path, _)| *path == guest)?;
+    (c == 0 || st().profile & nb_abi::PROFILE_HWBINDER != 0).then_some(c)
 }
 
-/// The calling thread's connection to the broker, created on first use.
-fn thread_sock(tid: i32) -> isize {
+/// True when process `pid` (the caller) has context `c` open itself.
+fn is_open(c: usize, pid: i32) -> bool {
+    PROC_SOCK[c].load(Relaxed) >= 0 && OWNER.load(Relaxed) == pid
+}
+
+/// The context whose binder descriptor `fd` is a duplicate of.
+fn context_of_fd(fd: i32, pid: i32) -> Option<usize> {
+    if fd < 0 || !(0..N).any(|c| is_open(c, pid)) {
+        return None;
+    }
+    let id = ident(fd)?;
+    (0..N).find(|&c| {
+        is_open(c, pid) && id == (EVENT_DEV[c].load(Relaxed), EVENT_INO[c].load(Relaxed))
+    })
+}
+
+/// The calling thread's connection to the broker of context `c`, created
+/// on first use.
+fn thread_sock(c: usize, tid: i32) -> isize {
     let start = tid as usize % SLOTS;
     for k in 0..SLOTS {
-        let v = THREADS[(start + k) % SLOTS].load(Relaxed);
+        let v = THREADS[c][(start + k) % SLOTS].load(Relaxed);
         if v == 0 {
             break;
         }
@@ -306,13 +348,13 @@ fn thread_sock(tid: i32) -> isize {
             return (v as u32) as isize - 1;
         }
     }
-    let fd = connect();
+    let fd = connect(c);
     if fd < 0 {
         return fd;
     }
     let entry = (tid as u64) << 32 | (fd as u64 + 1);
     for k in 0..SLOTS {
-        let slot = &THREADS[(start + k) % SLOTS];
+        let slot = &THREADS[c][(start + k) % SLOTS];
         let v = slot.load(Relaxed);
         if (v == 0 || v == TOMB) && slot.compare_exchange(v, entry, Relaxed, Relaxed).is_ok() {
             return fd;
@@ -322,10 +364,10 @@ fn thread_sock(tid: i32) -> isize {
     -(ENOMEM as isize)
 }
 
-fn drop_thread(tid: i32) {
+fn drop_thread(c: usize, tid: i32) {
     let start = tid as usize % SLOTS;
     for k in 0..SLOTS {
-        let slot = &THREADS[(start + k) % SLOTS];
+        let slot = &THREADS[c][(start + k) % SLOTS];
         let v = slot.load(Relaxed);
         if v == 0 {
             return;
@@ -338,21 +380,21 @@ fn drop_thread(tid: i32) {
     }
 }
 
-/// `open("/dev/binder")`.
-pub fn open(flags: u32) -> isize {
+/// `open` of the device of context `c` (`context_of_path`).
+pub fn open(c: usize, flags: u32) -> isize {
     lock();
-    let r = open_locked(flags);
+    let r = open_locked(c, flags);
     unlock();
     r
 }
 
-fn open_locked(flags: u32) -> isize {
+fn open_locked(c: usize, flags: u32) -> isize {
     let pid = getpid();
     if OWNER.swap(pid, Relaxed) != pid {
         reset_inherited();
     }
-    if PROC_SOCK.load(Relaxed) < 0 {
-        let sock = connect();
+    if PROC_SOCK[c].load(Relaxed) < 0 {
+        let sock = connect(c);
         if sock < 0 {
             // No broker: the container was started without binder.
             return -(ENOENT as isize);
@@ -385,11 +427,11 @@ fn open_locked(flags: u32) -> isize {
         }
         let event = move_high(ctl_fd(&ctl, 1));
         let (dev, ino) = ident(event).unwrap_or((0, 0));
-        EVENT_DEV.store(dev, Relaxed);
-        EVENT_INO.store(ino, Relaxed);
-        EVENT_FD.store(event, Relaxed);
-        BUF_FD.store(move_high(ctl_fd(&ctl, 0)), Relaxed);
-        PROC_SOCK.store(sock, Relaxed);
+        EVENT_DEV[c].store(dev, Relaxed);
+        EVENT_INO[c].store(ino, Relaxed);
+        EVENT_FD[c].store(event, Relaxed);
+        BUF_FD[c].store(move_high(ctl_fd(&ctl, 0)), Relaxed);
+        PROC_SOCK[c].store(sock, Relaxed);
     }
     let cmd = if flags & O_CLOEXEC != 0 {
         F_DUPFD_CLOEXEC
@@ -397,7 +439,7 @@ fn open_locked(flags: u32) -> isize {
         F_DUPFD
     };
     // SAFETY: duplicating a descriptor this module owns.
-    unsafe { sys!(nr::FCNTL64, EVENT_FD.load(Relaxed), cmd, 0) }
+    unsafe { sys!(nr::FCNTL64, EVENT_FD[c].load(Relaxed), cmd, 0) }
 }
 
 /// A trapped `close`. Closing a binder descriptor wakes every thread of
@@ -408,18 +450,16 @@ fn open_locked(flags: u32) -> isize {
 /// `a` holds the guest's `close` arguments.
 pub unsafe fn close_hook(a: &[usize; 6]) -> isize {
     let fd = a[0] as i32;
-    if fd >= 0
-        && let Some(pid) = active()
-        && fd != EVENT_FD.load(Relaxed)
-        && ident(fd) == Some((EVENT_DEV.load(Relaxed), EVENT_INO.load(Relaxed)))
+    if let Some(c) = context_of_fd(fd, getpid())
+        && fd != EVENT_FD[c].load(Relaxed)
     {
         let req = Req {
             op: OP_FLUSH,
-            pid,
+            pid: getpid(),
             tid: gettid(),
             ..Req::default()
         };
-        send(PROC_SOCK.load(Relaxed), &req);
+        send(PROC_SOCK[c].load(Relaxed), &req);
     }
     // SAFETY: the guest's own call, unchanged.
     unsafe { raw(nr::CLOSE as usize, a) }
@@ -431,20 +471,21 @@ pub unsafe fn close_hook(a: &[usize; 6]) -> isize {
 /// # Safety
 /// `a` holds the guest's `mmap` arguments.
 pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
-    let fd = a[4] as i32;
-    let ours = fd >= 0
-        && active().is_some()
-        && ident(fd) == Some((EVENT_DEV.load(Relaxed), EVENT_INO.load(Relaxed)));
-    if !ours {
+    let Some(c) = context_of_fd(a[4] as i32, getpid()) else {
         // SAFETY: the guest's own call, unchanged.
         return unsafe { raw(n as usize, a) };
-    }
-    if SHADOW.load(Relaxed) != 0 {
+    };
+    if SHADOW[c].load(Relaxed) != 0 {
         return -(EBUSY as isize);
     }
     let mut b = *a;
     b[1] = a[1].min(MAX_MAP);
-    b[4] = BUF_FD.load(Relaxed) as usize;
+    // Shared, whatever the guest asked for: libbinder and libhwbinder map
+    // the driver MAP_PRIVATE, which the real driver ignores (its pages are
+    // its own). A private mapping of the memfd need not see what the broker
+    // writes later through its own mapping.
+    b[3] = (a[3] & !0xf) | MAP_SHARED;
+    b[4] = BUF_FD[c].load(Relaxed) as usize;
     b[5] = 0;
     // SAFETY: the guest's own call, on the receive buffer, length clamped.
     let base = unsafe { raw(n as usize, &b) };
@@ -458,12 +499,12 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
             b[1],
             PROT_READ | PROT_WRITE,
             MAP_SHARED,
-            BUF_FD.load(Relaxed),
+            BUF_FD[c].load(Relaxed),
             0,
         )
     };
     let tid = gettid();
-    let sock = thread_sock(tid);
+    let sock = thread_sock(c, tid);
     let mut status = if is_err(shadow) { shadow } else { sock.min(0) };
     if status == 0 {
         let req = Req {
@@ -489,8 +530,9 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
         }
         return status;
     }
-    SHADOW_LEN.store(b[1], Relaxed);
-    SHADOW.store(shadow as usize, Relaxed);
+    SHADOW_LEN[c].store(b[1], Relaxed);
+    MAP_BASE[c].store(base as usize as u64, Relaxed);
+    SHADOW[c].store(shadow as usize, Relaxed);
     base
 }
 
@@ -499,7 +541,16 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
 /// # Safety
 /// `a` holds the guest's `ioctl` arguments.
 pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
-    let Some(pid) = active() else {
+    // With one context open (always, before Android 8) its descriptor is
+    // the only binder one: no need to look at the descriptor.
+    let pid = getpid();
+    let open: [bool; N] = core::array::from_fn(|c| is_open(c, pid));
+    let c = match open.iter().filter(|&&o| o).count() {
+        0 => None,
+        1 => open.iter().position(|&o| o),
+        _ => context_of_fd(a[0] as i32, pid),
+    };
+    let Some(c) = c else {
         // SAFETY: the guest's own call, unchanged.
         return unsafe { raw(nr::IOCTL as usize, a) };
     };
@@ -517,7 +568,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
         _ => {}
     }
     let tid = gettid();
-    let sock = thread_sock(tid);
+    let sock = thread_sock(c, tid);
     if sock < 0 {
         return sock;
     }
@@ -531,7 +582,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
     };
     match cmd {
         // SAFETY: the guest passed a `struct binder_write_read *`.
-        BINDER_WRITE_READ => unsafe { write_read(sock, req, a[2] as *mut u64) },
+        BINDER_WRITE_READ => unsafe { write_read(c, sock, req, a[2] as *mut u64) },
         BINDER_SET_MAX_THREADS => {
             if a[2] == 0 {
                 return -(EFAULT as isize);
@@ -541,14 +592,16 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             req.a[0] = unsafe { (a[2] as *const u32).read_unaligned() } as u64;
             simple(sock, &req)
         }
-        BINDER_SET_CONTEXT_MGR => {
+        // The _EXT form's object only carries scheduling flags, which the
+        // driver does not apply.
+        BINDER_SET_CONTEXT_MGR | BINDER_SET_CONTEXT_MGR_EXT => {
             req.op = OP_SET_CONTEXT_MGR;
             simple(sock, &req)
         }
         BINDER_THREAD_EXIT => {
             req.op = OP_THREAD_EXIT;
             let r = simple(sock, &req);
-            drop_thread(tid);
+            drop_thread(c, tid);
             r
         }
         _ => -(EINVAL as isize),
@@ -597,7 +650,7 @@ fn send_fds(sock: i32, mut req: Req, wanted: &[u8]) {
 ///
 /// # Safety
 /// `bwr` points to the guest's `struct binder_write_read` (six `u64`).
-unsafe fn write_read(sock: i32, mut req: Req, bwr: *mut u64) -> isize {
+unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64) -> isize {
     if bwr.is_null() {
         return -(EFAULT as isize);
     }
@@ -605,6 +658,7 @@ unsafe fn write_read(sock: i32, mut req: Req, bwr: *mut u64) -> isize {
     let f = |i: usize| unsafe { bwr.add(i).read_unaligned() };
     // write_size, write_consumed, write_buffer, read_size, read_consumed, read_buffer
     let (rsize, rconsumed, rbuf) = (f(3), f(4), f(5));
+    let (wsize, wconsumed, wbuf) = (f(0), f(1), f(2));
     req.op = OP_WR;
     req.a = [f(2), f(0), f(1), rsize, rconsumed];
     let r = send(sock, &req);
@@ -658,21 +712,105 @@ unsafe fn write_read(sock: i32, mut req: Req, bwr: *mut u64) -> isize {
         bwr.add(1).write_unaligned(resp.write_consumed);
         bwr.add(4).write_unaligned(rconsumed + len as u64);
     }
+    // The buffers the guest freed: the driver closes the descriptors of
+    // their FDA objects (Linux 4.14).
+    if wconsumed < resp.write_consumed && resp.write_consumed <= wsize {
+        // SAFETY: caller contract: the guest's write buffer holds
+        // `write_size` bytes, of which the broker consumed these.
+        let w = unsafe {
+            core::slice::from_raw_parts(
+                (wbuf + wconsumed) as usize as *const u8,
+                (resp.write_consumed - wconsumed) as usize,
+            )
+        };
+        close_freed(c, w);
+    }
     // Descriptors that came with a transaction: tell the guest their numbers.
-    let (shadow, shadow_len) = (SHADOW.load(Relaxed), SHADOW_LEN.load(Relaxed));
+    let (shadow, shadow_len) = (SHADOW[c].load(Relaxed), SHADOW_LEN[c].load(Relaxed));
+    let read = &buf[fix_end..fix_end + len];
     for i in 0..nfds {
         let fd = ctl_fd(&ctl, i);
-        let off = if i < resp.nfix as usize {
-            u32::from_le_bytes(buf[hdr + 4 * i..hdr + 4 * i + 4].try_into().unwrap()) as usize
+        let fix = if i < resp.nfix as usize {
+            u32::from_le_bytes(buf[hdr + 4 * i..hdr + 4 * i + 4].try_into().unwrap())
         } else {
-            usize::MAX
+            u32::MAX
         };
-        if shadow != 0 && off.checked_add(4).is_some_and(|end| end <= shadow_len) {
+        let off = (fix & !FIX_CLOSE_ON_FREE) as usize;
+        if fix != u32::MAX && shadow != 0 && off.checked_add(4).is_some_and(|end| end <= shadow_len)
+        {
             // SAFETY: inside the shadow mapping of the receive buffer.
             unsafe { ((shadow + off) as *mut i32).write_unaligned(fd) };
+            if fix & FIX_CLOSE_ON_FREE != 0 {
+                remember_fda(c, read, fd);
+            }
         } else {
             close(fd);
         }
     }
     resp.status as isize
+}
+
+/// The receive-buffer offset of the transaction in read data `r` (one
+/// transaction per answer, as from the driver).
+fn txn_buffer(c: usize, r: &[u8]) -> Option<u32> {
+    let mut pos = 0;
+    while pos + 4 <= r.len() {
+        let cmd = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap());
+        let sz = ((cmd >> 16) & 0x3fff) as usize;
+        // BR_TRANSACTION, BR_REPLY: data.ptr.buffer at 48.
+        if (cmd == 0x8040_7202 || cmd == 0x8040_7203) && pos + 4 + 56 <= r.len() {
+            let at = pos + 4 + 48;
+            let ptr = u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
+            return u32::try_from(ptr.wrapping_sub(MAP_BASE[c].load(Relaxed))).ok();
+        }
+        pos += 4 + sz;
+    }
+    None
+}
+
+/// Notes `fd`, of an FDA object in the transaction in `read`, for closing
+/// when that buffer is freed. Without room it stays open, as before card
+/// B11: a leak, not a wrong close.
+fn remember_fda(c: usize, read: &[u8], fd: i32) {
+    let Some(buffer) = txn_buffer(c, read) else {
+        return;
+    };
+    let entry = (buffer as u64) << 32 | (fd as u32 as u64 + 1);
+    for slot in &FDA_FDS[c] {
+        if slot.compare_exchange(0, entry, Relaxed, Relaxed).is_ok() {
+            FDA_USED[c].fetch_add(1, Relaxed);
+            return;
+        }
+    }
+}
+
+/// Closes the FDA descriptors of the buffers `BC_FREE_BUFFER` commands in
+/// the consumed write data `w` freed.
+fn close_freed(c: usize, w: &[u8]) {
+    const BC_FREE_BUFFER: u32 = 0x4008_6303;
+    if FDA_USED[c].load(Relaxed) == 0 {
+        return;
+    }
+    let base = MAP_BASE[c].load(Relaxed);
+    let mut pos = 0;
+    while pos + 4 <= w.len() {
+        let cmd = u32::from_le_bytes(w[pos..pos + 4].try_into().unwrap());
+        let sz = ((cmd >> 16) & 0x3fff) as usize;
+        if cmd == BC_FREE_BUFFER && pos + 12 <= w.len() {
+            let ptr = u64::from_le_bytes(w[pos + 4..pos + 12].try_into().unwrap());
+            if let Ok(buffer) = u32::try_from(ptr.wrapping_sub(base)) {
+                for slot in &FDA_FDS[c] {
+                    let v = slot.load(Relaxed);
+                    if v != 0
+                        && (v >> 32) as u32 == buffer
+                        && slot.compare_exchange(v, 0, Relaxed, Relaxed).is_ok()
+                    {
+                        FDA_USED[c].fetch_sub(1, Relaxed);
+                        close((v as u32).wrapping_sub(1) as i32);
+                    }
+                }
+            }
+        }
+        pos += 4 + sz;
+    }
 }

@@ -378,7 +378,28 @@ def cmd_guest_setup(args) -> int:
     out, code = app_exec("libnb_run.so", ["extract", "rootfs.tar", CONTAINER], 600, tag="extract")
     print(out.strip())
     sh(f"run-as {pkg} rm files/rootfs.tar")
+    # The image's profile (card E0), as a ROM manifest would give it. Without
+    # one the container boots with the Android 7.1 emulator profile.
+    prof = GUEST_PROFILES.get(args.api)
+    if prof and code == "0":
+        tmp = ROOTFS_DIR / "rom-profile.json"
+        tmp.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8", newline="\n")
+        adb("push", str(tmp), f"{DEVICE_TMP}/rom-profile.json")
+        sh(f"run-as {pkg} sh -c 'cat > files/{CONTAINER}/rom.json' < {DEVICE_TMP}/rom-profile.json")
+        print(f"profile: {', '.join(prof['profile'])}")
     return 0 if code == "0" else 1
+
+
+# What `guest setup` gives `main` for images that are not Android 7.1: the
+# profile part of a ROM manifest (container-layout.md section 2.1).
+GUEST_PROFILES = {
+    "28": {
+        "android_api": 28,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+    },
+}
 
 
 def cmd_guest_run(args) -> int:
@@ -1104,6 +1125,12 @@ def cmd_guest_boot(args) -> int:
            f"run-as {pkg} sh -c 'cat > {tone}' < /data/local/tmp/nb-mic-tone; rm -f /data/local/tmp/nb-mic-tone")
     else:
         sh(f"run-as {pkg} rm -f {tone}", check=False)
+    # With --gpu the app's VmService reads this switch (debuggable builds).
+    trace = f"files/{CONTAINER}/trace-binder"
+    if args.gpu and args.trace_binder:
+        sh(f"run-as {pkg} touch {trace}")
+    else:
+        sh(f"run-as {pkg} rm -f {trace}", check=False)
     guest_start(pkg, flags, args.seconds, gpu=args.gpu)
     print("--- guest processes")
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
@@ -1154,6 +1181,9 @@ def cmd_test(args) -> int:
 SYS_IMG_URL = "https://dl.google.com/android/repository/sys-img/android/{name}.zip"
 SYS_IMAGES = {
     "25": ("arm64-v8a-25_r02", "arm64-v8a"),
+    # Android 9 (card E9): system-as-root, with a vendor partition; both
+    # images are GPT disks of one partition.
+    "28": ("arm64-v8a-28_r02", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 
@@ -1305,6 +1335,10 @@ def cmd_rootfs_fetch(args) -> int:
     if not zpath.exists():
         print(f"downloading {name}.zip ...")
         urllib.request.urlretrieve(SYS_IMG_URL.format(name=name), zpath)
+    with zipfile.ZipFile(zpath) as z:
+        if f"{subdir}/vendor.img" in z.namelist():
+            unpack_sar_images(z, subdir, dl / name, api)
+            return 0
     img_dir = dl / subdir
     if not (img_dir / "system.img").exists():
         with zipfile.ZipFile(zpath) as z:
@@ -1354,6 +1388,81 @@ def unpack_images(img_dir: Path, name: str) -> None:
         f"mount -t ext4 -o loop,ro {dev}/system.img {stage}/system; "
         f"tar -cf {tar} -C {stage} .; "
         f"umount {stage}/system; rm -rf {stage} {dev}; chmod 644 {tar}; ls -la {tar}"
+    )
+    print(root(script, timeout=1800))
+    out = ROOTFS_DIR / f"rootfs-{name}.tar"
+    ROOTFS_DIR.mkdir(parents=True, exist_ok=True)
+    adb("pull", tar, str(out), capture=False)
+    write_manifest(out)
+
+
+def gpt_partition(head: bytes) -> tuple[int, int]:
+    """Offset and size of the only partition of a GPT disk image, from its
+    first MiB (the emulator's images from API 28 on)."""
+    import struct
+
+    if head[512:520] != b"EFI PART":
+        die("not a GPT disk image")
+    entries_lba, count, size = struct.unpack("<QII", head[512 + 72:512 + 88])
+    first = last = 0
+    for i in range(count):
+        e = head[entries_lba * 512 + i * size:entries_lba * 512 + (i + 1) * size]
+        if len(e) < 48:
+            break
+        f, l = struct.unpack("<QQ", e[32:48])
+        if f:
+            if first:
+                die("more than one partition in the image")
+            first, last = f, l
+    if not first:
+        die("no partition in the image")
+    return first * 512, (last - first + 1) * 512
+
+
+def unpack_sar_images(z, subdir: str, out_dir: Path, name: str) -> None:
+    """A system-as-root image with a vendor partition (Android 9 and later)
+    to rootfs/rootfs-<name>.tar: the system partition is the root, and the
+    vendor partition is mounted on its /vendor. The partitions are cut out
+    of the GPT disk images on the PC and loop-mounted on the phone as root,
+    which preserves owners, modes and symlinks."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dev = f"{DEVICE_TMP}/img{name}"
+    sh(f"mkdir -p {dev}")
+    for part in ("system", "vendor"):
+        ext = out_dir / f"{part}.ext4"
+        if not ext.exists():
+            print(f"cutting the {part} partition out of {part}.img ...")
+            with z.open(f"{subdir}/{part}.img") as f:
+                head = f.read(1 << 20)
+                off, size = gpt_partition(head)
+                buf = head[off:]
+                left = size - len(buf)
+                with open(ext.with_suffix(".tmp"), "wb") as o:
+                    if off > len(head):
+                        f.read(off - len(head))
+                        buf = b""
+                        left = size
+                    o.write(buf)
+                    while left > 0:
+                        chunk = f.read(min(left, 1 << 22))
+                        if not chunk:
+                            die(f"{part}.img ends early")
+                        o.write(chunk)
+                        left -= len(chunk)
+            ext.with_suffix(".tmp").replace(ext)
+        print(f"pushing {part}.ext4 ...")
+        adb("push", str(ext), f"{dev}/{part}.ext4", capture=False)
+    stage = f"{DEVICE_TMP}/stage{name}"
+    tar = f"{DEVICE_TMP}/rootfs-{name}.tar"
+    print("unpacking on device ...")
+    script = (
+        f"set -e; umount {stage}/vendor 2>/dev/null || true; umount {stage} 2>/dev/null || true; "
+        f"rm -rf {stage}; mkdir -p {stage}; "
+        f"mount -t ext4 -o loop,ro {dev}/system.ext4 {stage}; "
+        f"[ -d {stage}/vendor ] || {{ echo 'no /vendor directory in the system image'; exit 1; }}; "
+        f"mount -t ext4 -o loop,ro {dev}/vendor.ext4 {stage}/vendor; "
+        f"tar -cf {tar} -C {stage} .; "
+        f"umount {stage}/vendor; umount {stage}; rm -rf {stage} {dev}; chmod 644 {tar}; ls -la {tar}"
     )
     print(root(script, timeout=1800))
     out = ROOTFS_DIR / f"rootfs-{name}.tar"

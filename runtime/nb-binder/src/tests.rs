@@ -639,3 +639,151 @@ fn bad_input_does_not_panic() {
     w.b.release(sm);
     assert_eq!(w.b.counts(), (0, 0, 0));
 }
+
+/// `struct binder_buffer_object` (Linux 4.14).
+fn ptr_obj(flags: u32, buffer: u64, length: u64, parent: u64, parent_offset: u64) -> Vec<u8> {
+    let mut o = TYPE_PTR.to_le_bytes().to_vec();
+    o.extend_from_slice(&flags.to_le_bytes());
+    for v in [buffer, length, parent, parent_offset] {
+        o.extend_from_slice(&v.to_le_bytes());
+    }
+    o
+}
+
+/// `struct binder_fd_array_object`.
+fn fda_obj(num: u64, parent: u64, parent_offset: u64) -> Vec<u8> {
+    let mut o = TYPE_FDA.to_le_bytes().to_vec();
+    o.extend_from_slice(&0u32.to_le_bytes());
+    for v in [num, parent, parent_offset] {
+        o.extend_from_slice(&v.to_le_bytes());
+    }
+    o
+}
+
+/// The shape of a HIDL call (libhwbinder): a root buffer holding a pointer
+/// to a child buffer and an array of descriptors.
+fn hidl_call(w: &mut World, pid: i32, h: u32, extra: u64, objs: &[Vec<u8>]) -> Vec<u8> {
+    let data: Vec<u8> = objs.concat();
+    let mut offs = Vec::new();
+    let mut at = 0u64;
+    for o in objs {
+        offs.push(at);
+        at += o.len() as u64;
+    }
+    let mut t = w.txn(pid, BC_TRANSACTION_SG, h, 1, TF_ACCEPT_FDS, &data, &offs);
+    t.extend_from_slice(&extra.to_le_bytes());
+    t
+}
+
+#[test]
+fn scatter_gather_buffers_and_descriptor_arrays() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+    w.enter(svc, 31);
+
+    // In the caller's memory: the child, then the root, whose field at 8
+    // points to the child and whose field at 16 holds descriptors 5 and 6.
+    let child = w.put(40, b"child-data");
+    let mut root = vec![0xEEu8; 8];
+    root.extend_from_slice(&child.to_le_bytes());
+    root.extend_from_slice(&5u32.to_le_bytes());
+    root.extend_from_slice(&6u32.to_le_bytes());
+    root.extend_from_slice(&[0; 8]);
+    let root_at = w.put(40, &root);
+    let objs = [
+        ptr_obj(0, root_at, 32, 0, 0),
+        ptr_obj(PTR_HAS_PARENT, child, 10, 0, 8),
+        fda_obj(2, 0, 16),
+    ];
+    let t = hidl_call(&mut w, 40, h, 32 + 16, &objs);
+    let r = w.wr(cl, 40, &t);
+    let got = r.iter().find(|x| x.0 == svc).expect("delivered");
+    let Br::Txn { data, buffer, .. } = txn_of(&got.3) else {
+        unreachable!()
+    };
+    // The buffers follow the data and the offsets, in the receiver.
+    let root_new = u64le(&data, 8);
+    let child_new = u64le(&data, 40 + 8);
+    let sg = buffer + 112 + 24;
+    assert_eq!((root_new, child_new), (sg, sg + 32));
+    let mem = &w.h.bufs[&svc];
+    let at = |a: u64| (a - BASE) as usize;
+    assert_eq!(&mem[at(child_new)..at(child_new) + 10], b"child-data");
+    // The root's pointer now points to the receiver's copy of the child.
+    assert_eq!(u64le(mem, at(root_new) + 8), child_new);
+    assert_eq!(&mem[at(root_new)..at(root_new) + 8], &[0xEE; 8]);
+    // Descriptors 5 and 6, stored over the sender's numbers in the root,
+    // to be closed by the receiver's shim when it frees the buffer.
+    let pos = at(root_new) as u32 + 16;
+    assert_eq!(
+        got.4,
+        vec![
+            (pos | FIX_CLOSE_ON_FREE, 1005),
+            ((pos + 4) | FIX_CLOSE_ON_FREE, 1006)
+        ]
+    );
+
+    // A reply with BC_REPLY_SG and no objects.
+    let mut reply = w.txn(30, BC_REPLY_SG, 0, 0, 0, b"done", &[]);
+    reply.extend_from_slice(&0u64.to_le_bytes());
+    let mut wr = cmd64(BC_FREE_BUFFER, buffer);
+    wr.extend(reply);
+    let r = w.wr(svc, 31, &wr);
+    let caller = r.iter().find(|x| x.0 == cl).unwrap();
+    let Br::Txn { cmd, data, .. } = txn_of(&caller.3) else {
+        unreachable!()
+    };
+    assert_eq!((cmd, data.as_slice()), (BR_REPLY, &b"done"[..]));
+}
+
+#[test]
+fn bad_scatter_gather_fails_the_call() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish(&mut w, sm, (svc, 30), (cl, 40));
+    let root = w.put(40, &[0u8; 32]);
+    let cases: Vec<(u64, Vec<Vec<u8>>)> = vec![
+        // Not enough room for the buffer.
+        (16, vec![ptr_obj(0, root, 32, 0, 0)]),
+        // A size that is not a multiple of 8.
+        (36, vec![ptr_obj(0, root, 32, 0, 0)]),
+        // The parent is the object itself, or later.
+        (64, vec![ptr_obj(PTR_HAS_PARENT, root, 32, 0, 0)]),
+        // The fixup lies outside the parent.
+        (
+            64,
+            vec![
+                ptr_obj(0, root, 32, 0, 0),
+                ptr_obj(PTR_HAS_PARENT, root, 8, 0, 28),
+            ],
+        ),
+        // A descriptor array whose parent is not a buffer.
+        (0, vec![obj(TYPE_FD, 0, 5, 0), fda_obj(1, 0, 0)]),
+        // Descriptors past the end of the parent.
+        (32, vec![ptr_obj(0, root, 32, 0, 0), fda_obj(3, 0, 24)]),
+        // A descriptor the sender does not have.
+        (32, vec![ptr_obj(0, root, 32, 0, 0), fda_obj(1, 0, 0)]),
+    ];
+    // The last case: descriptor 500 in the root.
+    let bad_fd = w.put(40, &[500u32.to_le_bytes(), [0; 4]].concat());
+    for (i, (extra, objs)) in cases.into_iter().enumerate() {
+        let mut objs = objs;
+        if i == 6 {
+            objs[0] = ptr_obj(0, bad_fd, 8, 0, 0);
+            objs[1] = fda_obj(1, 0, 0);
+        }
+        let t = hidl_call(&mut w, 40, h, extra, &objs);
+        let r = w.wr(cl, 41, &t);
+        assert!(
+            only(&r).3.contains(&Br::Simple(BR_FAILED_REPLY)),
+            "case {i}: {:?}",
+            r
+        );
+    }
+    assert_eq!(w.b.counts().2, 0, "no transaction left behind");
+}

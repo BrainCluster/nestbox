@@ -16,6 +16,11 @@
 //!   once, forever, when the pipe closes (the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
 //!   state thread in system_server, which then uses a whole core). These
 //!   connections are held open and never answered: no events.
+//! - `qemud:sensors`: the emulator's sensors HAL asks `list-sensors` and
+//!   reads a mask of the sensors the host has. It is answered 0, none, and
+//!   held open (card E9: on end of file Android 9's sensors HAL reports a
+//!   count of -1, which aborts it and then system_server). Real sensors are
+//!   card D5.
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
@@ -33,6 +38,8 @@ enum State {
     Naming(Vec<u8>),
     /// Named; incoming data is dropped.
     Sink,
+    /// `qemud:sensors`: incoming data is read for `list-sensors`.
+    Sensors,
 }
 
 pub struct Hub {
@@ -51,8 +58,16 @@ pub struct Hub {
 
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
-    matches!(service, b"qemud:fingerprintlisten" | b"qemud:gps")
+    matches!(
+        service,
+        b"qemud:fingerprintlisten" | b"qemud:gps" | b"qemud:sensors"
+    )
 }
+
+/// The answer to the sensors HAL's `list-sensors`: the mask 0, framed as
+/// qemud messages are on the pipe (four hex digits of length, then the
+/// payload).
+const NO_SENSORS: &[u8] = b"00010";
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
 fn send_fd(sock: RawFd, fd: RawFd) -> bool {
@@ -273,7 +288,12 @@ impl Hub {
                     // SAFETY: half-close of our own socket.
                     unsafe { libc::shutdown(fd, libc::SHUT_WR) };
                 }
-                self.conns.insert(fd, State::Sink);
+                let state = if service == b"qemud:sensors" {
+                    State::Sensors
+                } else {
+                    State::Sink
+                };
+                self.conns.insert(fd, state);
                 continue;
             }
             // SAFETY: valid buffer.
@@ -287,6 +307,19 @@ impl Hub {
                 // removes it from the epoll set.
                 unsafe { libc::close(fd) };
                 break;
+            }
+            if matches!(self.conns.get(&fd), Some(State::Sensors))
+                && buf[..r as usize].windows(12).any(|w| w == b"list-sensors")
+            {
+                // SAFETY: a short write to our own socket.
+                unsafe {
+                    libc::send(
+                        fd,
+                        NO_SENSORS.as_ptr().cast(),
+                        NO_SENSORS.len(),
+                        libc::MSG_NOSIGNAL,
+                    )
+                };
             }
         }
         true

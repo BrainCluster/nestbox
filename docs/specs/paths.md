@@ -152,10 +152,21 @@ start-up check removes store files that no symlink references.
 `bind`, `connect`, `sendto`, `sendmsg` with an `AF_UNIX` pathname address:
 translate the path as above. If the host path exceeds 107 bytes, open the
 host directory with `O_PATH` and use `/proc/self/fd/<fd>/<basename>` as the
-address, closing the fd afterwards. Abstract addresses (leading NUL) are
-prefixed with an 8-byte container id from the state so two containers do not
-collide. `getsockname`, `getpeername` and `recvfrom` reverse both
-transformations.
+address, closing the fd afterwards.
+
+Abstract addresses (a leading NUL) live in the guest's own namespace
+(implemented 2026-11-28, card E9): `bind`, `connect` and `sendto` prefix
+the name with `nb<pid of the boot's init>:`, so guest processes find each
+other's sockets and never the phone's. (Before, the guest's ART connected
+to the phone's `adbd` on `@jdwp-control`.) `getsockname` and `getpeername`
+remove the prefix. Not translated: `sendmsg` with an address, and the
+addresses `accept` and `recvfrom` report.
+
+One exception: `@xtables`, iptables' lock, stays in the phone's namespace.
+There the guest's iptables cannot take it and gives up at once, which the
+guest's netd expects; in the guest's own namespace one iptables got
+further, hung holding the lock, and every later one, netd included, waited
+forever (Android 7.1 then never finished booting).
 
 ## 9. Things deliberately not handled
 

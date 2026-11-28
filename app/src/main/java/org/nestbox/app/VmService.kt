@@ -328,6 +328,12 @@ class VmService : Service() {
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"
+        // Debuggable builds: every binder transaction into supervisor.log
+        // when the container has a `trace-binder` file (nb.py guest boot
+        // --gpu --trace-binder).
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && File(dir, "trace-binder").exists()) {
+            command += "--trace-binder"
+        }
         // The size the machine was started with (the renderer has it too),
         // the density from the same container.json (card K8).
         val screen = Library.screen(dir).copy(width = s.width, height = s.height)

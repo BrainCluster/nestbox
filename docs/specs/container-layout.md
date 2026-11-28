@@ -111,7 +111,7 @@ every ROM had until then (`profile::Rom::legacy`): Android 7.1, `goldfish`,
 | `goldfish` | 0 | the emulator's hardware: `/dev/goldfish_pipe` (and its other names) and `/dev/eac` exist, the emulator image's HAL names are substituted (sensors hidden, gralloc, legacy audio), and `--gpu` sets `qemu.gles=1` | yes |
 | `legacy-alarm` | 1 | `/dev/alarm` (Android ≤ 5.x), card D4 | no |
 | `legacy-logger` | 2 | `/dev/log/*` (Android ≤ 4.4), card D4 | no |
-| `hwbinder` | 3 | hwbinder and vndbinder contexts (Android ≥ 8), card B11 | no |
+| `hwbinder` | 3 | hwbinder and vndbinder contexts (Android ≥ 8), card B11 (binder-wire.md, addendum B11) | yes |
 | `anon-copy` | 4 | loader maps ELF segments into anonymous memory (SP1 section 5) | no |
 | `trace` | 5 | log unhandled and failing traps | only from `nb-run run --trace`, never from a ROM |
 

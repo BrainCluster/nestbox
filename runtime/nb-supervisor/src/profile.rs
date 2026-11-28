@@ -39,7 +39,7 @@ const NAMES: [(&str, u32, bool); 6] = [
     ("goldfish", GOLDFISH, true),
     ("legacy-alarm", LEGACY_ALARM, false),
     ("legacy-logger", LEGACY_LOGGER, false),
-    ("hwbinder", HWBINDER, false),
+    ("hwbinder", HWBINDER, true),
     ("anon-copy", ANON_COPY, false),
     ("trace", TRACE, false),
 ];
@@ -91,13 +91,15 @@ const OURS: [&str; 3] = [
 ];
 
 /// Environment variables the first process gets from `nb-run` itself.
-const OWN_ENV: [&str; 6] = [
+const OWN_ENV: [&str; 8] = [
     "PATH",
     "ANDROID_ROOT",
     "ANDROID_DATA",
     "HOME",
     "INIT_SECOND_STAGE",
     "TERM",
+    "INIT_STARTED_AT",
+    "INIT_SELINUX_TOOK",
 ];
 
 impl Rom {
@@ -345,7 +347,7 @@ mod tests {
     fn profiles_this_runtime_lacks_are_refused() {
         for (name, ok) in [
             ("goldfish", true),
-            ("hwbinder", false),
+            ("hwbinder", true),
             ("legacy-alarm", false),
             ("legacy-logger", false),
             ("anon-copy", false),
@@ -397,7 +399,7 @@ mod tests {
     fn a_container_copy_parses() {
         let rom = Rom::parse(include_bytes!("../fixtures/rom.json")).unwrap();
         assert_eq!(rom, manifest(include_bytes!("../fixtures/rom.json")));
-        assert!(Rom::parse(br#"{"android_api": 25, "profile": ["hwbinder"]}"#).is_err());
+        assert!(Rom::parse(br#"{"android_api": 25, "profile": ["anon-copy"]}"#).is_err());
         assert!(Rom::parse(b"{}").is_err());
     }
 
@@ -407,7 +409,7 @@ mod tests {
         let ok = include_str!("../fixtures/manifest-nbox-7-1-arm64.json");
         assert!(parse_manifest(ok.as_bytes()).is_ok());
         for (from, to) in [
-            ("\"goldfish\"", "\"hwbinder\""),
+            ("\"goldfish\"", "\"legacy-alarm\""),
             ("\"goldfish\"", "\"treble\""),
             ("\"ro.hardware\"", "\"ro.boot.selinux\""),
         ] {

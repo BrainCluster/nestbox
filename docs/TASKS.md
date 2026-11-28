@@ -65,6 +65,67 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M7 in progress (2026-11-28): Android 9 (B11 done, E9 started)
+
+**B11, the binder side:** done for the contexts and the Android 8
+commands. Spec: binder-wire.md, addendum B11. Protocol 7 is still open and
+is needed for E4.
+- `/dev/hwbinder` and `/dev/vndbinder` are separate drivers in the broker,
+  with the `hwbinder` profile.
+- New commands and objects: `BC_TRANSACTION_SG`, `BC_REPLY_SG`,
+  `BINDER_TYPE_PTR` (with parent fix-ups), `BINDER_TYPE_FDA` (closed on
+  free, as Linux 4.14 does) and `BINDER_SET_CONTEXT_MGR_EXT`.
+- The binder descriptor is now a socket (one inode per context), and the
+  receive buffer is always mapped shared: a private mapping showed stale
+  data.
+- Tests: 2 new `nb-binder` tests, 64 on the host in all.
+
+**E9, Android 9 (Google's emulator image, `arm64-v8a-28_r02`):** started.
+`nb.py rootfs fetch 28` cuts the system and vendor partitions out of the
+GPT images, and `guest setup --rootfs 28` gives `main` the profile
+`goldfish, hwbinder`. The guest boots in GPU mode:
+- init's second stage runs, `hwservicemanager` starts (B11's "done when"),
+  and the HALs register;
+- zygote and system_server start, and SystemUI comes up;
+- the boot does not complete yet.
+
+Fixed on the way. Each item is a change to the runtime, kept for Android 7.1
+too:
+- init: `/sys/fs/selinux/null`, `INIT_STARTED_AT` / `INIT_SELINUX_TOOK`,
+  `kptr_restrict`, and the vendor fstab.
+- The phone's device tree is hidden from the guest (Android 9's init turned
+  it into `ro.boot` properties).
+- `/system/bin/adbd` is hidden too. Android 9's adbd lives there, and it
+  was running; no TCP port was open.
+- Capability calls are emulated: `PR_SET_SECUREBITS` and `PR_CAP_AMBIENT`.
+- Raising a resource limit beyond the sandbox's is reported as done.
+- lmkd gets the old in-kernel interface as plain files.
+- The emulator's sensors service answers "no sensors". Its silence aborted
+  the sensors HAL, and with it system_server.
+- netd's netfilter-log configuration counts as sent.
+- Abstract unix sockets have the guest's own namespace (paths.md section 8,
+  with the `@xtables` exception).
+- Debug: `guest boot --gpu --trace-binder` now traces too, and there are
+  `tools/guest/logdump.sh`, `pull_log.py`, `binder_maps.sh` and
+  `netdstack.sh`.
+
+Open for E9:
+- system_server aborts in libhwbinder on one of its binder threads, with no
+  message; once, a null dereference.
+- ART's boot image: after an unfinished boot, `patchoat --verify` fails and
+  the dalvik cache is pruned, and then system_server cannot load
+  `services.jar` (its code is only in the shipped odex). Fresh containers
+  are not affected.
+- Audio: the audio HAL cannot register (Android 9's goldfish audio uses
+  ALSA, not `/dev/eac`).
+- Software rendering: the arm64 image has no SwiftShader, so Android 9 needs
+  GPU mode.
+- netd over binder (`INetd`): it starts now, but has not been checked.
+
+Android 7.1 after all of this: `m2` 13/13, `m4` 17/17, `installtest` 6/6,
+`additionstest` 7/7, `m5` 10/10 on Google's image, and `VmJobsTest` for
+both ROMs. `keytest` was not run (it needs the phone unlocked).
+
 ### M7 in progress (2026-11-28): per-version profiles (E0)
 
 Spec: `docs/specs/container-layout.md` section 2.1. **E0 done.** The boot
@@ -586,7 +647,7 @@ New cards from this work:
 
 **B10 — Per-thread poll and `O_NONBLOCK`** `[S]` — SP5 section 6, SP6 section 7. *Done when:* a non-blocking read with no work returns `EAGAIN`.
 
-**B11 — Protocol 7 and extra contexts** `[M]` — 32-bit binder structures for 32-bit-only ROMs; `hwbinder`/`vndbinder` contexts and the Android 8+ commands. Needed from M7. *Done when:* an Android 8 guest's `hwservicemanager` starts.
+**B11 — Protocol 7 and extra contexts** `[M]` — *contexts and Android 8 commands done 2026-11-28 (binder-wire.md, addendum B11); protocol 7 still open, needed for E4* — 32-bit binder structures for 32-bit-only ROMs; `hwbinder`/`vndbinder` contexts and the Android 8+ commands. Needed from M7. *Done when:* an Android 8 guest's `hwservicemanager` starts.
 
 **C9 — `/proc/<pid>/status` and `stat` identity** `[M]` — Present guest uid/gid (and pid 1 for init) in `/proc/<pid>/status`; `debuggerd` and `logd` read it. *Done when:* guest `debuggerd` accepts a crash request.
 
@@ -823,7 +884,7 @@ New cards from this work:
 
 One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
-**E9 — Android 9** `[L]` — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
+**E9 — Android 9** `[L]` — *in progress 2026-11-28, see the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
 **E5 — Android 5.1** `[L]` — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 

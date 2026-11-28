@@ -258,8 +258,10 @@ write part marked consumed.
 
 ## 6. Known gaps
 
-- Protocol 7, `hwbinder`, `vndbinder`, and the commands added in Android 8+
-  (`BC_TRANSACTION_SG`, `BINDER_GET_NODE_DEBUG_INFO`, …).
+- Protocol 7 (32-bit structures). `hwbinder`, `vndbinder` and the
+  Android 8 commands: see the addendum B11. Not implemented:
+  `BINDER_GET_NODE_DEBUG_INFO`, `BINDER_SET_INHERIT_FIFO_PRIO` (`EINVAL`),
+  and Android 10's security contexts.
 - `O_NONBLOCK` on the binder descriptor is not honoured: a read with nothing
   to deliver always waits. Polling users only read when `poll` reported
   work, so this has not mattered.
@@ -277,3 +279,64 @@ Not answered. The broker calls `Binder::wake_threads`: every thread of the
 process with a pending read gets its `OP_WR` answered with `-EINTR`, as the
 kernel driver's `binder_flush` does. `app_process` commands (`am`, `pm`)
 depend on it to let their binder threads exit.
+
+## Addendum (B11, 2026-11-28): contexts and Android 8 commands
+
+**Contexts.** With the `hwbinder` profile (container-layout.md section 2.1)
+the guest has `/dev/binder`, `/dev/hwbinder` and `/dev/vndbinder`
+(`bipc::CONTEXTS`). Each is a driver of its own: the broker runs one
+`nb_binder::Binder` per context, each with its own socket in `run/`
+(`binder`, `hwbinder`, `vndbinder`), its own context manager and its own
+handles. Binder objects cannot pass from one context to another;
+descriptors can. The shim keeps its state per context.
+
+**The binder descriptor** is now one end of a `SOCK_DGRAM` socket pair
+instead of an eventfd: readable while one byte is queued. Every socket has
+an inode of its own, so the shim tells by `fstat` which context a
+descriptor belongs to (all eventfds share one inode). `ioctl` skips that
+look-up while a process has only one context open, as every process before
+Android 8 does.
+
+**The receive buffer is mapped shared**, whatever the guest asks for.
+libbinder and libhwbinder map the driver `MAP_PRIVATE`, which the real
+driver ignores. A private mapping of the memfd did not always see what the
+broker wrote later through its own mapping: hwservicemanager read stale
+offsets (`ipcSetDataReference: bad object offset`, `BAD_VALUE` for callers).
+
+**Commands and objects** (Linux 4.14):
+
+| | Value | |
+|---|---|---|
+| `BC_TRANSACTION_SG`, `BC_REPLY_SG` | `0x40486311`, `0x40486312` | `binder_transaction_data` then `u64 buffers_size`, a multiple of 8 |
+| `BINDER_TYPE_PTR` | `0x70742a85`, 40 bytes | `u32 type, u32 flags, u64 buffer, u64 length, u64 parent, u64 parent_offset` |
+| `BINDER_TYPE_FDA` | `0x66646185`, 32 bytes | `u32 type, u32 pad, u64 num_fds, u64 parent, u64 parent_offset` |
+| `BINDER_SET_CONTEXT_MGR_EXT` | `0x4018620d` | as `BINDER_SET_CONTEXT_MGR`; the object's flags are not kept |
+
+The receive buffer holds the data, the offsets, then `buffers_size` bytes
+for the buffers. A `PTR` object's buffer is copied there from the sender,
+its `buffer` field becomes the receiver's address, and with
+`PTR_HAS_PARENT` (1) that address is also written into the parent buffer
+(the `PTR` object with index `parent`, an earlier one) at `parent_offset`.
+An `FDA` object's `num_fds` descriptors are `u32` values in its parent
+buffer at `parent_offset`; each is handed over like a `BINDER_TYPE_FD`
+(the target must accept descriptors) and replaced by the receiver's
+number. Objects are checked by their own size; a parent that is not an
+earlier `PTR`, a fix-up or array outside the parent, or buffers larger
+than `buffers_size` fail the transaction.
+
+Linux 4.14 closes an `FDA` object's descriptors in the receiver when it
+frees the buffer, and libhwbinder relies on it. The broker marks their
+fix-up offsets with `FIX_CLOSE_ON_FREE` (bit 31); the shim notes them
+against the transaction's buffer and closes them when the guest's
+`BC_FREE_BUFFER` for that buffer has been consumed. The broker's
+`scan_fds` finds the descriptors of `_SG` transactions by reading the
+whole data, then each `FDA` object's array in the sender's parent buffer.
+
+Tests: `nb-binder` `scatter_gather_buffers_and_descriptor_arrays` and
+`bad_scatter_gather_fails_the_call`. On the phone, Google's Android 9
+image: hwservicemanager starts ("hwservicemanager is ready now") and
+serves HIDL look-ups and registrations over `/dev/hwbinder`, the HALs
+register, and system_server runs (card E9). Android 7.1: `guest test m2`
+13/13 and the other suites unchanged. `--trace-binder` now also prints,
+for each transaction with objects, the offsets as copied and as delivered.
+

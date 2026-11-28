@@ -38,8 +38,55 @@ impl Rewritten {
     }
 }
 
-/// Translates a pathname `AF_UNIX` address. Returns `None` when the address
-/// is not one (other family, abstract or unnamed) and must pass unchanged.
+/// The guest's own abstract socket namespace: every abstract name it uses
+/// gets this prefix, with the pid of the boot's init, so guest processes
+/// find each other's sockets and never the phone's (whose `adbd` listens on
+/// `@jdwp-control`, which ART connects to). Card E9.
+fn abstract_prefix(out: &mut [u8; 24]) -> usize {
+    let mut d = [0u8; 20];
+    let digits = fmt_dec(st().init_pid.max(0) as u64, &mut d);
+    out[..2].copy_from_slice(b"nb");
+    out[2..2 + digits.len()].copy_from_slice(digits);
+    out[2 + digits.len()] = b':';
+    3 + digits.len()
+}
+
+/// An abstract address (a NUL, then a name of `len - 3` bytes) in the
+/// guest's namespace.
+///
+/// # Safety
+/// `addr` must be readable for `len` bytes, `len >= 3`.
+unsafe fn rewrite_abstract(addr: *const u8, len: usize) -> Result<Rewritten, isize> {
+    let mut pre = [0u8; 24];
+    let np = abstract_prefix(&mut pre);
+    // SAFETY: caller contract.
+    let name = unsafe { core::slice::from_raw_parts(addr.add(3), len - 3) };
+    if name == b"xtables" {
+        // iptables' lock. In the phone's namespace the guest's iptables
+        // cannot take it and gives up at once, as the guest's netd expects;
+        // in its own, one got further, hung holding it, and every later
+        // iptables, netd included, waited forever.
+        return Err(1);
+    }
+    if 1 + np + name.len() > SUN_PATH {
+        return Err(-(ENAMETOOLONG as isize));
+    }
+    let mut out = Rewritten {
+        addr: SockaddrUn {
+            family: AF_UNIX,
+            path: [0; SUN_PATH],
+        },
+        len: 2 + 1 + np + name.len(),
+        dirfd: -1,
+    };
+    out.addr.path[1..1 + np].copy_from_slice(&pre[..np]);
+    out.addr.path[1 + np..1 + np + name.len()].copy_from_slice(name);
+    Ok(out)
+}
+
+/// Translates a pathname `AF_UNIX` address, and an abstract one into the
+/// guest's namespace. Returns `None` when the address is neither (other
+/// family, or unnamed) and must pass unchanged.
 ///
 /// # Safety
 /// `addr` must be readable for `len` bytes.
@@ -49,9 +96,18 @@ unsafe fn rewrite(addr: *const u8, len: usize) -> Result<Option<Rewritten>, isiz
     }
     // SAFETY: at least 3 readable bytes.
     let family = unsafe { addr.cast::<u16>().read_unaligned() };
-    // SAFETY: as above.
-    if family != AF_UNIX || unsafe { *addr.add(2) } == 0 {
+    if family != AF_UNIX {
         return Ok(None);
+    }
+    // SAFETY: as above.
+    if unsafe { *addr.add(2) } == 0 {
+        // SAFETY: at least 3 readable bytes.
+        return match unsafe { rewrite_abstract(addr, len) } {
+            Ok(rw) => Ok(Some(rw)),
+            // Unchanged (`rewrite_abstract`'s exceptions).
+            Err(1) => Ok(None),
+            Err(e) => Err(e),
+        };
     }
     // The guest path is not necessarily NUL-terminated inside `len`.
     let mut guest = [0u8; SUN_PATH + 1];
@@ -218,7 +274,24 @@ pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
     }
     // SAFETY: the kernel filled `full` bytes at addr.
     let bytes = unsafe { core::slice::from_raw_parts(addr, full) };
-    if u16::from_ne_bytes([bytes[0], bytes[1]]) != AF_UNIX || bytes[2] != b'/' {
+    if u16::from_ne_bytes([bytes[0], bytes[1]]) != AF_UNIX {
+        return r;
+    }
+    if bytes[2] == 0 {
+        // An abstract name: without the guest namespace's prefix.
+        let mut pre = [0u8; 24];
+        let np = abstract_prefix(&mut pre);
+        if bytes[3..].starts_with(&pre[..np]) {
+            let rest = full - 3 - np;
+            // SAFETY: moving bytes within the address the kernel wrote.
+            unsafe {
+                core::ptr::copy(addr.add(3 + np), addr.add(3), rest);
+                lenp.write_unaligned((3 + rest) as u32);
+            }
+        }
+        return r;
+    }
+    if bytes[2] != b'/' {
         return r;
     }
     let host = &bytes[2..];
@@ -333,6 +406,51 @@ pub unsafe fn is_fake_netlink_bind(fd: i32, addr: *const u8, len: usize) -> bool
         );
         r == 0 && domain == AF_UNIX as i32
     }
+}
+
+/// `sendto` with an address (trapped only then; a unix socket path is
+/// translated, `with_addr`). A netfilter log configuration message to the
+/// kernel from one of our stand-in netlink sockets counts as sent and goes
+/// nowhere: Android 9's `netd` configures netfilter logging this way and
+/// exits when the send fails. Everything else passes through.
+///
+/// # Safety
+/// `a` holds the guest's `sendto` arguments.
+pub unsafe fn sendto(a: &[usize; 6]) -> isize {
+    // SAFETY: the address is the guest's, `a[5]` bytes long.
+    if unsafe { is_fake_netlink_bind(a[0] as i32, a[4] as *const u8, a[5]) }
+        // SAFETY: the guest's buffer, `a[2]` bytes long.
+        && unsafe { is_nflog_config(a[1] as *const u8, a[2]) }
+    {
+        return a[2] as isize;
+    }
+    // SAFETY: forwarded; a unix socket path is translated.
+    match unsafe { with_addr(nr::SENDTO, a, 4) } {
+        Ok(r) | Err(r) => r,
+    }
+}
+
+/// A netfilter log configuration request (nfnetlink, `NFNL_SUBSYS_ULOG`
+/// `NFULNL_MSG_CONFIG`) that asks for no acknowledgement. Other requests to
+/// the kernel on a stand-in socket still fail: their senders may wait for
+/// an answer that would never come (Android 7.1's netd did).
+///
+/// # Safety
+/// `buf` must be readable for `len` bytes.
+unsafe fn is_nflog_config(buf: *const u8, len: usize) -> bool {
+    const NFULNL_CONFIG: u16 = 4 << 8 | 1;
+    const NLM_F_ACK: u16 = 4;
+    if buf.is_null() || len < 16 {
+        return false;
+    }
+    // SAFETY: at least 16 readable bytes: struct nlmsghdr.
+    let (ty, flags) = unsafe {
+        (
+            buf.add(4).cast::<u16>().read_unaligned(),
+            buf.add(6).cast::<u16>().read_unaligned(),
+        )
+    };
+    ty == NFULNL_CONFIG && flags & NLM_F_ACK == 0
 }
 
 const SO_PEERCRED: usize = 17;

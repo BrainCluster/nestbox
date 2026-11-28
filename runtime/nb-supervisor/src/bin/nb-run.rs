@@ -455,6 +455,17 @@ mod android {
         ctx(fs::write(&path, text), "write", &path)
     }
 
+    /// `CLOCK_BOOTTIME` in nanoseconds, as init's first stage reports it.
+    fn boottime_ns() -> u64 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: valid timespec.
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
     fn short(p: &mut ShortPath, v: &[u8], what: &str) -> Res<()> {
         if p.set(v) {
             Ok(())
@@ -548,7 +559,13 @@ mod android {
         };
         if boot {
             // Returns in the child only; the parent stays as supervisor.
-            nb_supervisor::broker::supervise(&dir, trace_binder, gpu, display)?;
+            nb_supervisor::broker::supervise(
+                &dir,
+                trace_binder,
+                gpu,
+                display,
+                prof.bits & PROFILE_HWBINDER != 0,
+            )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.
             let stats = dir.join("run").join(nb_abi::STATS_FILE);
@@ -668,6 +685,14 @@ mod android {
         ] {
             ctx(fs::write(vm.join(name), value), "write", &vm.join(name))?;
         }
+        // Android 9's init writes the highest value it can and reads it
+        // back; one it cannot read is a security failure (it reboots).
+        let kernel = dir.join("procsys").join("kernel");
+        ctx(fs::create_dir_all(&kernel), "create", &kernel)?;
+        let kptr = kernel.join("kptr_restrict");
+        if !kptr.exists() {
+            ctx(fs::write(&kptr, "2\n"), "write", &kptr)?;
+        }
         // SAFETY: getpid has no preconditions. exec keeps the pid, so this is
         // the pid of the container's first process.
         let init_pid_file = dir.join("init.pid");
@@ -744,6 +769,30 @@ mod android {
             &wakeup,
         )?;
         let disabled = dir.join("disabled");
+        let devtree = dir.join("devicetree");
+        ctx(fs::create_dir_all(&devtree), "create", &devtree)?;
+        // The old in-kernel low memory killer's parameters, as files lmkd
+        // can write. Android 9's lmkd exits without them or memory pressure
+        // events, and it is a critical service (init reboots). It kills
+        // nothing this way.
+        let lmk = dir.join("lowmemorykiller");
+        ctx(fs::create_dir_all(&lmk), "create", &lmk)?;
+        for (name, value) in [
+            (
+                "minfree",
+                "18432,23040,27648,32256,55296,80640
+",
+            ),
+            (
+                "adj",
+                "0,100,200,250,900,950
+",
+            ),
+        ] {
+            if !lmk.join(name).exists() {
+                ctx(fs::write(lmk.join(name), value), "write", &lmk.join(name))?;
+            }
+        }
         let hw = &prof.hardware;
         let mut bound: Vec<(String, PathBuf)> = vec![
             ("/d/wakeup_sources".into(), wakeup.clone()),
@@ -752,6 +801,8 @@ mod android {
             // guest root shell to anyone on the network. Hide the binary so
             // the service cannot start.
             ("/sbin/adbd".into(), disabled.clone()),
+            // Android 9 and later keep it here (card E9).
+            ("/system/bin/adbd".into(), disabled.clone()),
         ];
         if goldfish {
             // The emulator's sensors HAL reads its sensor list from the
@@ -773,13 +824,35 @@ mod android {
             ("/proc/filesystems".into(), filesystems.clone()),
             ("/dev/kmsg".into(), kmsg.clone()),
             ("/sys/fs/selinux".into(), selinuxfs.clone()),
+            // Android 9's init opens it as its /dev/null (InitKernelLogging).
+            ("/sys/fs/selinux/null".into(), PathBuf::from("/dev/null")),
+            // The phone's device tree: Android 9's init turns its
+            // firmware/android node into ro.boot properties (the phone's
+            // fstab and vbmeta). The guest sees an empty one.
+            ("/proc/device-tree".into(), devtree.clone()),
+            ("/sys/module/lowmemorykiller/parameters".into(), lmk.clone()),
+            ("/sys/firmware/devicetree".into(), devtree.clone()),
             ("/proc/cmdline".into(), cmdline.clone()),
             // The image's default.prop plus the screen density (card K8).
             ("/default.prop".into(), dir.join("default.prop")),
+            // Android 9 reads it from here (system-as-root; /default.prop
+            // is a link to it). Skipped where the image has none.
+            (
+                "/system/etc/prop.default".into(),
+                if dir.join("root/system/etc/prop.default").exists() {
+                    dir.join("default.prop")
+                } else {
+                    dir.join("root/system/etc/prop.default")
+                },
+            ),
             // Init reads fstab.<ro.hardware> (card E0: from the ROM).
             (format!("/fstab.{hw}-noencrypt"), fstab.clone()),
             (format!("/fstab.{hw}"), fstab.clone()),
         ]);
+        // Android 9 keeps it in the vendor partition.
+        if dir.join(format!("root/vendor/etc/fstab.{hw}")).exists() {
+            bound.push((format!("/vendor/etc/fstab.{hw}"), fstab.clone()));
+        }
         if goldfish {
             // Without host GPU emulation the image's gralloc falls back to
             // the software one, but looks for it under a name the image
@@ -909,6 +982,9 @@ mod android {
         }
         for (name, rdev) in [
             ("binder", 10 << 8 | 60),
+            // Android 8 and later (card B11).
+            ("hwbinder", 10 << 8 | 59),
+            ("vndbinder", 10 << 8 | 58),
             ("ashmem", 10 << 8 | 61),
             ("graphics/fb0", 29 << 8),
             ("goldfish_pipe", 10 << 8 | 62),
@@ -917,6 +993,9 @@ mod android {
         ] {
             // The emulator's devices exist only for its images (card E0).
             if !goldfish && matches!(name, "goldfish_pipe" | "eac") {
+                continue;
+            }
+            if prof.bits & PROFILE_HWBINDER == 0 && matches!(name, "hwbinder" | "vndbinder") {
                 continue;
             }
             let node = devroot.join(name);
@@ -988,6 +1067,11 @@ mod android {
             c("HOME=/data"),
             c("INIT_SECOND_STAGE=true"),
             c(&format!("TERM={term}")),
+            // Set by the first stage of Android 9's init, which Nestbox
+            // skips; the second stage turns them into properties and
+            // crashes without them.
+            c(&format!("INIT_STARTED_AT={}", boottime_ns())),
+            c("INIT_SELINUX_TOOK=0"),
         ];
         // The ROM's environment (card E0), after Nestbox's own.
         let rom_env: Vec<CString> = prof

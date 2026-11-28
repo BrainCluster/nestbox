@@ -284,6 +284,11 @@ impl<F> Binder<F> {
         p
     }
 
+    /// Where process `p` mapped its receive buffer.
+    pub fn map_base(&self, p: ProcId) -> u64 {
+        self.procs.get(&p).map_or(0, |x| x.map_base)
+    }
+
     pub fn pid_of(&self, p: ProcId) -> Option<i32> {
         self.procs.get(&p).map(|x| x.pid)
     }
@@ -806,13 +811,14 @@ impl<F> Binder<F> {
         p: ProcId,
         data: usize,
         offsets: usize,
+        extra: usize,
         is_async: bool,
     ) -> Option<usize> {
         let pr = self.procs.get_mut(&p)?;
-        if data > pr.map_size || offsets > pr.map_size {
+        if data > pr.map_size || offsets > pr.map_size || extra > pr.map_size {
             return None;
         }
-        let size = (align8(data) + align8(offsets)).max(8);
+        let size = (align8(data) + align8(offsets) + align8(extra)).max(8);
         if size > pr.map_size || (is_async && pr.free_async < size) {
             return None;
         }
@@ -874,6 +880,8 @@ impl<F> Binder<F> {
         for i in 0..n.min(upto.unwrap_or(usize::MAX)) {
             let mem = host.buf(p);
             let o = u64le(mem, offs + i * 8) as usize;
+            // PTR and FDA objects hold no references; FDA descriptors are
+            // the receiving shim's to close.
             if o > data_size.saturating_sub(OBJ_SIZE) || data_size < OBJ_SIZE {
                 continue;
             }
@@ -951,6 +959,7 @@ impl<F> Binder<F> {
         euid: u32,
         tr: &[u8],
         reply: bool,
+        extra_size: u64,
     ) {
         let handle = u32le(tr, TR_TARGET);
         let (code, flags) = (u32le(tr, TR_CODE), u32le(tr, TR_FLAGS));
@@ -1041,11 +1050,17 @@ impl<F> Binder<F> {
                     if reply { " (reply)" } else { "" },
                 );
             }
-            let (Ok(dsz), Ok(osz)) = (usize::try_from(data_size), usize::try_from(offsets_size))
-            else {
+            let (Ok(dsz), Ok(osz), Ok(esz)) = (
+                usize::try_from(data_size),
+                usize::try_from(offsets_size),
+                usize::try_from(extra_size),
+            ) else {
                 break 'r Err(BR_FAILED_REPLY);
             };
-            let Some(off) = self.alloc_buf(tp, dsz, osz, !reply && oneway) else {
+            if !esz.is_multiple_of(8) {
+                break 'r Err(BR_FAILED_REPLY);
+            }
+            let Some(off) = self.alloc_buf(tp, dsz, osz, esz, !reply && oneway) else {
                 break 'r Err(BR_FAILED_REPLY);
             };
             let id = self.id();
@@ -1083,17 +1098,113 @@ impl<F> Binder<F> {
                 {
                     break 'o Err(BR_FAILED_REPLY);
                 }
+                if self.trace && osz > 0 {
+                    let mem = host.buf(tp);
+                    let v: Vec<u64> = (0..osz / 8).map(|i| u64le(mem, offs + i * 8)).collect();
+                    eprintln!(
+                        "binder:   to {} buf {off:#x} data {data_ptr:#x} offsets {offsets_ptr:#x} extra {esz} -> {v:?}",
+                        self.procs[&tp].pid
+                    );
+                }
                 let mut min = 0usize;
+                // The scatter-gather area (Linux 4.14), after the offsets:
+                // where PTR objects' buffers are copied.
+                let tbase = self.procs[&tp].map_base;
+                let sg_end = offs + align8(osz) + esz;
+                let mut sg = offs + align8(osz);
+                // Data offsets of the objects so far: a PTR or FDA names its
+                // parent by index.
+                let mut seen: Vec<usize> = Vec::new();
+                let allowed_fds = match (in_reply_to, target_node) {
+                    (Some(t), _) => self.txns[&t].flags & TF_ACCEPT_FDS != 0,
+                    (None, Some(n)) => self.nodes[&n].accept_fds,
+                    _ => false,
+                };
                 for i in 0..osz / 8 {
                     let o = u64le(host.buf(tp), offs + i * 8) as usize;
-                    if dsz < OBJ_SIZE || o > dsz - OBJ_SIZE || o < min || !o.is_multiple_of(4) {
+                    if dsz < 4 || o > dsz - 4 || o < min || !o.is_multiple_of(4) {
                         break 'o Err(BR_FAILED_REPLY);
                     }
-                    min = o + OBJ_SIZE;
+                    let size = match u32le(host.buf(tp), off + o) {
+                        TYPE_PTR => PTR_SIZE,
+                        TYPE_FDA => FDA_SIZE,
+                        _ => OBJ_SIZE,
+                    };
+                    if o + size > dsz {
+                        break 'o Err(BR_FAILED_REPLY);
+                    }
+                    min = o + size;
                     let at = off + o;
                     let mem = host.buf(tp);
                     let (ty, oflags) = (u32le(mem, at), u32le(mem, at + 4));
                     let (val, cookie) = (u64le(mem, at + 8), u64le(mem, at + 16));
+                    // The buffer of the PTR object a PTR or FDA names as its
+                    // parent: its offset in the receive mapping and length.
+                    let parent = |mem: &[u8], idx: u64| -> Option<(usize, usize)> {
+                        let po = off + *seen.get(usize::try_from(idx).ok()?)?;
+                        if u32le(mem, po) != TYPE_PTR {
+                            return None;
+                        }
+                        let addr = u64le(mem, po + 8).checked_sub(tbase)? as usize;
+                        Some((addr, u64le(mem, po + 16) as usize))
+                    };
+                    if ty == TYPE_PTR {
+                        let (buffer, length) = (val, cookie as usize);
+                        let (pidx, poff) = (u64le(mem, at + 24), u64le(mem, at + 32) as usize);
+                        if length > sg_end - sg || !host.copy_in(sender_pid, buffer, tp, sg, length)
+                        {
+                            break 'o Err(BR_FAILED_REPLY);
+                        }
+                        let addr = tbase + sg as u64;
+                        let mem = host.buf(tp);
+                        mem[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
+                        if oflags & PTR_HAS_PARENT != 0 {
+                            let Some((pb, plen)) = parent(mem, pidx) else {
+                                break 'o Err(BR_FAILED_REPLY);
+                            };
+                            if poff.checked_add(8).is_none_or(|e| e > plen) {
+                                break 'o Err(BR_FAILED_REPLY);
+                            }
+                            mem[pb + poff..pb + poff + 8].copy_from_slice(&addr.to_le_bytes());
+                        }
+                        sg += align8(length);
+                        seen.push(o);
+                        done += 1;
+                        continue;
+                    }
+                    if ty == TYPE_FDA {
+                        let (num, pidx, poff) =
+                            (val as usize, cookie, u64le(mem, at + 24) as usize);
+                        let Some((pb, plen)) = parent(mem, pidx) else {
+                            break 'o Err(BR_FAILED_REPLY);
+                        };
+                        let have = self.txns[&id].fds.len();
+                        if !allowed_fds
+                            || num > MAX_FDS - have
+                            || !poff.is_multiple_of(4)
+                            || poff.checked_add(num * 4).is_none_or(|e| e > plen)
+                        {
+                            break 'o Err(BR_FAILED_REPLY);
+                        }
+                        for k in 0..num {
+                            let pos = pb + poff + 4 * k;
+                            let sender_fd = u32le(host.buf(tp), pos);
+                            let Some(fd) = host.take_fd(sender_fd) else {
+                                break 'o Err(BR_FAILED_REPLY);
+                            };
+                            // The receiving shim stores the new number here,
+                            // and closes it when the buffer is freed.
+                            self.txns
+                                .get_mut(&id)
+                                .unwrap()
+                                .fds
+                                .push((pos as u32 | FIX_CLOSE_ON_FREE, fd));
+                        }
+                        seen.push(o);
+                        done += 1;
+                        continue;
+                    }
+                    seen.push(o);
                     // What the receiver will see in place of the object.
                     let (nty, nval, ncookie);
                     match ty {
@@ -1145,13 +1256,8 @@ impl<F> Binder<F> {
                             }
                         }
                         TYPE_FD => {
-                            let allowed = match (in_reply_to, target_node) {
-                                (Some(t), _) => self.txns[&t].flags & TF_ACCEPT_FDS != 0,
-                                (None, Some(n)) => self.nodes[&n].accept_fds,
-                                _ => false,
-                            };
                             let fds = &mut self.txns.get_mut(&id).unwrap().fds;
-                            if !allowed || fds.len() >= MAX_FDS {
+                            if !allowed_fds || fds.len() >= MAX_FDS {
                                 break 'o Err(BR_FAILED_REPLY);
                             }
                             let Some(fd) = host.take_fd(val as u32) else {
@@ -1314,7 +1420,11 @@ impl<F> Binder<F> {
                     }
                 }
                 BC_TRANSACTION | BC_REPLY => {
-                    self.transaction(host, p, tid, euid, arg, cmd == BC_REPLY);
+                    self.transaction(host, p, tid, euid, arg, cmd == BC_REPLY, 0);
+                }
+                BC_TRANSACTION_SG | BC_REPLY_SG => {
+                    let extra = u64le(arg, TR_SIZE);
+                    self.transaction(host, p, tid, euid, arg, cmd == BC_REPLY_SG, extra);
                 }
                 BC_REGISTER_LOOPER => {
                     let pr = self.procs.get_mut(&p).unwrap();

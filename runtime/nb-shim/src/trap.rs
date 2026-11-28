@@ -212,7 +212,18 @@ const TRAPS_A32: &[u32] = &[
 // PR_CAPBSET_DROP needs CAP_SETPCAP; zygote drops the bounding set before
 // every fork. Capabilities are emulated (SP4), so accept it.
 const PR_CAPBSET_DROP: u32 = 24;
-const PRCTL_TRAPPED: &[u32] = &[PR_SET_SECCOMP, PR_SET_NO_NEW_PRIVS, PR_CAPBSET_DROP];
+// Android 8 and later: init keeps a service's capabilities across setuid
+// with secure bits and passes them on as ambient capabilities, and treats a
+// failure as fatal in the child. Capabilities are emulated, so accept both.
+const PR_SET_SECUREBITS: u32 = 28;
+const PR_CAP_AMBIENT: u32 = 47;
+const PRCTL_TRAPPED: &[u32] = &[
+    PR_SET_SECCOMP,
+    PR_SET_NO_NEW_PRIVS,
+    PR_CAPBSET_DROP,
+    PR_SET_SECUREBITS,
+    PR_CAP_AMBIENT,
+];
 // kill(-1, sig) would hit every process of the host app, not only the guest.
 const KILL_EVERYONE: &[u32] = &[u32::MAX];
 const SOCKET_NETLINK: &[u32] = &[16];
@@ -230,6 +241,16 @@ const CONDS_A64: &[Cond] = &[
         nr: a64::PRCTL,
         arg: 0,
         values: PRCTL_TRAPPED,
+    },
+    // Setting a limit (Android 9's init raises RLIMIT_RTPRIO for services):
+    // see `set_limit`.
+    Cond::ArgNonZero {
+        nr: a64::PRLIMIT64,
+        arg: 2,
+    },
+    Cond::ArgNonZero {
+        nr: a64::SETRLIMIT,
+        arg: 1,
     },
     Cond::ArgNonZero {
         nr: a64::EPOLL_PWAIT,
@@ -311,6 +332,14 @@ const CONDS_A32: &[Cond] = &[
         nr: a32::PRCTL,
         arg: 0,
         values: PRCTL_TRAPPED,
+    },
+    Cond::ArgNonZero {
+        nr: a32::PRLIMIT64,
+        arg: 2,
+    },
+    Cond::ArgNonZero {
+        nr: a32::SETRLIMIT,
+        arg: 1,
     },
     Cond::ArgNonZero {
         nr: a32::EPOLL_PWAIT,
@@ -887,7 +916,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                 raw(n as usize, &b);
                 0
             }
-            nr::SENDTO => flat(net::with_addr(n, a, 4)),
+            nr::SENDTO => net::sendto(a),
             // Trapped by request number: 'b' is binder, 'w' is ashmem,
             // 'F' is the framebuffer, 'E' input.
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x77 => ashmem::ioctl(a),
@@ -913,6 +942,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             // Guest seccomp filters would hide our traps; pretend they were installed.
             nr::SECCOMP => 0,
             nr::PRCTL => 0,
+            nr::PRLIMIT64 | nr::SETRLIMIT => set_limit(n, a),
             // Fail growth so callers fall back to mmap. A real arena comes with SP2 section 9.
             nr::BRK => (nb_abi::ZONE_BASE + 0xA0_0000) as isize,
 
@@ -1068,6 +1098,30 @@ unsafe fn capset(hdr: *const u32, data: *const u32) -> isize {
         (c.cap_effective, c.cap_permitted, c.cap_inheritable) = (e, p, i);
     }
     0
+}
+
+/// Setting a resource limit. The app may lower its limits but not raise
+/// them past the hard limit it was given; a guest that runs as root expects
+/// it can (init raises RLIMIT_RTPRIO for services and aborts the child when
+/// that fails). The real call is made; a refusal is reported as success and
+/// the limit stays as it was.
+///
+/// # Safety
+/// `a` holds the guest's arguments.
+unsafe fn set_limit(n: u32, a: &[usize; 6]) -> isize {
+    // SAFETY: the guest's own call, unchanged.
+    let r = unsafe { raw(n as usize, a) };
+    if r == -(EPERM as isize) {
+        if n == nr::PRLIMIT64 && a[3] != 0 {
+            // The old limit was asked for too: report it.
+            let mut b = *a;
+            b[2] = 0;
+            // SAFETY: as above, reading only.
+            return unsafe { raw(n as usize, &b) };
+        }
+        return 0;
+    }
+    r
 }
 
 /// Permissive id changes: every request succeeds. `u32::MAX` keeps a field.
