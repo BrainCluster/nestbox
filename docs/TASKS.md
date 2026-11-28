@@ -65,9 +65,21 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
-### M6 in progress (2026-11-28): release pipeline (R8)
+### M6 in progress (2026-11-28): release pipeline (R8), 0.1.0 published
 
-Spec: `docs/specs/release.md`. **R8 done up to GitHub**:
+Spec: `docs/specs/release.md`. **R8 done.** The repository is public at
+`github.com/BrainCluster/nestbox`, and **Nestbox 0.1.0** is released
+(`v0.1.0` at `debc801`). The release holds the signed APK, the ROM build
+2026.11.27.2206, its manifest and `SHA256SUMS`. The Release workflow rebuilt
+the APK from the tag after publishing and confirmed that the published APK
+is that build plus a signature.
+
+The first CI run on `main` failed because `gradlew` and the other scripts had
+no executable bit, having been committed from Windows. They are fixed; CI and
+Release now pass. The signing keys are backed up off the PC. The GitHub CLI is
+at `~/.nestbox/tools/gh/bin`, and `nb.py release` needs it on `PATH`.
+
+What R8 consists of:
 - **Pipeline:** `nb.py release tag | build | finish | verify` and `.github/workflows/release.yml`. A pushed tag builds the unsigned APK on CI, in a draft release. `release finish --publish` signs it on the PC with the new APK release key (`~/.nestbox/apk-release.p12`, fingerprint in `keys/apk-signing.sha256`), checks that it is CI's build plus a signature, adds the signed ROM, its manifest, `SHA256SUMS` and notes, and publishes. Publishing rebuilds the APK on CI and compares it.
 - **Reproducible APK:**
   - Rust and the renderer no longer write machine paths into the binaries.
@@ -81,7 +93,7 @@ Spec: `docs/specs/release.md`. **R8 done up to GitHub**:
 - **ROM updates:** the importer lets a later signed build of an installed ROM replace it. `rom test` passes with R7's ROM over R3's. ROM build versions now include the time.
 - **CI fixes:** the first clippy run with the pinned compiler found two errors in `devipc.rs`; both are fixed, and `fbdev.rs` is formatted as rustfmt wants, so `ci.yml` can pass.
 
-Not yet run: the GitHub half (no release has been pushed yet), and the release APK on the test phone (it has the debug build, which has another signature).
+Not yet run: the release APK on the test phone. The phone has the debug build, which has a different signature, so installing the release would mean uninstalling the app.
 
 ### M6 in progress (2026-11-27): guest additions (R7)
 
@@ -776,7 +788,7 @@ New cards from this work:
 
 **R7 — Guest additions** `[M]` (R2) — *done 2026-11-27: 8.5 s cold boot (rom-build.md section 7)* — Clipboard link to the host (`HostClipboardMonitor` from AOSP 8.0 into 7.1.2's `ClipboardService`; `guest keytest` passes), network agent component from W3 built into the ROM, default launcher config, `su` binary toggle, boot animation, removal of telephony/Bluetooth/NFC services. *Done when:* cold boot under 25 s on the reference phone.
 
-**R8 — Release pipeline** `[M]` (R3, F4) — *done 2026-11-28 up to the first push to GitHub (release.md)* — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
+**R8 — Release pipeline** `[M]` (R3, F4) — *done 2026-11-28; 0.1.0 published (release.md)* — Signed APK and ROM published to GitHub Releases; reproducible-build notes for F-Droid; update check is manual only. *Done when:* a tagged build produces all artifacts.
 
 ---
 

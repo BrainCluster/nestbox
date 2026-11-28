@@ -1,9 +1,8 @@
 # Releases
 
-Status: card R8, 2026-11-28. The pipeline below is built and tested on
-the PC and the phone, up to GitHub itself: the repository
-(`github.com/BrainCluster/nestbox`) has no release yet, so the CI half
-(section 4) runs first with the first tag. Code: `tools/nb.py release`,
+Status: card R8, done 2026-11-28. The first release, 0.1.0, was made with
+the pipeline below and published at
+`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). Code: `tools/nb.py release`,
 `.github/workflows/release.yml`, `app/.../Updates.kt`,
 `runtime/nb-supervisor/src/rompkg.rs` (ROM updates).
 
@@ -49,7 +48,8 @@ repository, on the build machine or in CI:
 | APK release key | `apk-release.p12` (PKCS#12, RSA 4096, alias `nestbox`, valid until 2057) with its password in `apk-release.pass` | certificate SHA-256 in `keys/apk-signing.sha256`: `d77b9080 8cef7120 4e1a7a2d 19588e32 593fece0 971d82d0 b512bc7d 6c182a43` | the APK (v2 and v3 schemes) |
 | ROM key | `rom-signing.key` | `keys/rom-signing.pub` | ROM manifests (container-layout.md section 3.0) |
 
-Both must be backed up somewhere safe. Without the APK key, a new release
+Both must be backed up somewhere safe; the maintainer keeps a copy of all
+three files off the PC. Without the APK key, a new release
 cannot update an installed app: Android refuses an APK with another
 signature, and users would have to uninstall, losing their virtual phones.
 
@@ -69,9 +69,12 @@ python tools/nb.py rom pack --from-build build/nbox
 python tools/nb.py release tag 0.1.0          # local annotated tag v0.1.0
 git push origin main v0.1.0
 # 3. CI (release.yml) builds the unsigned APK into a draft release v0.1.0
-# 4. on the PC, with the GitHub CLI logged in:
+# 4. on the PC, with the GitHub CLI logged in and on PATH:
 python tools/nb.py release finish 0.1.0 --publish
 ```
+
+Push `main` first and wait until CI passes before you push the tag: the
+release is built from the tagged commit.
 
 `release finish` downloads CI's `nestbox-<version>-unsigned.apk` from the
 draft, signs it with `apksigner` (`--alignment-preserved`, v2 and v3), checks
@@ -233,8 +236,14 @@ key, `fixtures/update-rom.pub`).
 | `UpdatesCheckTest` (on the phone, against GitHub) | passes: "no release yet" |
 | `rom test` (an update) | passes |
 | `guest test m5` on Google's image, NestboxNet with its new key | 10/10 |
+| 0.1.0: `release.yml` on the tag, then `release finish 0.1.0 --publish` | the draft was built on CI and signed on the PC (it is CI's build plus a signature), and the ROM verifies |
+| 0.1.0: `release.yml` after publishing | "reproduced": CI's second build from the tag equals the published APK, apart from the signature |
+| 0.1.0: the `releases/latest/download/` addresses | serve the published manifest, whose checksum matches `SHA256SUMS` |
 
-Not yet run: `release.yml` on GitHub, `release finish --publish`, and
-installing the release APK on the test phone. The test phone has the
+The first CI run on GitHub failed because `gradlew` and the other scripts
+had been committed from Windows without the executable bit. They are fixed
+in `debc801`, which is the commit `v0.1.0` tags.
+
+Not yet run: installing the release APK on the test phone. The test phone has the
 debug build, signed with another key, so the release APK would install
 only after uninstalling the app, which deletes its virtual phones.
