@@ -1,6 +1,6 @@
 //! Development launcher (cards U1 and U2).
 //!
-//!   nb-run extract <rootfs.tar> <container-dir>
+//!   nb-run extract <rootfs.tar> <container-dir> [--rom <rom.json>]
 //!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su]
 //!              [--display WxH@DPI] -- <guest program> [args...]
 //!
@@ -27,7 +27,10 @@ fn main() {}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let r = match args.get(1).map(String::as_str) {
-        Some("extract") if args.len() == 4 => android::extract(&args[2], &args[3]),
+        Some("extract") if args.len() == 4 => android::extract(&args[2], &args[3], None),
+        Some("extract") if args.len() == 6 && args[4] == "--rom" => {
+            android::extract(&args[2], &args[3], Some(&args[5]))
+        }
         Some("run") if args.len() >= 5 => android::run(&args[2..]),
         Some("input") if args.len() >= 4 => nb_supervisor::hostcli::input(&args[2], &args[3..]),
         Some("fbinfo") if args.len() >= 3 => nb_supervisor::hostcli::fbinfo(&args[2], &args[3..]),
@@ -35,7 +38,7 @@ fn main() {
         Some("rom") if args.len() >= 5 && args[2] == "import" => android::rom_import(&args[3..]),
         Some("delete") if args.len() == 3 => nb_supervisor::rmtree::remove_tree(std::path::Path::new(&args[2]))
             .map_err(|e| format!("delete {}: {e}", args[2])),
-        _ => Err("usage: nb-run extract <tar> <dir> | nb-run run <dir> [--uid N] [--trace] -- <program> [args...] \
+        _ => Err("usage: nb-run extract <tar> <dir> [--rom <rom.json>] | nb-run run <dir> [--uid N] [--trace] -- <program> [args...] \
                   | nb-run input <dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE [CODE...] | text TEXT \
                   | nb-run fbinfo <dir> [SECONDS] | nb-run clip <dir> [get | set TEXT | wait SECONDS] \
                   | nb-run rom import <package|-> <roms-dir> [--allow-unsigned] [--size BYTES] \
@@ -195,7 +198,21 @@ mod android {
         }
     }
 
-    pub fn extract(tar_path: &str, dir: &str) -> Res<()> {
+    /// The container's copy of its ROM's manifest (card E0): the boot reads
+    /// the profile, boot properties and environment from it.
+    const ROM_COPY: &str = "rom.json";
+
+    pub fn extract(tar_path: &str, dir: &str, rom: Option<&str>) -> Res<()> {
+        // Checked before anything is unpacked: a ROM this runtime cannot
+        // boot makes no container.
+        let rom = match rom {
+            Some(p) => {
+                let bytes = ctx(fs::read(p), "read", Path::new(p))?;
+                nb_supervisor::profile::Rom::parse(&bytes)?;
+                Some(bytes)
+            }
+            None => None,
+        };
         let dir = Path::new(dir);
         ctx(fs::create_dir_all(dir), "create", dir)?;
         let dir = ctx(fs::canonicalize(dir), "resolve", dir)?;
@@ -357,11 +374,28 @@ mod android {
                 ctx(symlink(b, &p), "symlink", &p)?;
             }
         }
+        if let Some(bytes) = rom {
+            let copy = dir.join(ROM_COPY);
+            ctx(fs::write(&copy, bytes), "write", &copy)?;
+        }
         println!(
             "extracted {files} files, {dirs} directories, {links} symlinks into {}",
             root.display()
         );
         Ok(())
+    }
+
+    /// The container's profile: its copy of the ROM's manifest, or, for a
+    /// container made before card E0, the Android 7.1 profile it had.
+    fn container_rom(dir: &Path) -> Res<nb_supervisor::profile::Rom> {
+        let copy = dir.join(ROM_COPY);
+        match fs::read(&copy) {
+            Ok(bytes) => nb_supervisor::profile::Rom::parse(&bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(nb_supervisor::profile::Rom::legacy())
+            }
+            Err(e) => Err(format!("read {}: {e}", copy.display())),
+        }
     }
 
     /// Removes everything inside `p` without following symlinks.
@@ -396,7 +430,10 @@ mod android {
     ///
     /// The emulator sets these later, through `qemu-props`, which would
     /// race surfaceflinger and the window manager.
-    fn write_default_prop(dir: &Path, d: &Display) -> Res<()> {
+    ///
+    /// The ROM's boot properties that are not on the kernel command line
+    /// (card E0) come before them.
+    fn write_default_prop(dir: &Path, d: &Display, props: &[(String, String)]) -> Res<()> {
         const OURS: [&str; 2] = ["qemu.sf.lcd_density=", "qemu.hw.mainkeys="];
         let image = fs::read_to_string(dir.join("root/default.prop")).unwrap_or_default();
         let mut text: String = image
@@ -404,6 +441,12 @@ mod android {
             .filter(|l| !OURS.iter().any(|p| l.trim_start().starts_with(p)))
             .flat_map(|l| [l, "\n"])
             .collect();
+        if !props.is_empty() {
+            text.push_str("# Nestbox: the ROM's boot properties\n");
+            for (k, v) in props {
+                text.push_str(&format!("{k}={v}\n"));
+            }
+        }
         text.push_str(&format!(
             "# Nestbox: the container's screen\nqemu.sf.lcd_density={}\nqemu.hw.mainkeys=0\n",
             d.dpi
@@ -475,6 +518,16 @@ mod android {
         if guest_args.is_empty() {
             return Err("missing guest program".into());
         }
+        // What the ROM says about the guest (card E0). A command that joins
+        // a running guest takes su from the running boot's command line.
+        let rom = container_rom(&dir)?;
+        if !boot && let Ok(c) = fs::read_to_string(dir.join("cmdline")) {
+            su = c
+                .split_whitespace()
+                .any(|w| w == "androidboot.nestbox.su=1");
+        }
+        let prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace })?;
+        let goldfish = prof.bits & PROFILE_GOLDFISH != 0;
         // The running guest's mode is kept next to init.pid, for commands
         // that join it.
         let display_file = dir.join("display");
@@ -482,7 +535,7 @@ mod android {
             let d = display.unwrap_or(Display::DEFAULT);
             let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
             ctx(fs::write(&display_file, text), "write", &display_file)?;
-            write_default_prop(&dir, &d)?;
+            write_default_prop(&dir, &d, &prof.props)?;
             d
         } else {
             if display.is_some() {
@@ -539,7 +592,7 @@ mod android {
         if let Some(l) = &loader32 {
             short(&mut st.loader32, l.as_os_str().as_bytes(), "loader")?;
         }
-        st.profile = PROFILE_GOLDFISH | if trace { PROFILE_TRACE } else { 0 };
+        st.profile = prof.bits;
         st.display = display;
         for (i, b) in HOST_BINDINGS.iter().enumerate() {
             st.bindings[i].guest.set(b.as_bytes());
@@ -586,34 +639,14 @@ mod android {
             "create",
             &selinuxfs.join("class"),
         )?;
-        // What a boot loader would pass on the kernel command line. Written
-        // at boot only: a command that joins a running guest must not
-        // change it (it did, dropping the boot's flags). A joiner takes
-        // the running guest's root setting from it.
+        // What a boot loader would pass on the kernel command line, from
+        // the ROM's boot properties and the boot's options (card E0,
+        // nb_supervisor::profile). Written at boot only: a command that
+        // joins a running guest must not change it (it did, dropping the
+        // boot's flags); it took the running guest's root setting above.
         let cmdline = dir.join("cmdline");
         if boot || !cmdline.exists() {
-            ctx(
-                fs::write(
-                    &cmdline,
-                    format!(
-                        "androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1{}{}
-",
-                        // Becomes ro.kernel.qemu.gles, which the guest's EGL
-                        // loader and gralloc read.
-                        if gpu { " qemu.gles=1" } else { "" },
-                        if su { " androidboot.nestbox.su=1" } else { "" }
-                    ),
-                ),
-                "write",
-                &cmdline,
-            )?;
-        } else {
-            su = fs::read_to_string(&cmdline)
-                .map(|c| {
-                    c.split_whitespace()
-                        .any(|w| w == "androidboot.nestbox.su=1")
-                })
-                .unwrap_or(false);
+            ctx(fs::write(&cmdline, &prof.cmdline), "write", &cmdline)?;
         }
         if boot {
             let _ = fs::remove_dir_all(dir.join("procsys"));
@@ -710,47 +743,60 @@ mod android {
             "write",
             &wakeup,
         )?;
-        for (g, h) in [
-            ("/d/wakeup_sources", &wakeup),
-            ("/sys/kernel/debug/wakeup_sources", &wakeup),
+        let disabled = dir.join("disabled");
+        let hw = &prof.hardware;
+        let mut bound: Vec<(String, PathBuf)> = vec![
+            ("/d/wakeup_sources".into(), wakeup.clone()),
+            ("/sys/kernel/debug/wakeup_sources".into(), wakeup.clone()),
             // The guest's adbd would listen on TCP 5555 of the phone and hand a
             // guest root shell to anyone on the network. Hide the binary so
             // the service cannot start.
-            ("/sbin/adbd", &dir.join("disabled")),
+            ("/sbin/adbd".into(), disabled.clone()),
+        ];
+        if goldfish {
             // The emulator's sensors HAL reads its sensor list from the
             // emulator over a pipe and crashes system_server when nothing
             // answers. With the libraries hidden the guest has no sensors
             // (card D5 brings them back).
-            ("/system/lib64/hw/sensors.ranchu.so", &dir.join("disabled")),
-            (
-                "/system/lib64/hw/sensors.goldfish.so",
-                &dir.join("disabled"),
-            ),
-            ("/proc/mounts", &mounts),
-            ("/proc/self/mounts", &mounts),
-            ("/proc/filesystems", &filesystems),
-            ("/dev/kmsg", &kmsg),
-            ("/sys/fs/selinux", &selinuxfs),
-            ("/proc/cmdline", &cmdline),
+            bound.push((
+                "/system/lib64/hw/sensors.ranchu.so".into(),
+                disabled.clone(),
+            ));
+            bound.push((
+                "/system/lib64/hw/sensors.goldfish.so".into(),
+                disabled.clone(),
+            ));
+        }
+        bound.extend([
+            ("/proc/mounts".into(), mounts.clone()),
+            ("/proc/self/mounts".into(), mounts.clone()),
+            ("/proc/filesystems".into(), filesystems.clone()),
+            ("/dev/kmsg".into(), kmsg.clone()),
+            ("/sys/fs/selinux".into(), selinuxfs.clone()),
+            ("/proc/cmdline".into(), cmdline.clone()),
             // The image's default.prop plus the screen density (card K8).
-            ("/default.prop", &dir.join("default.prop")),
-            ("/fstab.ranchu-noencrypt", &fstab),
-            ("/fstab.ranchu", &fstab),
+            ("/default.prop".into(), dir.join("default.prop")),
+            // Init reads fstab.<ro.hardware> (card E0: from the ROM).
+            (format!("/fstab.{hw}-noencrypt"), fstab.clone()),
+            (format!("/fstab.{hw}"), fstab.clone()),
+        ]);
+        if goldfish {
             // Without host GPU emulation the image's gralloc falls back to
             // the software one, but looks for it under a name the image
             // does not ship.
-            (
-                "/system/lib64/hw/gralloc.goldfish.default.so",
-                &dir.join("root/system/lib64/hw/gralloc.default.so"),
-            ),
+            bound.push((
+                "/system/lib64/hw/gralloc.goldfish.default.so".into(),
+                dir.join("root/system/lib64/hw/gralloc.default.so"),
+            ));
             // Sound: the image's primary audio HAL drives an ALSA card; its
             // legacy twin writes PCM to /dev/eac, which the supervisor
             // serves (docs/specs/audio.md).
-            (
-                "/system/lib64/hw/audio.primary.goldfish.so",
-                &dir.join("root/system/lib64/hw/audio.primary.goldfish_legacy.so"),
-            ),
-        ] {
+            bound.push((
+                "/system/lib64/hw/audio.primary.goldfish.so".into(),
+                dir.join("root/system/lib64/hw/audio.primary.goldfish_legacy.so"),
+            ));
+        }
+        for (g, h) in &bound {
             // A substitute from the image itself only where the image has
             // it: Nestbox's own ROM (nbox_arm64, card R2) ships the HALs
             // under the names the guest looks for.
@@ -869,6 +915,10 @@ mod android {
             ("eac", 10 << 8 | 63),
             ("input/event0", 13 << 8 | 64),
         ] {
+            // The emulator's devices exist only for its images (card E0).
+            if !goldfish && matches!(name, "goldfish_pipe" | "eac") {
+                continue;
+            }
             let node = devroot.join(name);
             if fs::symlink_metadata(&node).is_err() {
                 ctx(fs::File::create(&node), "create", &node)?;
@@ -939,9 +989,16 @@ mod android {
             c("INIT_SECOND_STAGE=true"),
             c(&format!("TERM={term}")),
         ];
+        // The ROM's environment (card E0), after Nestbox's own.
+        let rom_env: Vec<CString> = prof
+            .env
+            .iter()
+            .map(|(k, v)| c(&format!("{k}={v}")))
+            .collect();
         let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
         argv_p.push(std::ptr::null());
-        let mut env_p: Vec<*const libc::c_char> = env.iter().map(|a| a.as_ptr()).collect();
+        let mut env_p: Vec<*const libc::c_char> =
+            env.iter().chain(&rom_env).map(|a| a.as_ptr()).collect();
         env_p.push(std::ptr::null());
         // SAFETY: valid NUL-terminated arrays.
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };

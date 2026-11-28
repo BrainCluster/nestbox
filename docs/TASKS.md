@@ -65,6 +65,33 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M7 in progress (2026-11-28): per-version profiles (E0)
+
+Spec: `docs/specs/container-layout.md` section 2.1. **E0 done.** The boot
+now takes what is version- and hardware-specific from the ROM's manifest
+(`nb_supervisor::profile`): the profile bits, the kernel command line from
+`boot_props`, other boot properties into `default.prop`, and the
+environment. Before, `nb-run` always used the Android 7.1 emulator values
+and ignored the manifest.
+
+- **Container copy:** each phone keeps a copy of its ROM's `rom.json`
+  (`nb-run extract --rom`, passed by the app). Phones without one (`main`,
+  and phones made before E0) get the built-in 7.1 profile.
+- **`goldfish` only:** the emulator's pipe device, `/dev/eac`, its HAL
+  substitutes and `qemu.gles` now depend on the `goldfish` profile. The
+  fstab names come from `ro.hardware`.
+- **Import:** ROMs with profiles this runtime does not implement yet
+  (`hwbinder`, the legacy devices, `anon-copy`), with unknown ones, or with
+  boot properties Nestbox sets itself, are refused, before their payload is
+  read.
+
+Tests: 8 new unit tests (62 on the host in all). `VmJobsTest` passes for
+both installed ROMs. `main` boots with the same command line as before;
+`m4` 17/17 and `additionstest` 7/7.
+
+The pod was terminated on 2026-11-28. E9 starts on Google's Android 9
+emulator image; a new pod is needed only for Nestbox's own Android 9 ROM.
+
 ### M6 in progress (2026-11-28): release pipeline (R8), 0.1.0 published
 
 Spec: `docs/specs/release.md`. **R8 done.** The repository is public at
@@ -804,7 +831,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E11 — Android 11–13** `[L]` — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
 
-**E0 — Per-version profile mechanism** `[M]` (before any of the above) — ROM manifest selects shim behaviours (legacy devices, binder contexts, boot properties). *Done when:* Android 7.1 runs through the profile path with no behaviour change.
+**E0 — Per-version profile mechanism** `[M]` (before any of the above) — *done 2026-11-28 (container-layout.md section 2.1)* — ROM manifest selects shim behaviours (legacy devices, binder contexts, boot properties). *Done when:* Android 7.1 runs through the profile path with no behaviour change.
 
 ---
 

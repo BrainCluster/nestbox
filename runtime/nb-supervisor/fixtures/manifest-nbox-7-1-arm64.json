@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "id": "nbox-7-1-arm64",
+  "name": "Android 7.1.2 (Nestbox)",
+  "android_api": 25,
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "armeabi"
+  ],
+  "profile": [
+    "goldfish"
+  ],
+  "rootfs": {
+    "file": "rootfs.tar.zst",
+    "size": 306891352,
+    "sha256": "4c4edd8265e0ecbeb02ad87afa3022c388b754a3307480d412975ef490528e07"
+  },
+  "init": [
+    "/init"
+  ],
+  "env": {},
+  "boot_props": {
+    "ro.kernel.qemu": "1",
+    "ro.hardware": "ranchu"
+  },
+  "min_app_version": 1,
+  "build": {
+    "version": "2026.11.27.2206",
+    "fingerprint": "Nestbox/nbox_arm64/nbox_arm64:7.1.2/N2G47J/build11272206:userdebug/test-keys",
+    "id": "N2G47J",
+    "type": "userdebug",
+    "date_utc": 1795817184
+  }
+}

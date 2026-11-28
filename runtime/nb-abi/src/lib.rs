@@ -191,7 +191,12 @@ pub struct SigState {
     pub _pad: u32,
 }
 
+/// `ProcState.profile` bits (card E0, container-layout.md section 2.1;
+/// `nb_supervisor::profile` maps the manifest's names to them).
 pub const PROFILE_GOLDFISH: u32 = 1 << 0;
+pub const PROFILE_LEGACY_ALARM: u32 = 1 << 1;
+pub const PROFILE_LEGACY_LOGGER: u32 = 1 << 2;
+pub const PROFILE_HWBINDER: u32 = 1 << 3;
 pub const PROFILE_ANON_COPY: u32 = 1 << 4;
 pub const PROFILE_TRACE: u32 = 1 << 5;
 

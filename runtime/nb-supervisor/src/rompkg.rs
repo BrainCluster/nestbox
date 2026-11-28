@@ -161,6 +161,11 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImportError> {
     if m.min_app_version > APP_VERSION {
         return Err(ImportError::Unsupported("needs a newer Nestbox".into()));
     }
+    // Profiles, boot properties and environment (card E0): a ROM this
+    // runtime cannot boot as described is refused before its payload.
+    crate::profile::Rom::from(&m)
+        .check()
+        .map_err(ImportError::Unsupported)?;
     if m.rootfs.sha256.len() != 64 || !m.rootfs.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(ImportError::Corrupt(
             "bad rootfs checksum in rom.json".into(),

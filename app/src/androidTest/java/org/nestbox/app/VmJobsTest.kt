@@ -66,6 +66,11 @@ class VmJobsTest {
         val c = Library.containers(app.filesDir).single { it.id !in before }
         assertEquals("Jobs test", c.name)
         assertEquals(rom.id, c.romId)
+        // It keeps a copy of its ROM's manifest, the profile it boots with
+        // (card E0).
+        val dir = Vm.containerDir(app, c.id)
+        val romJson = File(File(Library.romsDir(app.filesDir), rom.id), "rom.json")
+        assertEquals(romJson.readText(), File(dir, "rom.json").readText())
 
         // It boots, with the shared folder linked in.
         assertTrue(VmClient.start(c.id))
@@ -73,6 +78,12 @@ class VmJobsTest {
         assertFalse("a running phone is not deleted", VmClient.deleteContainer(c.id))
         VmClient.stop()
         awaitState(VmState.STOPPED, 30)
+        // The kernel command line came from the ROM's boot properties: the
+        // same as before E0 for an Android 7.1 emulator profile.
+        val words = File(dir, "cmdline").readText().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        for (w in listOf("androidboot.hardware=ranchu", "androidboot.selinux=permissive", "qemu=1")) {
+            assertTrue("$w in $words", w in words)
+        }
 
         val shared = GuestFiles.sharedDir(app)!!
         val keep = File(shared, "nb-jobs-test-keep.txt").apply { writeText("keep me") }

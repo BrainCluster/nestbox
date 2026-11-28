@@ -177,8 +177,14 @@ class VmJobs(
         val id = Library.newId(display, taken)
         return launch(CREATE_CONTAINER, id) {
             val dir = File(Library.containersDir(filesDir), id)
-            val rootfs = File(File(Library.romsDir(filesDir), romId), "rootfs.tar.zst")
-            val p = nbRun("extract", rootfs.absolutePath, dir.absolutePath).start()
+            val romDir = File(Library.romsDir(filesDir), romId)
+            val rootfs = File(romDir, "rootfs.tar.zst")
+            // The phone keeps a copy of its ROM's manifest, whose profile
+            // the boot reads (card E0): an updated ROM does not change it.
+            val p = nbRun(
+                "extract", rootfs.absolutePath, dir.absolutePath,
+                "--rom", File(romDir, "rom.json").absolutePath,
+            ).start()
             val lines = p.inputStream.bufferedReader().readLines()
             if (p.waitFor() != 0) {
                 // Leave nothing half made behind.

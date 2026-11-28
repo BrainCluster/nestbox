@@ -654,10 +654,13 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if g.bytes() == b"/dev/ashmem" {
         return Ok(crate::ashmem::open(flags));
     }
-    if crate::gfpipe::is_device(g.bytes()) {
+    // The emulator's devices, for the ROMs made for it (card E0). Without
+    // the profile they are ordinary paths, and do not exist.
+    let goldfish = st().profile & nb_abi::PROFILE_GOLDFISH != 0;
+    if goldfish && crate::gfpipe::is_device(g.bytes()) {
         return Ok(crate::gfpipe::open(flags));
     }
-    if g.bytes() == b"/dev/eac" {
+    if goldfish && g.bytes() == b"/dev/eac" {
         return Ok(crate::dev::open_eac(flags));
     }
     if g.bytes() == b"/dev/nbpcm" {

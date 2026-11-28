@@ -51,12 +51,12 @@ section 8). `run/` socket names are at most 12 characters.
   "created": 1795700000000,
   "root_path": "/data/user/0/org.nestbox.app/files/containers/main/root",
   "display": { "width": 720, "height": 1280, "dpi": 320 },
-  "profile": ["goldfish"],
-  "env": { "ANDROID_DNS_MODE": "local" },
-  "boot_props": { "ro.kernel.qemu": "1", "ro.hardware": "ranchu" },
   "settings": { "gpu": true, "clipboard": true }
 }
 ```
+
+What the ROM says about the guest is not in `container.json`. It comes
+from the container's own copy of its ROM's manifest (section 2.1).
 
 `settings` are the user's choices, read only by the app (settings-logs.md
 section 1). `display` is the guest's screen; the app passes it to the
@@ -72,16 +72,61 @@ in place of its own files.
 it differs from the real path at start, the supervisor runs the symlink
 fix-up pass (SP3 section 5) and rewrites this field.
 
-`profile` strings map to `ProcState.profile` bits:
+### 2.1 The ROM's profile
 
-| String | Bit | Meaning |
-|---|---|---|
-| `goldfish` | 0 | emulator pipe devices present |
-| `legacy-alarm` | 1 | `/dev/alarm` (Android ≤ 5.x) |
-| `legacy-logger` | 2 | `/dev/log/*` (Android ≤ 4.4) |
-| `hwbinder` | 3 | hwbinder and vndbinder contexts (Android ≥ 8) |
-| `anon-copy` | 4 | loader maps ELF segments into anonymous memory (SP1 section 5) |
-| `trace` | 5 | log unhandled and failing traps |
+Card E0 (2026-11-28). A container keeps a copy of its ROM's manifest at
+`<container>/rom.json`, made when it is created
+(`nb-run extract <rootfs> <dir> --rom <roms/id/rom.json>`, which checks the
+manifest before it unpacks anything). The boot reads the copy, so an update
+of the ROM (section 3.0.1) does not change phones made from the old build.
+A container without the copy (the development `main` of
+`nb.py guest setup`, and phones made before E0) boots with the profile
+every ROM had until then (`profile::Rom::legacy`): Android 7.1, `goldfish`,
+`ro.hardware=ranchu`, `ro.kernel.qemu=1`.
+
+`nb_supervisor::profile` turns the manifest into the boot:
+
+- **`profile`:** names to `ProcState.profile` bits (table below). A name
+  that is unknown, or that this runtime does not implement yet, makes the
+  ROM `Unsupported` at import ("needs a newer Nestbox"), before its payload
+  is read.
+- **`boot_props`:** they go where init reads them. `ro.hardware=H` becomes
+  `androidboot.hardware=H`, `ro.boot.X=V` becomes `androidboot.X=V`, and
+  `ro.kernel.X=V` becomes the plain word `X=V` on `/proc/cmdline`. Every
+  other property is added to the guest's `default.prop`.
+  - Nestbox adds its own words: `androidboot.selinux=permissive` (the shim's
+    SELinux is a permissive fake), `qemu.gles=1` with `--gpu` (`goldfish`
+    only), and `androidboot.nestbox.su=1` with `--su`. A ROM cannot set
+    these.
+  - Names are checked: under 32 bytes before Android 8 (`PROP_NAME_MAX`).
+    Values have no spaces and are at most 91 bytes.
+  - `ro.hardware` also names the fstab the supervisor replaces
+    (`/fstab.<hardware>` and `/fstab.<hardware>-noencrypt`).
+- **`env`:** added to the first guest process's environment, after
+  Nestbox's own variables (`PATH`, `ANDROID_ROOT`, `ANDROID_DATA`, `HOME`,
+  `INIT_SECOND_STAGE`, `TERM`), which it cannot replace.
+
+| String | Bit | Meaning | Implemented |
+|---|---|---|---|
+| `goldfish` | 0 | the emulator's hardware: `/dev/goldfish_pipe` (and its other names) and `/dev/eac` exist, the emulator image's HAL names are substituted (sensors hidden, gralloc, legacy audio), and `--gpu` sets `qemu.gles=1` | yes |
+| `legacy-alarm` | 1 | `/dev/alarm` (Android ≤ 5.x), card D4 | no |
+| `legacy-logger` | 2 | `/dev/log/*` (Android ≤ 4.4), card D4 | no |
+| `hwbinder` | 3 | hwbinder and vndbinder contexts (Android ≥ 8), card B11 | no |
+| `anon-copy` | 4 | loader maps ELF segments into anonymous memory (SP1 section 5) | no |
+| `trace` | 5 | log unhandled and failing traps | only from `nb-run run --trace`, never from a ROM |
+
+Without `goldfish` the shim treats the emulator's device paths as ordinary
+paths: they do not exist.
+
+Tested 2026-11-28. Unit tests (`profile`, 8): the two real 7.1 manifests
+and the built-in profile give exactly the command line and bits of before
+E0, for every combination of `--gpu`, `--su` and `--trace`; boot properties
+are routed as above; unimplemented profiles and Nestbox's own properties
+are refused at import. On the phone: `VmJobsTest` creates a phone through
+the app (with the copy) from each installed ROM, Google's image and
+Nestbox's own, and boots it. `main`, without a copy, shows the command line
+of before (`androidboot.hardware=ranchu androidboot.selinux=permissive
+qemu=1 qemu.gles=1`); `guest test m4` passes 17/17 and `additionstest` 7/7.
 
 ## 3. ROM package
 
