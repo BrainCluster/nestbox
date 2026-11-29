@@ -108,6 +108,27 @@ mod android {
         "/dev/pts",
     ];
 
+    /// The guest's power supplies until the app writes the phone's values
+    /// (container-layout.md section 2.3; the app's BatterySync writes the
+    /// same files): a full battery on mains power.
+    const POWER_SUPPLY_DEFAULTS: &[(&str, &[(&str, &str)])] = &[
+        ("ac", &[("type", "Mains\n"), ("online", "1\n")]),
+        ("usb", &[("type", "USB\n"), ("online", "0\n")]),
+        (
+            "battery",
+            &[
+                ("type", "Battery\n"),
+                ("present", "1\n"),
+                ("status", "Full\n"),
+                ("health", "Good\n"),
+                ("capacity", "100\n"),
+                ("technology", "Li-ion\n"),
+                ("voltage_now", "4200000\n"),
+                ("temp", "250\n"),
+            ],
+        ),
+    ];
+
     /// Joins an archive entry name onto `root`, rejecting anything that could escape it.
     fn safe_join(root: &Path, name: &Path) -> Res<PathBuf> {
         let mut out = root.to_path_buf();
@@ -843,8 +864,24 @@ mod android {
                 ctx(fs::write(lmk.join(name), value), "write", &lmk.join(name))?;
             }
         }
+        // The guest's battery and charger (container-layout.md section 2.3):
+        // healthd reads them like the kernel's power supply class and polls
+        // them every minute. The app keeps them at the phone's own values
+        // (BatterySync); a guest started without it has a full battery on
+        // mains power.
+        let power = dir.join("power_supply");
+        for (name, files) in POWER_SUPPLY_DEFAULTS {
+            let d = power.join(name);
+            ctx(fs::create_dir_all(&d), "create", &d)?;
+            for (file, value) in *files {
+                if !d.join(file).exists() {
+                    ctx(fs::write(d.join(file), value), "write", &d.join(file))?;
+                }
+            }
+        }
         let hw = &prof.hardware;
         let mut bound: Vec<(String, PathBuf)> = vec![
+            ("/sys/class/power_supply".into(), power.clone()),
             ("/d/wakeup_sources".into(), wakeup.clone()),
             ("/sys/kernel/debug/wakeup_sources".into(), wakeup.clone()),
             // The guest's adbd would listen on TCP 5555 of the phone and hand a
@@ -867,6 +904,11 @@ mod android {
                 "/system/lib64/hw/sensors.goldfish.so".into(),
                 disabled.clone(),
             ));
+            // Android 9's emulator network script starts a DHCP client on
+            // the emulator's eth0, which the guest does not have (its network
+            // is Nestbox's, network.md): init restarted it every 5 s. The
+            // script's service is oneshot, so hidden it just fails once.
+            bound.push(("/vendor/bin/init.ranchu-net.sh".into(), disabled.clone()));
         }
         bound.extend([
             ("/proc/mounts".into(), mounts.clone()),

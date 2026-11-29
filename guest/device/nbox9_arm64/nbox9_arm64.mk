@@ -6,8 +6,11 @@
 # Unlike aosp_arm64: no telephony (aosp_base rather than
 # aosp_base_telephony, no CarrierConfig, no radio library), no StrongBox
 # test keymaster (its service also answers as keymaster 4.0 "default",
-# which the device manifest does not list: keystore aborted on it), and no
-# SwiftShader (Android 9 builds it for x86 and 32-bit ARM only).
+# which the device manifest does not list: keystore aborted on it), no
+# SwiftShader (Android 9 builds it for x86 and 32-bit ARM only), and no
+# camera: the goldfish camera HALs build only for the stock emulator
+# devices, and the camera provider without them restarted every 5 s while
+# cameraserver waited for it (manifest.xml is goldfish's without it).
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
@@ -33,10 +36,6 @@ PRODUCT_PACKAGES += \
     libGLESv2_emulation \
     libGLESv1_enc \
     qemu-props \
-    camera.goldfish \
-    camera.goldfish.jpeg \
-    camera.ranchu \
-    camera.ranchu.jpeg \
     gatekeeper.ranchu \
     lights.goldfish \
     gps.goldfish \
@@ -83,9 +82,6 @@ PRODUCT_PACKAGES += \
     android.hardware.drm@1.0-impl \
     android.hardware.power@1.0-service \
     android.hardware.power@1.0-impl \
-    camera.device@1.0-impl \
-    android.hardware.camera.provider@2.4-service \
-    android.hardware.camera.provider@2.4-impl \
     android.hardware.gatekeeper@1.0-impl \
     android.hardware.gatekeeper@1.0-service \
     vndk-sp
@@ -109,7 +105,7 @@ PRODUCT_COPY_FILES += \
     device/generic/goldfish/init.ranchu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.ranchu.rc \
     device/generic/goldfish/ueventd.ranchu.rc:$(TARGET_COPY_OUT_VENDOR)/ueventd.rc \
     device/generic/goldfish/input/goldfish_rotary.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/goldfish_rotary.idc \
-    device/generic/goldfish/manifest.xml:$(TARGET_COPY_OUT_VENDOR)/manifest.xml \
+    $(LOCAL_PATH)/manifest.xml:$(TARGET_COPY_OUT_VENDOR)/manifest.xml \
     device/generic/goldfish/data/etc/permissions/privapp-permissions-goldfish.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/privapp-permissions-goldfish.xml \
     device/generic/goldfish/data/etc/config.ini:config.ini \
     device/generic/goldfish/wifi/simulated_hostapd.conf:$(TARGET_COPY_OUT_VENDOR)/etc/simulated_hostapd.conf \

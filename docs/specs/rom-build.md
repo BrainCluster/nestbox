@@ -359,3 +359,22 @@ and a 32-bit process's kernel then reads the padding as a second, empty
 header and refuses the call, so a binder call carrying three or more
 descriptors from a 32-bit process failed. Software rendering stays
 unavailable (no GLES 2 software renderer for arm64 in Android 9).
+
+The screen check on the phone (2026-11-29) found three things, fixed in
+the next build:
+
+- The hotseat's middle slot was empty: 7.1's overlay keeps it for the
+  all-apps button, which Android 9's Launcher3 does not have. It is
+  Contacts now. (The first slot's browser is Android 9's Browser2, which
+  is the WebView shell.)
+- The camera provider restarted every 5 s: the goldfish camera HALs build
+  only for the stock emulator devices (`TARGET_DEVICE` filter), so the
+  provider had no module, while cameraserver waited for the instance the
+  vendor manifest declares. The device drops the camera packages and has
+  its own `manifest.xml` (goldfish's without the camera provider).
+- The battery showed "!": the guest had none. That is fixed in the
+  runtime for every ROM (container-layout.md section 2.3).
+
+`e9` now has 31 checks, among them that no service restarts. Google's
+image has the same DHCP client loop (`dhcpclient_def` on the emulator's
+`eth0`); nb-run hides `/vendor/bin/init.ranchu-net.sh`, which starts it.

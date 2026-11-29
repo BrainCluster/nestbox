@@ -172,7 +172,22 @@ old 32, and running out is now an error rather than a crash.
   `guest test m5 --boot 40 --gpu` 10/10 (DNS, TCP, HTTP, the framework
   validates the network, no netd errors).
 
+- Screen check of the own ROM on the phone (2026-11-29): it renders like
+  Google's image. Fixed after it: the hotseat's empty slot, the camera
+  provider's restart loop (rom-build.md section 8), the DHCP client loop
+  on both images, and the battery: the guest now has the phone's
+  (container-layout.md section 2.3; on mains power, so its screen stays
+  on). `e9` has 31 checks; own ROM and Google's image pass.
+
 Open for E9:
+- A first boot of a fresh container crashed system_server twice in 2 of
+  10 runs of `guest test e9 --boot 2 --gpu` (2026-11-29; not seen in the
+  9 fresh boots after it, 6 of them that test): `InputMethodManagerService$Lifecycle` threw in its
+  constructor (cause not captured), then StorageManagerService found no
+  vold (`IVold.fstrim` on null), and apps could not open their databases
+  (`SQLITE_CANTOPEN`). No guest processes were left over from the run
+  before. `e9.sh` now prints the crash buffer's exceptions and causes
+  when its crash check fails.
 - ART's boot image: after an unfinished boot, `patchoat --verify` fails and
   the dalvik cache is pruned, and then system_server cannot load
   `services.jar` (its code is only in the shipped odex). Fresh containers
@@ -1000,7 +1015,7 @@ New cards from this work:
 
 One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
-**E9 — Android 9** `[L]` — *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported and tested (2026-11-29, rom-build.md section 8); open: a look at its screen, software rendering (not possible with Android 9's arm64 tree). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
+**E9 — Android 9** `[L]` — *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported, tested and checked on screen (2026-11-29, rom-build.md section 8); open: an intermittent first-boot system_server crash, software rendering (not possible with Android 9's arm64 tree). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
 **E5 — Android 5.1** `[L]` — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 

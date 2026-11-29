@@ -14,6 +14,7 @@ Status: accepted for M1. The ROM package signature part is used from M5 (card K5
     root/                    the guest's "/"            = ProcState.root
     links/                   hard-link store (SP3)      = ProcState.links
     run/                     supervisor sockets         = ProcState.sock_dir
+    power_supply/            the guest's battery (section 2.3)
     log/
       supervisor.log
       kmsg.log               guest writes to /dev/kmsg
@@ -163,6 +164,40 @@ of every entry for that version whose conditions hold on an arm64 kernel:
 An image without a matrix (Android 7.1) has neither: `uname` is the host's,
 and there is no `/proc/config.gz`. Unit tests: `vintf` (3), one of them on
 Android 9's matrix (`fixtures/compatibility_matrix.3.xml`).
+
+### 2.3 The guest's battery
+
+Card E9 (2026-11-29). The guest's healthd finds its battery and chargers
+in `/sys/class/power_supply`, which an app cannot read on the phone.
+Without them the guest has no battery: SystemUI shows a battery with "!",
+and BatteryService reports `present: false`.
+
+The supervisor binds the directory to `<container>/power_supply/`, with
+the kernel's files for three supplies:
+
+| Supply | Files |
+|---|---|
+| `ac` | `type` (`Mains`), `online` |
+| `usb` | `type` (`USB`), `online` |
+| `battery` | `type` (`Battery`), `present`, `status`, `health`, `capacity`, `technology`, `voltage_now` (µV), `temp` (0.1 °C) |
+
+nb-run writes the missing files at every start: a full battery on mains
+power. While the app runs a guest, `BatterySync` (in `:vm`) overwrites
+them from the phone's `ACTION_BATTERY_CHANGED` broadcasts, each file
+replaced whole (a renamed temporary file).
+
+The guest is always on mains power (`ac/online` 1, `usb/online` 0); only
+the battery follows the phone: level, health, temperature, voltage, and
+status `Charging` or `Full` as the phone's, otherwise `Not charging`.
+The reason is the guest's screen. The images keep it on while plugged in
+(`stay_on_while_plugged_in` 1, as on the emulator, and as healthd reports
+a device without a battery). On battery it turns off after a minute, and
+a touch does not wake it, so the app's display stays black (seen on
+2026-11-29 while the guest's charger followed the phone's).
+
+healthd reads the files at start and then once a minute (its fast
+interval, on mains; on battery its awake poll has the same interval).
+No uevents are sent, so a change shows in the guest within a minute.
 
 ## 3. ROM package
 

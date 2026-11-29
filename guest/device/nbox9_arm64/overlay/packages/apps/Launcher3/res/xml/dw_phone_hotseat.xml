@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Nestbox's virtual phone (card R7): it has no radio, so no Phone or
-     Messaging. Browser, Gallery, [all apps], Downloads (the file manager),
-     Settings; no camera yet. -->
+     Messaging. Browser (Android 9's Browser2 is the WebView shell),
+     Gallery, Contacts, Downloads (the file manager), Settings; no camera
+     yet. Android 9's Launcher3 has no all-apps button (7.1's slot 2): the
+     apps are a swipe up. -->
 <favorites xmlns:launcher="http://schemas.android.com/apk/res-auto/com.android.launcher3">
     <resolve launcher:container="-101" launcher:screen="0" launcher:x="0" launcher:y="0">
         <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_BROWSER;end" />
@@ -10,6 +12,10 @@
     <resolve launcher:container="-101" launcher:screen="1" launcher:x="1" launcher:y="0">
         <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_GALLERY;end" />
         <favorite launcher:uri="#Intent;type=images/*;end" />
+    </resolve>
+    <resolve launcher:container="-101" launcher:screen="2" launcher:x="2" launcher:y="0">
+        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_CONTACTS;end" />
+        <favorite launcher:uri="content://contacts/people" />
     </resolve>
     <favorite launcher:container="-101" launcher:screen="3" launcher:x="3" launcher:y="0"
         launcher:packageName="com.android.documentsui" launcher:className="com.android.documentsui.LauncherActivity" />

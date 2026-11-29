@@ -342,6 +342,8 @@ class VmService : Service() {
         // A socket left by a killed supervisor would be mistaken for this one's.
         Vm.glSocket(this, id).delete()
         GuestFiles.install(this, id)
+        // The phone's battery as the guest's, before its healthd looks.
+        BatterySync.connect(this, dir)
         val pb = ProcessBuilder(command)
             .directory(filesDir)
             .redirectErrorStream(true)
@@ -351,6 +353,7 @@ class VmService : Service() {
             pb.start()
         } catch (e: Exception) {
             Log.e(Vm.TAG, "cannot start the supervisor", e)
+            BatterySync.disconnect(this)
             synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
             publish()
             finish()
@@ -408,6 +411,7 @@ class VmService : Service() {
         AudioOut.disconnect()
         AudioIn.disconnect()
         ClipSync.disconnect()
+        BatterySync.disconnect(this)
         withMicrophone = false
     }
 

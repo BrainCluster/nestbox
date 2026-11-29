@@ -64,6 +64,7 @@ echo e9 > /sdcard/nb-e9.txt
 check "a file written to /sdcard appears in /data/media/0" '[ "$(cat /data/media/0/nb-e9.txt)" = e9 ]'
 rm -f /sdcard/nb-e9.txt
 check "the volume is mounted for the framework" 'sm list-volumes | grep -q "emulated.*mounted"'
+sm list-volumes | sed "s/^/# volume: /"
 
 # Screen and touch.
 inp=$(dumpsys input)
@@ -71,10 +72,24 @@ check "the touch screen is found" 'echo "$inp" | grep -q "nestbox-input"'
 check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=719"'
 check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "720x1280"'
 
+# The battery (container-layout.md section 2.3): the phone's, on mains
+# power, so the screen stays on.
+bat=$(dumpsys battery)
+check "the battery is present" 'echo "$bat" | grep -q "present: true"'
+check "the guest is on mains power" 'echo "$bat" | grep -q "AC powered: true"'
+check "the screen stays on while plugged in" \
+    '[ "$(settings get global stay_on_while_plugged_in)" != 0 ]'
+
+# Services that keep failing (init restarts them), such as a HAL without
+# its module.
+echo "# restarting: $(getprop | grep '^\[init.svc.*\]: \[restarting\]' | tr '\n' ' ')"
+check "no service is restarting" '! getprop | grep -q "^\[init.svc.*\]: \[restarting\]"'
+
 echo "# system_server starts in the log: $(logcat -d | grep -c 'Entered the Android system server')"
 check "system_server started once" '[ "$(logcat -d | grep -c "Entered the Android system server")" = 1 ]'
 check "no native crash in the log" '[ "$(logcat -d | grep -c "Fatal signal")" = 0 ]'
 check "no Java crash in the log" '[ "$(logcat -d -b crash | grep -c "FATAL EXCEPTION")" = 0 ]'
+logcat -d -b crash | grep -E "FATAL EXCEPTION|Process:|Exception:|Error:|Caused by" | head -30 | sed "s/^/# /"
 
 echo "1..$n"
 [ $fails -eq 0 ]
