@@ -153,8 +153,20 @@ Open for E9:
   failures. Another candidate: guest processes that outlived their guest
   (the logd leak below), still running beside the next boot. Left open until
   it is seen again.
-- Software rendering: the arm64 image has no SwiftShader, so Android 9 needs
-  GPU mode.
+- Software rendering: Android 9 needs GPU mode. The app always boots in
+  GPU mode; only `nb.py guest boot` without `--gpu` uses software mode.
+  Tried on 2026-11-29, then reverted:
+  - Without the GPU, EGL picks SwiftShader (`qemu.gles=2`), which the arm64
+    image lacks.
+  - With `/vendor/lib64/egl` hidden, EGL falls back to `libGLES_android`
+    (`qemu.gles=0`). It loads it from `/vendor/lib64/egl` in the SP-HAL
+    namespace, which works with a copy and the linker's configuration
+    extended.
+  - SurfaceFlinger then stops: "requires OpenGL ES 2.0 minimum", and
+    `libGLES_android` is ES 1.
+  - Software mode for Android 9 therefore needs a GLES 2 software
+    renderer: SwiftShader in Nestbox's own Android 9 ROM (built on the pod),
+    or one on the host side.
 
 **Sound and the rest (2026-11-29, later):**
 - Audio works on Android 9. The image's HALs are in `/vendor/lib64/hw`,
@@ -182,6 +194,17 @@ Open for E9:
   started (with `--boot --gpu`, 2 of 3 runs).
 - `e9.sh` has 4 more checks: the shell's `PATH`, `pm`, the HAL, and the
   mixer's output. It passes 27/27 on a fresh container.
+
+**Through the app (2026-11-29):**
+- `nb.py rom pack --api 28` makes `aosp-9-dev` ("Android 9 (emulator image,
+  development)"). The manifest carries the version's profile from
+  `GUEST_PROFILES`, as `guest setup` does; 7.1's manifest is unchanged.
+- `nb.py rom test build/roms/aosp-9-dev.nbrom` passes. `RomImportTest`
+  imports the signed package. `VmJobsTest` creates a phone from it,
+  boots it through VmService to running, and deletes it.
+- `rom test` no longer passes an empty `rom_version` (a development image
+  has none), which had broken `am instrument`'s command line.
+- This is for this phone only: the image is under the Android SDK licence.
 
 Android 7.1 after all of this (rerun 2026-11-29 after the sound, `PATH` and
 `PR_SET_DUMPABLE` changes): `m2` 13/13, `m4` 17/17, `installtest` 6/6,

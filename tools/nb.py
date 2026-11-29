@@ -1242,8 +1242,13 @@ def cmd_rom_pack(args) -> int:
         if not src.exists():
             die(f"{src} missing; run: nb.py rootfs fetch {args.api}")
         abis = ["arm64-v8a"]
-        args.id = args.id or "aosp-7-1-dev"
-        args.name = args.name or "Android 7.1 (emulator image, development)"
+        version = {"25": "7-1", "28": "9"}.get(str(args.api), str(args.api))
+        args.id = args.id or f"aosp-{version}-dev"
+        args.name = args.name or f"Android {version.replace('-', '.')} (emulator image, development)"
+    # The version's profile (card E0), as `guest setup` gives it; 7.1's
+    # is the one every ROM had before.
+    prof = GUEST_PROFILES.get(str(args.api), {
+        "profile": ["goldfish"], "env": {}, "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"}})
     # The importer's rule (rompkg.rs valid_id).
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.id):
         die(f"bad ROM id {args.id!r}: lowercase letters, digits and -, at most 32")
@@ -1266,11 +1271,11 @@ def cmd_rom_pack(args) -> int:
         "name": args.name,
         "android_api": args.api,
         "abis": abis,
-        "profile": ["goldfish"],
+        "profile": prof["profile"],
         "rootfs": {"file": "rootfs.tar.zst", "size": rootfs.stat().st_size, "sha256": h.hexdigest()},
         "init": ["/init"],
-        "env": {},
-        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+        "env": prof["env"],
+        "boot_props": prof["boot_props"],
         "min_app_version": 1,
     }
     if build:
@@ -1321,7 +1326,9 @@ def cmd_rom_test(args) -> int:
     try:
         for cls in ("RomImportTest", "VmJobsTest"):
             ns = argparse.Namespace(cls=f"{BASE_PKG}.{cls}", timeout=args.timeout,
-                                    arg=[f"rom_file={staged}", f"rom_id={rom_id}", f"rom_version={rom_version}"])
+                                    arg=[f"rom_file={staged}", f"rom_id={rom_id}"]
+                                    # A development image has no build version.
+                                    + ([f"rom_version={rom_version}"] if rom_version else []))
             code = cmd_instrument(ns)
             if code:
                 break
