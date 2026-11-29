@@ -122,22 +122,43 @@ too:
   `tools/guest/logdump.sh`, `pull_log.py`, `binder_maps.sh` and
   `netdstack.sh`.
 
+**On the screen (2026-11-29):** the home screen showed Android's "There's an
+internal problem with your device" dialog: the vendor-interface check
+failed on the phone's 4.19 kernel, which Android 9's matrix does not list.
+A Treble image is now shown the kernel its matrix asks for, a `uname`
+release and a matching `/proc/config.gz` (container-layout.md section 2.2).
+After that the home screen is clean, and a touch on Gallery opens it.
+The binding slots went from 32 to 48, since Android 9 uses nearly all of the
+old 32, and running out is now an error rather than a crash.
+
+**Tests (2026-11-29):**
+- New suite `tools/guest/e9.sh`, run as
+  `nb.py guest test e9 --boot 2 --gpu` after `guest setup --rootfs 28`.
+  `guest test` takes `--gpu` now. It checks boot, the launcher, the
+  binder contexts and HALs, INetd, the kernel identity, the profile's
+  properties, storage, the screen and touch, and that nothing crashed.
+  It passes 23/23 on a fresh container.
+- The network suite also passes on Android 9:
+  `guest test m5 --boot 40 --gpu` 10/10 (DNS, TCP, HTTP, the framework
+  validates the network, no netd errors).
+
 Open for E9:
-- Not yet checked by hand on the screen (the phone was locked), and no
-  Android 9 test suite yet (an `m4`-like boot check is next).
 - ART's boot image: after an unfinished boot, `patchoat --verify` fails and
   the dalvik cache is pruned, and then system_server cannot load
   `services.jar` (its code is only in the shipped odex). Fresh containers
-  are not affected.
+  are not affected. Not reproduced on 2026-11-29: a boot stopped after 3, 8
+  or 20 s, followed by a full one, completes. It was seen while zygote and
+  system_server were still crash-looping. The probable cause is ART's
+  count of unfinished zygote starts, which prunes the cache after repeated
+  failures. Left open until it is seen again.
 - Audio: the audio HAL cannot register (Android 9's goldfish audio uses
   ALSA, not `/dev/eac`).
 - Software rendering: the arm64 image has no SwiftShader, so Android 9 needs
   GPU mode.
-- netd over binder (`INetd`): it starts now, but has not been checked.
-
-Android 7.1 after all of this: `m2` 13/13, `m4` 17/17, `installtest` 6/6,
-`additionstest` 7/7, `m5` 10/10 on Google's image, and `VmJobsTest` for
-both ROMs. `keytest` was not run (it needs the phone unlocked).
+Android 7.1 after all of this (rerun 2026-11-29 after the kernel identity
+change): `m2` 13/13, `m4` 17/17, `installtest` 6/6, `additionstest` 7/7,
+`m5` 10/10 on Google's image, and `VmJobsTest` for both ROMs. `keytest` was
+not run. Host: 68 tests.
 
 ### M7 in progress (2026-11-28): per-version profiles (E0)
 

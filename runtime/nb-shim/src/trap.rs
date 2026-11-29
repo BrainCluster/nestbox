@@ -82,6 +82,7 @@ const TRAPS_A64: &[u32] = &[
     a64::MOUNT,
     a64::UMOUNT2,
     a64::PIVOT_ROOT,
+    a64::UNAME,
     a64::SETHOSTNAME,
     a64::SETDOMAINNAME,
     a64::SWAPON,
@@ -186,6 +187,7 @@ const TRAPS_A32: &[u32] = &[
     a32::MOUNT,
     a32::UMOUNT2,
     a32::PIVOT_ROOT,
+    a32::UNAME,
     a32::SETHOSTNAME,
     a32::SETDOMAINNAME,
     a32::SWAPON,
@@ -943,6 +945,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::SECCOMP => 0,
             nr::PRCTL => 0,
             nr::PRLIMIT64 | nr::SETRLIMIT => set_limit(n, a),
+            nr::UNAME => uname(a),
             // Fail growth so callers fall back to mmap. A real arena comes with SP2 section 9.
             nr::BRK => (nb_abi::ZONE_BASE + 0xA0_0000) as isize,
 
@@ -1120,6 +1123,28 @@ unsafe fn set_limit(n: u32, a: &[usize; 6]) -> isize {
             return unsafe { raw(n as usize, &b) };
         }
         return 0;
+    }
+    r
+}
+
+/// `uname`, with the release the container's image asks for where it has
+/// one (card E9, `ProcState.kernel_release`).
+///
+/// # Safety
+/// `a` holds the guest's arguments.
+unsafe fn uname(a: &[usize; 6]) -> isize {
+    // SAFETY: the guest's own call, unchanged.
+    let r = unsafe { raw(nr::UNAME as usize, a) };
+    let rel = &st().kernel_release;
+    let len = rel.iter().position(|&c| c == 0).unwrap_or(rel.len());
+    if r == 0 && len > 0 {
+        // struct utsname: six fields of 65 bytes; the release is the third.
+        // SAFETY: the kernel just filled the guest's buffer.
+        unsafe {
+            let dst = (a[0] as *mut u8).add(2 * 65);
+            core::ptr::copy_nonoverlapping(rel.as_ptr(), dst, len.min(64));
+            *dst.add(len.min(64)) = 0;
+        }
     }
     r
 }

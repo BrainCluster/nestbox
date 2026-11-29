@@ -649,6 +649,18 @@ mod android {
         }
         st.profile = prof.bits;
         st.display = display;
+        // The kernel a Treble image asks for (card E9): its release for
+        // uname, its configuration as /proc/config.gz (bound below).
+        let kconfig = dir.join("kernel-config");
+        if let Some(k) = nb_supervisor::vintf::for_image(&dir.join("root")) {
+            let r = k.release.as_bytes();
+            st.kernel_release[..r.len().min(63)].copy_from_slice(&r[..r.len().min(63)]);
+            if boot || !kconfig.exists() {
+                ctx(fs::write(&kconfig, &k.config), "write", &kconfig)?;
+            }
+        } else {
+            let _ = fs::remove_file(&kconfig);
+        }
         for (i, b) in HOST_BINDINGS.iter().enumerate() {
             st.bindings[i].guest.set(b.as_bytes());
             st.bindings[i].host.set(b.as_bytes());
@@ -887,6 +899,9 @@ mod android {
             (format!("/fstab.{hw}-noencrypt"), fstab.clone()),
             (format!("/fstab.{hw}"), fstab.clone()),
         ]);
+        if kconfig.exists() {
+            bound.push(("/proc/config.gz".into(), kconfig.clone()));
+        }
         if dir.join("vendor-build.prop").exists() {
             bound.push(("/vendor/build.prop".into(), dir.join("vendor-build.prop")));
         }
@@ -916,6 +931,9 @@ mod android {
             // under the names the guest looks for.
             if h.starts_with(dir.join("root")) && !h.exists() {
                 continue;
+            }
+            if n == st.bindings.len() {
+                return Err(format!("too many bindings (at {g})"));
             }
             st.bindings[n].guest.set(g.as_bytes());
             short(

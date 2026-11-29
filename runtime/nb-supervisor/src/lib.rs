@@ -20,3 +20,4 @@ pub mod netsvc;
 pub mod profile;
 pub mod rmtree;
 pub mod rompkg;
+pub mod vintf;

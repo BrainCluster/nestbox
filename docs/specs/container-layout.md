@@ -132,6 +132,33 @@ Nestbox's own, and boots it. `main`, without a copy, shows the command line
 of before (`androidboot.hardware=ranchu androidboot.selinux=permissive
 qemu=1 qemu.gles=1`); `guest test m4` passes 17/17 and `additionstest` 7/7.
 
+### 2.2 The kernel a Treble image is shown
+
+Card E9 (2026-11-29). Android 8 and later check at boot that the kernel
+meets the framework's compatibility matrix (libvintf reads the `uname`
+release and `/proc/config.gz`). When it does not, system_server shows
+"There's an internal problem with your device" (`Build.isBuildConsistent`,
+logged as "Vendor interface is incompatible, error=1"). The guest runs on
+the phone's kernel, usually newer than any the image lists (Android 9
+lists 4.4, 4.9 and 4.14; the test phone has 4.19), and an app cannot read
+the kernel's configuration.
+
+The kernel the guest sees is Nestbox's, so it is the one the image asks
+for. `nb_supervisor::vintf` reads the image's matrix,
+`system/etc/vintf/compatibility_matrix.<level>.xml` for the vendor
+manifest's `target-level` (otherwise `system/compatibility_matrix.xml`),
+and takes the newest kernel version it names. It then collects the options
+of every entry for that version whose conditions hold on an arm64 kernel:
+
+- `ProcState.kernel_release` (state version 3): the shim's `uname` returns
+  that release (`4.14.42` for Android 9); the other fields are the host's.
+- `<container>/kernel-config`: those options as a kernel `.config`, bound
+  to `/proc/config.gz` (zlib's `gzopen` reads a plain file as it is).
+
+An image without a matrix (Android 7.1) has neither: `uname` is the host's,
+and there is no `/proc/config.gz`. Unit tests: `vintf` (3), one of them on
+Android 9's matrix (`fixtures/compatibility_matrix.3.xml`).
+
 ## 3. ROM package
 
 Changed for card K5 (2026-11-26): one file instead of three, so that a

@@ -462,8 +462,10 @@ def cmd_guest_test(args) -> int:
     adb("push", str(script), tmp)
     dst = f"files/{CONTAINER}/root/data/{args.suite}.sh"
     sh(f"run-as {pkg} sh -c 'cat > {dst}' < {tmp}")
+    if args.gpu and not args.boot:
+        die("--gpu goes with --boot")
     if args.boot:
-        guest_start(pkg, [], args.boot)
+        guest_start(pkg, [], args.boot, gpu=args.gpu)
     out, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", f"/data/{args.suite}.sh"],
                          args.timeout, tag=args.suite)
     if args.boot:
@@ -2020,6 +2022,8 @@ def main() -> int:
     gt.add_argument("--timeout", type=int, default=300)
     gt.add_argument("--boot", type=int, nargs="?", const=14, default=0, metavar="SECONDS",
                     help="boot the guest first and stop it afterwards (default wait: 14 s)")
+    gt.add_argument("--gpu", action="store_true",
+                    help="with --boot: boot through the app's service with GPU rendering (Android 9 needs it)")
     gt.set_defaults(fn=cmd_guest_test)
     gsub.add_parser("stop").set_defaults(fn=cmd_guest_stop)
     for name, usage in (("tap", "X Y"), ("swipe", "X1 Y1 X2 Y2 [MS]"), ("key", "LINUX_KEY_CODE")):

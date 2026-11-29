@@ -1,0 +1,309 @@
+//! The kernel a Treble image is shown (card E9, docs/specs/container-layout.md
+//! section 2.2).
+//!
+//! Android 8 and later check at boot that the kernel meets the framework's
+//! compatibility matrix (libvintf: `uname` release, `/proc/config.gz`); when
+//! it does not, system_server tells the user "There's an internal problem
+//! with your device". The guest runs on the phone's kernel, which is
+//! usually newer than any the image lists (Android 9 lists 4.4, 4.9 and
+//! 4.14) and whose configuration an app cannot read. The kernel the guest
+//! sees is Nestbox's, so it is the one the image asks for: the newest
+//! version its matrix names, with a configuration that has every option the
+//! matrix requires.
+//!
+//! Pure code apart from [`for_image`], unit-tested on the build machine.
+
+use std::path::Path;
+
+/// The kernel identity the guest is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kernel {
+    /// `uname` release, for example `4.14.42`.
+    pub release: String,
+    /// `/proc/config.gz`, uncompressed (zlib's `gzopen` reads plain files).
+    pub config: String,
+}
+
+/// The kernel for the image under `root`: `None` for an image without a
+/// framework compatibility matrix (Android 7 and older).
+pub fn for_image(root: &Path) -> Option<Kernel> {
+    let manifest = ["vendor/etc/vintf/manifest.xml", "vendor/manifest.xml"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(root.join(p)).ok());
+    let level = manifest
+        .as_deref()
+        .and_then(|m| attr(m, "<manifest", "target-level"));
+    let mut paths = Vec::new();
+    if let Some(l) = level {
+        paths.push(format!("system/etc/vintf/compatibility_matrix.{l}.xml"));
+    }
+    paths.push("system/compatibility_matrix.xml".into());
+    paths
+        .iter()
+        .find_map(|p| std::fs::read_to_string(root.join(p)).ok())
+        .and_then(|m| from_matrix(&m))
+}
+
+/// One `<kernel>` entry of a matrix.
+struct Entry {
+    version: (u32, u32, u32),
+    conditions: Vec<Config>,
+    configs: Vec<Config>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Config {
+    key: String,
+    ty: String,
+    value: String,
+}
+
+impl Config {
+    /// The line of a kernel `.config`, or `None` for an option that must be
+    /// off (an absent option is off).
+    fn line(&self) -> Option<String> {
+        match self.ty.as_str() {
+            "tristate" if self.value == "n" => None,
+            "string" => Some(format!("{}=\"{}\"", self.key, self.value)),
+            // The lower bound of a range.
+            "range" => Some(format!(
+                "{}={}",
+                self.key,
+                self.value.split('-').next().unwrap_or("")
+            )),
+            _ => Some(format!("{}={}", self.key, self.value)),
+        }
+    }
+}
+
+/// The kernel that meets a framework compatibility matrix: its newest
+/// version, the options of every entry for it whose conditions hold (on an
+/// arm64 kernel).
+pub fn from_matrix(xml: &str) -> Option<Kernel> {
+    let entries = kernels(xml);
+    let version = entries.iter().map(|e| e.version).max()?;
+    let mine: Vec<&Entry> = entries.iter().filter(|e| e.version == version).collect();
+    let mut set = vec![Config {
+        key: "CONFIG_ARM64".into(),
+        ty: "tristate".into(),
+        value: "y".into(),
+    }];
+    let mut taken = vec![false; mine.len()];
+    // A conditional entry's options can satisfy another's conditions.
+    loop {
+        let mut more = false;
+        for (i, e) in mine.iter().enumerate() {
+            if taken[i] || !e.conditions.iter().all(|c| holds(&set, c)) {
+                continue;
+            }
+            taken[i] = true;
+            more = true;
+            for c in &e.configs {
+                match set.iter_mut().find(|s| s.key == c.key) {
+                    Some(s) => *s = c.clone(),
+                    None => set.push(c.clone()),
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut config =
+        String::from("# Nestbox: the options the image's compatibility matrix requires\n");
+    for c in &set {
+        if let Some(l) = c.line() {
+            config.push_str(&l);
+            config.push('\n');
+        }
+    }
+    Some(Kernel {
+        release: format!("{}.{}.{}", version.0, version.1, version.2),
+        config,
+    })
+}
+
+fn holds(set: &[Config], c: &Config) -> bool {
+    match set.iter().find(|s| s.key == c.key) {
+        Some(s) => s.value == c.value,
+        None => c.ty == "tristate" && c.value == "n",
+    }
+}
+
+fn kernels(xml: &str) -> Vec<Entry> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<kernel ") {
+        rest = &rest[start..];
+        let Some(tag_end) = rest.find('>') else { break };
+        let tag = &rest[..=tag_end];
+        let version = attr(tag, "<kernel", "version").and_then(|v| parse_version(&v));
+        let body = if tag.ends_with("/>") {
+            ""
+        } else {
+            let b = &rest[tag_end + 1..];
+            &b[..b.find("</kernel>").unwrap_or(b.len())]
+        };
+        rest = &rest[tag_end + 1 + body.len()..];
+        let Some(version) = version else { continue };
+        let (conditions, configs) = match (body.find("<conditions>"), body.find("</conditions>")) {
+            (Some(a), Some(b)) if a < b => (
+                configs(&body[a..b]),
+                configs(&format!("{}{}", &body[..a], &body[b..])),
+            ),
+            _ => (Vec::new(), configs(body)),
+        };
+        out.push(Entry {
+            version,
+            conditions,
+            configs,
+        });
+    }
+    out
+}
+
+fn configs(s: &str) -> Vec<Config> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(a) = rest.find("<config>") {
+        let after = &rest[a + 8..];
+        let Some(b) = after.find("</config>") else {
+            break;
+        };
+        let c = &after[..b];
+        rest = &after[b..];
+        let Some(key) = between(c, "<key>", "</key>") else {
+            continue;
+        };
+        let Some(v) = c.find("<value") else { continue };
+        let vt = &c[v..];
+        let Some(close) = vt.find('>') else { continue };
+        let ty = attr(&vt[..=close], "<value", "type").unwrap_or_default();
+        let value = if vt[..=close].ends_with("/>") {
+            String::new()
+        } else {
+            between(vt, ">", "</value>").unwrap_or_default()
+        };
+        out.push(Config {
+            key: key.trim().into(),
+            ty,
+            value: value.trim().into(),
+        });
+    }
+    out
+}
+
+fn between(s: &str, open: &str, close: &str) -> Option<String> {
+    let a = s.find(open)? + open.len();
+    let b = s[a..].find(close)?;
+    Some(s[a..a + b].to_string())
+}
+
+/// The value of `name="..."` in the first tag starting with `tag`.
+fn attr(s: &str, tag: &str, name: &str) -> Option<String> {
+    let t = &s[s.find(tag)?..];
+    let t = &t[..t.find('>')?];
+    let pat = format!(" {name}=\"");
+    let a = t.find(&pat)? + pat.len();
+    let b = t[a..].find('"')?;
+    Some(t[a..a + b].to_string())
+}
+
+fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.split('.').map(|p| p.parse().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MATRIX: &str = r#"<compatibility-matrix version="1.0" type="framework" level="3">
+    <kernel version="4.9.84">
+        <config>
+            <key>CONFIG_OLD</key>
+            <value type="tristate">y</value>
+        </config>
+    </kernel>
+    <kernel version="4.14.42">
+        <config>
+            <key>CONFIG_ANDROID_BINDER_DEVICES</key>
+            <value type="string">binder,hwbinder,vndbinder</value>
+        </config>
+        <config>
+            <key>CONFIG_DEVMEM</key>
+            <value type="tristate">n</value>
+        </config>
+        <config>
+            <key>CONFIG_HZ</key>
+            <value type="int">0x64</value>
+        </config>
+        <config>
+            <key>CONFIG_EMPTY</key>
+            <value type="string"/>
+        </config>
+    </kernel>
+    <kernel version="4.14.42">
+        <conditions>
+            <config>
+                <key>CONFIG_ARM</key>
+                <value type="tristate">y</value>
+            </config>
+        </conditions>
+        <config>
+            <key>CONFIG_AEABI</key>
+            <value type="tristate">y</value>
+        </config>
+    </kernel>
+    <kernel version="4.14.42">
+        <conditions>
+            <config>
+                <key>CONFIG_ARM64</key>
+                <value type="tristate">y</value>
+            </config>
+        </conditions>
+        <config>
+            <key>CONFIG_ARMV8_DEPRECATED</key>
+            <value type="tristate">y</value>
+        </config>
+        <config>
+            <key>CONFIG_RANGE</key>
+            <value type="range">8-16</value>
+        </config>
+    </kernel>
+</compatibility-matrix>"#;
+
+    #[test]
+    fn the_newest_kernel_with_the_arm64_options() {
+        let k = from_matrix(MATRIX).unwrap();
+        assert_eq!(k.release, "4.14.42");
+        let lines: Vec<&str> = k.config.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "CONFIG_ARM64=y",
+                "CONFIG_ANDROID_BINDER_DEVICES=\"binder,hwbinder,vndbinder\"",
+                "CONFIG_HZ=0x64",
+                "CONFIG_EMPTY=\"\"",
+                "CONFIG_ARMV8_DEPRECATED=y",
+                "CONFIG_RANGE=8",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_kernel_entries_no_kernel() {
+        assert_eq!(from_matrix("<compatibility-matrix/>"), None);
+        assert_eq!(for_image(Path::new("/nonexistent")), None);
+    }
+
+    #[test]
+    fn android_9s_matrix() {
+        let k = from_matrix(include_str!("../fixtures/compatibility_matrix.3.xml")).unwrap();
+        assert_eq!(k.release, "4.14.42");
+        assert!(k.config.contains("\nCONFIG_ANDROID_BINDER_IPC=y\n"));
+        assert!(k.config.contains("\nCONFIG_ARMV8_DEPRECATED=y\n"));
+        assert!(!k.config.contains("CONFIG_AEABI"));
+        assert!(!k.config.contains("=n\n"));
+    }
+}

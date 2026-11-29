@@ -115,8 +115,8 @@ pub mod errno {
 
 pub const STATE_MAGIC: u32 = 0x4E42_5354; // "NBST"
 /// 2: `display` (card K8).
-pub const STATE_VERSION: u32 = 2;
-pub const MAX_BINDINGS: usize = 32;
+pub const STATE_VERSION: u32 = 3;
+pub const MAX_BINDINGS: usize = 48;
 pub const MAX_GROUPS: usize = 64;
 
 /// Longest guest or host path the shim handles, excluding the NUL.
@@ -223,6 +223,9 @@ pub struct ProcState {
     /// The guest's screen (card K8); all zero in a state from before it,
     /// which `Display::or_default` reads as the old fixed mode.
     pub display: devipc::Display,
+    /// The `uname` release the guest is shown, NUL-terminated; empty for
+    /// the host's (card E9, nb_supervisor::vintf).
+    pub kernel_release: [u8; 64],
     pub n_bindings: u32,
     pub bindings: [Binding; MAX_BINDINGS],
     // Per-process, mutable.
