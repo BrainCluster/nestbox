@@ -36,4 +36,28 @@ class LibraryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun abisTellWhetherARomNeeds32Bit() {
+        val mixed = org.json.JSONObject("""{"abis": ["arm64-v8a", "armeabi-v7a", "armeabi"]}""")
+        val only64 = org.json.JSONObject("""{"abis": ["arm64-v8a"]}""")
+        val none = org.json.JSONObject("{}")
+        assertTrue(Library.needs32Bit(Library.abis(mixed)))
+        assertEquals(listOf("arm64-v8a"), Library.abis(only64))
+        assertTrue(!Library.needs32Bit(Library.abis(only64)))
+        // Manifests without the field (development ROMs) are 64-bit.
+        assertEquals(listOf("arm64-v8a"), Library.abis(none))
+    }
+
+    @Test
+    fun aContainerWithoutAManifestIs64Bit() {
+        val dir = Files.createTempDirectory("nb-lib").toFile()
+        try {
+            assertEquals(listOf("arm64-v8a"), Library.containerAbis(dir))
+            dir.resolve("rom.json").writeText("""{"abis": ["arm64-v8a", "armeabi-v7a"]}""")
+            assertTrue(Library.needs32Bit(Library.containerAbis(dir)))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

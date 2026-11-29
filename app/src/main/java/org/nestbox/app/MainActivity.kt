@@ -199,6 +199,7 @@ class MainActivity : ComponentActivity() {
                             installStatus = installStatus,
                             checkProblem = checkProblem,
                             hostScreen = Library.Screen.host(this@MainActivity),
+                            host32Bit = Vm.host32Bit,
                             updateChecking = updateChecking,
                             update = update,
                         ),

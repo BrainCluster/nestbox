@@ -12,6 +12,9 @@ import java.io.IOException
 object Vm {
     const val TAG = "Nestbox"
 
+    /** This phone runs 32-bit programs (some, like the POCO F6, are 64-bit only). */
+    val host32Bit: Boolean get() = android.os.Build.SUPPORTED_32_BIT_ABIS.isNotEmpty()
+
     /** The container `nb.py guest setup` creates; the default everywhere. */
     const val DEFAULT_CONTAINER = "main"
 

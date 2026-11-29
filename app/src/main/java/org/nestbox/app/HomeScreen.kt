@@ -50,6 +50,8 @@ data class HomeState(
     /** The update check (card R8): running, or what it found. */
     val updateChecking: Boolean = false,
     val update: Updates.Result? = null,
+    /** This phone runs 32-bit code ([Library.Rom.needs32Bit] needs it). */
+    val host32Bit: Boolean = true,
 )
 
 /** What the home screen asks for; the activity does it. */
@@ -139,12 +141,20 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    val cannotRun = c.needs32Bit && !state.host32Bit
+                    if (cannotRun) {
+                        Text(
+                            "Its system needs 32-bit support, which this phone does not have: it cannot start.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (mine) {
                             Button(onClick = actions::open) { Text("Open") }
                             OutlinedButton(onClick = actions::stop, enabled = s.state != VmState.STOPPING) { Text("Stop") }
                         } else {
-                            Button(onClick = { actions.start(c.id) }, enabled = !other && !busy) { Text("Start") }
+                            Button(onClick = { actions.start(c.id) }, enabled = !other && !busy && !cannotRun) { Text("Start") }
                             OutlinedButton(onClick = { deleting = c }, enabled = !busy) { Text("Delete") }
                         }
                         TextButton(onClick = { actions.openSettings(c.id) }) { Text("Settings") }
@@ -180,6 +190,14 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
                         style = MaterialTheme.typography.bodySmall,
                         color = if (r.verified) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                     )
+                    if (r.needs32Bit && !state.host32Bit) {
+                        Text(
+                            Library.NO_32_BIT,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("rom-${r.id}-32bit"),
+                        )
+                    }
                 }
                 TextButton(onClick = { deletingRom = r }, enabled = !busy) { Text("Delete") }
             }
@@ -202,7 +220,7 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
     }
 
     if (creating) {
-        CreateDialog(state.roms, state.hostScreen, onDismiss = { creating = false }) { romId, name, screen ->
+        CreateDialog(state.roms, state.hostScreen, state.host32Bit, onDismiss = { creating = false }) { romId, name, screen ->
             creating = false
             actions.create(romId, name, screen)
         }
@@ -381,11 +399,15 @@ fun ScreenChoice(selected: Library.Screen, host: Library.Screen?, onSelect: (Lib
 private fun CreateDialog(
     roms: List<Library.Rom>,
     host: Library.Screen?,
+    host32Bit: Boolean,
     onDismiss: () -> Unit,
     onCreate: (String, String, Library.Screen) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
-    var romId by remember { mutableStateOf(roms.firstOrNull()?.id) }
+    // A ROM this phone can run first.
+    var romId by remember {
+        mutableStateOf((roms.firstOrNull { host32Bit || !it.needs32Bit } ?: roms.firstOrNull())?.id)
+    }
     // The phone's own screen when the guest can have it.
     var screen by remember { mutableStateOf(host ?: Library.Screen.DEFAULT) }
     AlertDialog(
@@ -410,7 +432,10 @@ private fun CreateDialog(
                         modifier = Modifier.fillMaxWidth().selectable(selected = romId == r.id, onClick = { romId = r.id }),
                     ) {
                         RadioButton(selected = romId == r.id, onClick = { romId = r.id })
-                        Text(r.name + if (r.verified) "" else " (unverified)")
+                        Text(
+                            r.name + (if (r.verified) "" else " (unverified)") +
+                                if (r.needs32Bit && !host32Bit) " (needs 32-bit, cannot start here)" else "",
+                        )
                     }
                 }
                 ScreenChoice(screen, host) { screen = it }

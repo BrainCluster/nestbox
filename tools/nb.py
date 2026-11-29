@@ -1228,6 +1228,8 @@ def cmd_test(args) -> int:
 # Android SDK licence: usable locally for development, not redistributable.
 SYS_IMG_URL = "https://dl.google.com/android/repository/sys-img/android/{name}.zip"
 SYS_IMAGES = {
+    # Android 5.1 (card E5).
+    "22": ("arm64-v8a-22_r02", "arm64-v8a"),
     "25": ("arm64-v8a-25_r02", "arm64-v8a"),
     # Android 9 (card E9): system-as-root, with a vendor partition; both
     # images are GPT disks of one partition.
@@ -1395,10 +1397,12 @@ def cmd_rootfs_fetch(args) -> int:
         if f"{subdir}/vendor.img" in z.namelist():
             unpack_sar_images(z, subdir, dl / name, api)
             return 0
-    img_dir = dl / subdir
+    # A folder per image: the zips all hold a folder named after the ABI,
+    # and a system.img already there was taken for the next image's.
+    img_dir = dl / name / subdir
     if not (img_dir / "system.img").exists():
         with zipfile.ZipFile(zpath) as z:
-            z.extractall(dl)
+            z.extractall(dl / name)
 
     unpack_images(img_dir, api)
     return 0

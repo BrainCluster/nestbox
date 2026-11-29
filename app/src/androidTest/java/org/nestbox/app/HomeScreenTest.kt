@@ -86,6 +86,30 @@ class HomeScreenTest {
     }
 
     @Test
+    fun warnsAbout32BitRomsOnA64BitOnlyPhone() {
+        val mixed = Library.Rom("nbox", "Nestbox 9", 28, verified = true, bytes = 1, abis = listOf("arm64-v8a", "armeabi-v7a"))
+        val phones = listOf(Library.Container("old", "Old phone", "nbox", 1, needs32Bit = true))
+        show(HomeState(phones, emptyMap(), roms + mixed, host32Bit = false))
+        rule.onNodeWithText("Its system needs 32-bit support, which this phone does not have: it cannot start.")
+            .assertExists()
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).assertIsNotEnabled()
+        scrollTo("Nestbox 9")
+        rule.onNodeWithTag("rom-nbox-32bit").assertExists()
+        // 64-bit-only ROMs get no warning.
+        rule.onNodeWithTag("rom-aosp-7-1-32bit").assertDoesNotExist()
+        assertEquals(emptyList<String>(), calls)
+    }
+
+    @Test
+    fun noWarningWhereThePhoneRuns32BitCode() {
+        val mixed = Library.Rom("nbox", "Nestbox 9", 28, verified = true, bytes = 1, abis = listOf("arm64-v8a", "armeabi-v7a"))
+        val phones = listOf(Library.Container("old", "Old phone", "nbox", 1, needs32Bit = true))
+        show(HomeState(phones, emptyMap(), roms + mixed, host32Bit = true))
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).assertIsEnabled()
+        rule.onNodeWithTag("rom-nbox-32bit").assertDoesNotExist()
+    }
+
+    @Test
     fun startsAndDeletesAStoppedPhone() {
         show(HomeState(containers, emptyMap(), roms))
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-work"))).performClick()

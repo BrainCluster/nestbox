@@ -24,7 +24,37 @@ object Library {
         val bytes: Long,
         /** `build.version` (`YYYY.MM.DD`) of Nestbox's own ROMs; null for others. */
         val buildVersion: String? = null,
-    )
+        /** The manifest's `abis`: the code the ROM contains. */
+        val abis: List<String> = listOf(ARM64),
+    ) {
+        /** Has 32-bit programs, which a 64-bit-only phone cannot run. */
+        val needs32Bit: Boolean get() = needs32Bit(abis)
+    }
+
+    const val ARM64 = "arm64-v8a"
+
+    /** A ROM with [abis] (its manifest's) has 32-bit code. */
+    fun needs32Bit(abis: List<String>) = abis.any { it != ARM64 }
+
+    /** The manifest's `abis`, or arm64 alone where it has none. */
+    fun abis(manifest: JSONObject): List<String> {
+        val a = manifest.optJSONArray("abis") ?: return listOf(ARM64)
+        return (0 until a.length()).map { a.getString(it) }.ifEmpty { listOf(ARM64) }
+    }
+
+    /**
+     * The ABIs of the ROM container [dir] was made from (its copy of the
+     * ROM's manifest, card E0); arm64 alone for a container without one.
+     */
+    fun containerAbis(dir: File): List<String> = try {
+        abis(JSONObject(File(dir, "rom.json").readText()))
+    } catch (_: Exception) {
+        listOf(ARM64)
+    }
+
+    /** The message for a ROM with 32-bit code on a phone without 32-bit support. */
+    const val NO_32_BIT =
+        "Needs 32-bit support, which this phone does not have: virtual phones made from it cannot start."
 
     data class Container(
         val id: String,
@@ -34,6 +64,8 @@ object Library {
         val created: Long,
         val settings: Settings = Settings(),
         val screen: Screen = Screen.DEFAULT,
+        /** Its ROM has 32-bit code ([Rom.needs32Bit]). */
+        val needs32Bit: Boolean = false,
     )
 
     /**
@@ -121,6 +153,7 @@ object Library {
                         verified = File(dir, "rom.json.minisig").exists() && !File(dir, "UNVERIFIED").exists(),
                         bytes = File(dir, "rootfs.tar.zst").length(),
                         buildVersion = j.optJSONObject("build")?.optString("version")?.takeIf { it.isNotEmpty() },
+                        abis = abis(j),
                     )
                 } catch (_: Exception) {
                     null
@@ -146,6 +179,7 @@ object Library {
                     created = j?.optLong("created") ?: dir.lastModified(),
                     settings = parseSettings(j),
                     screen = parseScreen(j),
+                    needs32Bit = needs32Bit(containerAbis(dir)),
                 )
             }
             .sortedBy { it.created }

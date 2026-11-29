@@ -323,6 +323,19 @@ class VmService : Service() {
         val s = synchronized(lock) { machine.status }
         val id = s.containerId ?: return
         val dir = Vm.containerDir(this, id)
+        // The kernel would refuse the system's 32-bit programs ("Exec format
+        // error"), and the guest would never finish starting.
+        if (!Vm.host32Bit && Library.needs32Bit(Library.containerAbis(dir))) {
+            Log.e(Vm.TAG, "guest $id needs 32-bit support, which this phone does not have")
+            synchronized(lock) {
+                machine.failedToStart(
+                    "This virtual phone's system needs 32-bit support, which this phone does not have.",
+                )
+            }
+            publish()
+            finish()
+            return
+        }
         val log = File(dir, "log").apply { mkdirs() }
         // The renderer has to be up before the guest's surfaceflinger asks
         // for it. If this phone cannot run it, the guest renders in software.
