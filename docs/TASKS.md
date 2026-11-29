@@ -150,15 +150,44 @@ Open for E9:
   or 20 s, followed by a full one, completes. It was seen while zygote and
   system_server were still crash-looping. The probable cause is ART's
   count of unfinished zygote starts, which prunes the cache after repeated
-  failures. Left open until it is seen again.
-- Audio: the audio HAL cannot register (Android 9's goldfish audio uses
-  ALSA, not `/dev/eac`).
+  failures. Another candidate: guest processes that outlived their guest
+  (the logd leak below), still running beside the next boot. Left open until
+  it is seen again.
 - Software rendering: the arm64 image has no SwiftShader, so Android 9 needs
   GPU mode.
-Android 7.1 after all of this (rerun 2026-11-29 after the kernel identity
-change): `m2` 13/13, `m4` 17/17, `installtest` 6/6, `additionstest` 7/7,
-`m5` 10/10 on Google's image, and `VmJobsTest` for both ROMs. `keytest` was
-not run. Host: 68 tests.
+
+**Sound and the rest (2026-11-29, later):**
+- Audio works on Android 9. The image's HALs are in `/vendor/lib64/hw`,
+  where the substitution of the `/dev/eac` HAL (`goldfish_legacy`) for the
+  ALSA one now happens too. `audiotest` passes 11/11 on Android 9: the tone
+  is heard on the phone at 440 Hz, and recording gets silence on time.
+  `audiotest` now sets media to full volume for its tone and puts it back.
+  The default was 11 of 15 on 7.1 but is 5 of 15 on 9, which left the tone
+  too quiet for the level check.
+- Init's `PATH` follows the version (`profile::Boot.path`). Android 8 and
+  later put the vendor's directories last. With 7.1's order, a plain `sh`
+  was `/vendor/bin/sh`, which replaces `PATH` with the vendor's directories,
+  so `pm` and `am` (scripts that run `cmd`) failed: "cmd: not found". With
+  that fixed, `installtest` passes 6/6 on Android 9.
+- The tests read the activity in front from `mFocusedActivity`, which
+  Android 9 dropped. They now fall back to `mResumedActivity` (`FOCUSED_SH`
+  in nb.py).
+- Guest processes left behind: Android 9's logd makes itself non-dumpable
+  (`PR_SET_DUMPABLE`). The supervisor then cannot read its state area, so it
+  never found and killed it. One logd per Android 9 boot was still running
+  (7 of them). The shim now accepts `PR_SET_DUMPABLE` without acting on it.
+  After a stop, no guest process is left.
+- `guest test` runs its suite through the test runner's service, as
+  `guest script` does. Through the activity, a suite sometimes never
+  started (with `--boot --gpu`, 2 of 3 runs).
+- `e9.sh` has 4 more checks: the shell's `PATH`, `pm`, the HAL, and the
+  mixer's output. It passes 27/27 on a fresh container.
+
+Android 7.1 after all of this (rerun 2026-11-29 after the sound, `PATH` and
+`PR_SET_DUMPABLE` changes): `m2` 13/13, `m4` 17/17, `installtest` 6/6,
+`additionstest` 7/7, `audiotest` 11/11, `m5` 10/10 on Google's image, and
+`VmJobsTest` for both ROMs. No guest process was left after the run.
+`keytest` was not run. Host: 68 tests.
 
 ### M7 in progress (2026-11-28): per-version profiles (E0)
 

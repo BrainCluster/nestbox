@@ -467,7 +467,7 @@ def cmd_guest_test(args) -> int:
     if args.boot:
         guest_start(pkg, [], args.boot, gpu=args.gpu)
     out, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", f"/data/{args.suite}.sh"],
-                         args.timeout, tag=args.suite)
+                         args.timeout, tag=args.suite, service=True)
     if args.boot:
         guest_stop(pkg)
     return 0 if report(f"guest {args.suite} [app]", out, code) else 1
@@ -606,7 +606,7 @@ def cmd_guest_uitest(args) -> int:
         print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
 
     def focused() -> str:
-        return guest_sh("dumpsys activity activities | grep mFocusedActivity")
+        return guest_sh(FOCUSED_SH)
 
     def wait_focus(what: str, seconds: int = 8) -> bool:
         deadline = time.time() + seconds
@@ -698,7 +698,7 @@ def cmd_guest_displaytest(args) -> int:
             print("# " + detail.strip().replace("\n", "\n# "))
 
     def focused() -> str:
-        return guest_sh("dumpsys activity activities | grep mFocusedActivity")
+        return guest_sh(FOCUSED_SH)
 
     def wait_focus(what: str, seconds: int = 10) -> bool:
         deadline = time.time() + seconds
@@ -744,6 +744,10 @@ def cmd_guest_displaytest(args) -> int:
     return 0 if okc == len(results) else 1
 
 
+# Guest shell: the line naming the activity in front. Android 7.1 has
+# mFocusedActivity; Android 9 dropped it, its resumed activity is the one.
+FOCUSED_SH = ("{ d=$(dumpsys activity activities); echo \"$d\" | grep mFocusedActivity "
+              "|| echo \"$d\" | grep mResumedActivity; }")
 HELLO_APK = ROOT / "testapps" / "hello" / "build" / "outputs" / "apk" / "release" / "hello-release.apk"
 HELLO_PKG = "org.nestbox.test.hello"
 
@@ -780,7 +784,7 @@ def cmd_guest_installtest(args) -> int:
     listed = guest_sh(f"sh /system/bin/pm list packages {HELLO_PKG}")
     check("the guest's package manager lists it", f"package:{HELLO_PKG}" in listed)
     launcher = guest_sh("sh /system/bin/am start -W -n " + HELLO_PKG + "/.HelloActivity | grep Status; sleep 1; "
-                        "dumpsys activity activities | grep mFocusedActivity")
+                        + FOCUSED_SH)
     check("it starts in the guest", "Status: ok" in launcher and HELLO_PKG in launcher)
     shared_out = guest_sh("cd /sdcard/Shared && ls && echo from-guest > guest-note.txt && cat guest-note.txt")
     check("the guest sees the phone's files in /sdcard/Shared", "hello.apk" in shared_out)
@@ -817,15 +821,22 @@ def cmd_guest_audiotest(_args) -> int:
     hal = guest_sh("dumpsys media.audio_flinger | grep -E 'Output thread|Sample rate' | head -2")
     check("the guest's mixer has an output", "Output thread" in hal)
     adb("logcat", "-c")
+    # Media at full volume for the tone, put back after: the default differs
+    # between versions (7.1: 11 of 15, which the level check was made for;
+    # 9: 5 of 15, which leaves the tone at about a twentieth).
+    vol = re.search(r"volume is (\d+)", guest_sh("sh /system/bin/media volume --stream 3 --get"))
+    guest_sh("sh /system/bin/media volume --stream 3 --set 15")
     out = guest_sh(
         f"sh /system/bin/am start -W -n {HELLO_PKG}/.ToneActivity --ei seconds 3 | grep Status; "
-        "t0=$(date +%s); while dumpsys activity activities | grep -q 'mFocusedActivity.*ToneActivity' "
+        "t0=$(date +%s); while " + FOCUSED_SH + " | grep -q ToneActivity "
         "&& [ $(($(date +%s) - t0)) -lt 20 ]; do sleep 0.2; done; echo elapsed $(($(date +%s) - t0))", 60)
     m = re.search(r"elapsed (\d+)", out)
     elapsed = int(m.group(1)) if m else -1
     print(f"# the 3 s tone played for about {elapsed} s")
     check("the tone starts", "Status: ok" in out)
     check("playing takes real time (2 to 6 s)", 2 <= elapsed <= 6)
+    if vol:
+        guest_sh(f"sh /system/bin/media volume --stream 3 --set {vol.group(1)}")
     if player:
         levels = [ln for ln in adb("logcat", "-d", "-s", "NestboxAudio:D").splitlines() if "audio:" in ln]
         tones = []

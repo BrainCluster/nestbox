@@ -924,6 +924,12 @@ mod android {
                 "/system/lib64/hw/audio.primary.goldfish.so".into(),
                 dir.join("root/system/lib64/hw/audio.primary.goldfish_legacy.so"),
             ));
+            // Android 9 and later: the HALs are in the vendor partition, and
+            // the primary one drives the emulator's ALSA card (card E9).
+            bound.push((
+                "/vendor/lib64/hw/audio.primary.goldfish.so".into(),
+                dir.join("root/vendor/lib64/hw/audio.primary.goldfish_legacy.so"),
+            ));
         }
         for (g, h) in &bound {
             // A substitute from the image itself only where the image has
@@ -1120,7 +1126,7 @@ mod android {
         argv.extend(guest_args.iter().map(|a| c(a)));
         let term = std::env::var("TERM").unwrap_or_else(|_| "xterm".into());
         let env = [
-            c("PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin"),
+            c(&format!("PATH={}", prof.path)),
             c("ANDROID_ROOT=/system"),
             c("ANDROID_DATA=/data"),
             c("HOME=/data"),

@@ -108,7 +108,12 @@ every ROM had until then (`profile::Rom::legacy`): Android 7.1, `goldfish`,
     (`/fstab.<hardware>` and `/fstab.<hardware>-noencrypt`).
 - **`env`:** added to the first guest process's environment, after
   Nestbox's own variables (`PATH`, `ANDROID_ROOT`, `ANDROID_DATA`, `HOME`,
-  `INIT_SECOND_STAGE`, `TERM`), which it cannot replace.
+  `INIT_SECOND_STAGE`, `TERM`), which it cannot replace. `PATH` is init's
+  for the version: 7.1's puts `/vendor/bin` second, but Android 8 and later
+  (`android_api` 26 and up) put the vendor's directories last, as bionic's
+  `_PATH_DEFPATH` does. Android 9's `/vendor/bin/sh` replaces `PATH` with the
+  vendor's directories, so with 7.1's order a plain `sh` lost the system's
+  programs.
 
 | String | Bit | Meaning | Implemented |
 |---|---|---|---|

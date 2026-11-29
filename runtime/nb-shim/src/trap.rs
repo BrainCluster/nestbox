@@ -219,7 +219,13 @@ const PR_CAPBSET_DROP: u32 = 24;
 // failure as fatal in the child. Capabilities are emulated, so accept both.
 const PR_SET_SECUREBITS: u32 = 28;
 const PR_CAP_AMBIENT: u32 = 47;
+// A process that is not dumpable cannot be read by the supervisor, which
+// finds the processes of a container by reading their state area: Android
+// 9's logd made itself so and outlived every stop of its guest (card E9).
+// Accepted and ignored; the guest's processes are the app's own anyway.
+const PR_SET_DUMPABLE: u32 = 4;
 const PRCTL_TRAPPED: &[u32] = &[
+    PR_SET_DUMPABLE,
     PR_SET_SECCOMP,
     PR_SET_NO_NEW_PRIVS,
     PR_CAPBSET_DROP,

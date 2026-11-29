@@ -47,6 +47,16 @@ check "the vendor interface is compatible" '! logcat -d | grep -q "Vendor interf
 check "Codec2 is off" '[ "$(getprop debug.stagefright.ccodec)" = 0 ]'
 check "the guest's adbd does not run" '! pidof adbd'
 
+# Init's PATH of Android 8 and later: a plain sh is the system's, which keeps
+# PATH (the vendor's replaces it with its own directories).
+check "a plain sh keeps PATH" '[ "$(sh -c "echo \$PATH")" = "$PATH" ]'
+check "pm works from a shell" 'sh /system/bin/pm list packages android | grep -q "^package:android$"'
+
+# Sound: the image's /dev/eac HAL in place of its ALSA one.
+check "the audio HAL is the /dev/eac one" \
+    'grep -q audio.primary.goldfish_legacy.so /proc/$(pidof android.hardware.audio@2.0-service)/maps'
+check "the mixer has an output" 'dumpsys media.audio_flinger | grep -q "Output thread"'
+
 # Storage.
 check "/sdcard is a directory" '[ -d /sdcard/ ]'
 echo e9 > /sdcard/nb-e9.txt

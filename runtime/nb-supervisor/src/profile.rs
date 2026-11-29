@@ -80,7 +80,18 @@ pub struct Boot {
     pub props: Vec<(String, String)>,
     /// Added to the first process's environment, in order.
     pub env: Vec<(String, String)>,
+    /// The first process's `PATH`: what the version's init gives its
+    /// services.
+    pub path: &'static str,
 }
+
+/// Init's `PATH` in Android 7.1.
+pub const PATH_7: &str = "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin";
+/// Android 8 and later (bionic's `_PATH_DEFPATH`): the vendor's programs
+/// last. Android 9's `/vendor/bin/sh` replaces `PATH` with the vendor's
+/// directories, so a plain `sh` must find the system's first.
+pub const PATH_8: &str =
+    "/sbin:/system/sbin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
 
 /// The kernel command line's words that are Nestbox's own: a ROM cannot set
 /// them.
@@ -235,6 +246,11 @@ impl Rom {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            path: if self.android_api >= 26 {
+                PATH_8
+            } else {
+                PATH_7
+            },
         })
     }
 }
@@ -296,6 +312,7 @@ mod tests {
                         assert_eq!(b.bits, GOLDFISH | if trace { TRACE } else { 0 });
                         assert_eq!(b.hardware, "ranchu");
                         assert!(b.props.is_empty() && b.env.is_empty());
+                        assert_eq!(b.path, PATH_7);
                     }
                 }
             }
@@ -388,6 +405,7 @@ mod tests {
         rom.boot_props
             .insert("ro.a.name.longer.than.thirty.one".into(), "1".into());
         assert!(rom.check().is_ok());
+        assert_eq!(rom.boot(Options::default()).unwrap().path, PATH_8);
         for k in ["PATH", "TERM", "1X", "A-B", ""] {
             let mut rom = Rom::legacy();
             rom.env.insert(k.into(), "x".into());
