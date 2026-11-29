@@ -90,6 +90,12 @@ check "system_server started once" '[ "$(logcat -d | grep -c "Entered the Androi
 check "no native crash in the log" '[ "$(logcat -d | grep -c "Fatal signal")" = 0 ]'
 check "no Java crash in the log" '[ "$(logcat -d -b crash | grep -c "FATAL EXCEPTION")" = 0 ]'
 logcat -d -b crash | grep -E "FATAL EXCEPTION|Process:|Exception:|Error:|Caused by" | head -30 | sed "s/^/# /"
+# The whole log stays in the container for a look after the guest stops
+# (<container>/root/data/nb-e9-*.txt).
+if logcat -d -b crash | grep -q "FATAL EXCEPTION"; then
+    logcat -d -b crash > /data/nb-e9-crash.txt
+    logcat -d -b all > /data/nb-e9-log.txt
+fi
 
 echo "1..$n"
 [ $fails -eq 0 ]

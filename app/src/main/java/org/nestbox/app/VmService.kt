@@ -65,6 +65,9 @@ class VmService : Service() {
     private var process: Process? = null
     private val callbacks = RemoteCallbackList<IVmCallback>()
     private val main = Handler(Looper.getMainLooper())
+
+    /** The last start handled (main thread), for [finish]'s stopSelf. */
+    private var lastStartId = 0
     private lateinit var jobs: VmJobs
 
     override fun onCreate() {
@@ -174,6 +177,7 @@ class VmService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         // Every start goes to the foreground first, a stop request included:
         // a service started with startForegroundService that stops without
         // having called startForeground gets the whole app process killed.
@@ -443,7 +447,11 @@ class VmService : Service() {
     private fun finish() {
         if (::jobs.isInitialized && jobs.busy) return
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Only if no start came after the last one handled: a plain
+        // stopSelf() also ends a start that is already on its way, and the
+        // service's end then killed the guest that start had just launched
+        // (a STOP followed at once by a START, seen on 2026-11-29).
+        stopSelf(lastStartId)
     }
 
     override fun onDestroy() {

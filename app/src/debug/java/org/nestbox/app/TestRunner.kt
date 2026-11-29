@@ -59,10 +59,29 @@ internal object TestRunner {
  * Short tests: `am start -n <pkg>/org.nestbox.app.TestRunnerActivity --es bin ...`.
  * With `--es setclip TEXT` instead, sets the phone's clipboard and closes, like
  * copying in another app and coming back (clipboard test, card X3).
+ * With `--es vm START|STOP`, passes that action on to the app's own
+ * VmService, which is not exported: how tools/nb.py starts a guest in GPU
+ * mode on a phone without root (from an activity in front, which Android
+ * allows to start a foreground service). `--es vm DISPLAY` opens the
+ * guest's screen (DisplayActivity).
  */
 class TestRunnerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent.getStringExtra("vm")?.let {
+            val action = when (it) {
+                "START" -> VmService.ACTION_START
+                "STOP" -> VmService.ACTION_STOP
+                else -> null
+            }
+            if (action != null) startForegroundService(Intent(this, VmService::class.java).setAction(action))
+            // The guest's screen, also not exported.
+            if (it == "DISPLAY") {
+                startActivity(Intent(this, DisplayActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            finish()
+            return
+        }
         intent.getStringExtra("setclip")?.let {
             getSystemService(android.content.ClipboardManager::class.java)
                 .setPrimaryClip(android.content.ClipData.newPlainText("test", it))

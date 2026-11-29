@@ -224,10 +224,21 @@ def apk_path() -> Path:
     return ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 
 
+def install_apk(*flags: str) -> str:
+    """`adb install -r -g`, or without -g where the phone refuses it: HyperOS
+    lets adb grant runtime permissions only with its "USB debugging (Security
+    settings)" switch on. The app then asks for them itself."""
+    apk = flags[-1]
+    out = adb("install", "-r", "-g", *flags, check=False)
+    if "INSTALL_GRANT_RUNTIME_PERMISSIONS" in out:
+        print("nb: the phone refuses -g; installing without granting permissions")
+        out = adb("install", "-r", *flags[:-1], apk, check=False)
+    return out
+
+
 def cmd_install(args) -> int:
     # --bypass-low-target-sdk-block lets spike S1 install old target SDK builds.
-    out = adb("install", "-r", "-g", "--bypass-low-target-sdk-block", str(apk_path()),
-              check=False)
+    out = install_apk("--bypass-low-target-sdk-block", str(apk_path()))
     print(out.strip())
     return 0 if "Success" in out else 1
 
@@ -241,7 +252,7 @@ def cmd_instrument(args) -> int:
     run([str(gradlew), "-q", ":app:assembleDebug", ":app:assembleDebugAndroidTest"], cwd=ROOT)
     test_apk = ROOT / "app" / "build" / "outputs" / "apk" / "androidTest" / "debug" / "app-debug-androidTest.apk"
     for apk in (apk_path(), test_apk):
-        out = adb("install", "-r", "-t", "-g", str(apk), check=False)
+        out = install_apk("-t", str(apk))
         if "Success" not in out:
             print(out.strip())
             return 1
@@ -335,7 +346,10 @@ def app_exec(bin_file: str, extra: list[str], timeout: int, target_sdk: int | No
         if any(" " in a or "'" in a for a in extra):
             die("arguments with spaces or quotes cannot be passed through the test runner")
         cmd += " --es args '" + " ".join(extra) + "'"
-    sh(cmd)
+    started = sh(cmd)
+    if "Activity not started" in started:
+        die("the test runner did not start (Android brought an existing task "
+            "to the front instead): " + started.strip())
     deadline = time.time() + timeout
     base = f"files/test-out/{run_id}"
     while time.time() < deadline:
@@ -416,13 +430,31 @@ def cmd_guest_run(args) -> int:
 
 VM_SERVICE = f"{BASE_PKG}.VmService"
 
+_has_root: bool | None = None
+
+
+def has_root() -> bool:
+    global _has_root
+    if _has_root is None:
+        _has_root = "uid=0" in sh("su -c id 2>/dev/null", check=False)
+    return _has_root
+
+
+def vm_service(pkg: str, action: str, check=True) -> None:
+    """Sends START or STOP to the app's VmService. It is not exported: with
+    root directly, otherwise through the debug build's test runner activity,
+    which passes it on (phones without root)."""
+    if has_root():
+        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.{action}", check=check)
+    else:
+        sh(f"am start -W -n {pkg}/{BASE_PKG}.TestRunnerActivity --es vm {action}", check=check)
+
 
 def guest_stop(pkg: str) -> None:
     """Stops a running guest: asks its supervisor to shut it down, then makes
     sure nothing is left."""
-    # A guest started by the app's own service (GPU mode). The service is
-    # not exported, so only root may address it.
-    root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.STOP", check=False)
+    # A guest started by the app's own service (GPU mode).
+    vm_service(pkg, "STOP", check=False)
     # The brackets keep pkill from matching (and killing) this very shell.
     sh(f"run-as {pkg} sh -c 'pkill -TERM -f \"libnb_ru[n].so run .*--boot\"; sleep 1; "
        f"pkill -9 -f libnb_[lr]'", check=False)
@@ -433,11 +465,11 @@ def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False) -> 
     service and gives it `seconds` to come up.
 
     With `gpu` the app's own VmService starts it, with the GPU renderer in
-    the app's process; `flags` are then ignored. Needs adb root."""
+    the app's process; `flags` are then ignored."""
     guest_stop(pkg)
     sh(f"run-as {pkg} rm -f files/{CONTAINER}/log/kmsg.log", check=False)
     if gpu:
-        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.START")
+        vm_service(pkg, "START")
         time.sleep(seconds)
         return
     comp = f"{pkg}/{BASE_PKG}.TestRunnerService"
@@ -954,7 +986,7 @@ def cmd_guest_boottime(args) -> int:
         guest_stop(pkg)
         time.sleep(3)
         adb("logcat", "-c")
-        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.START")
+        vm_service(pkg, "START")
         t = {}
         deadline = time.time() + args.timeout
         while time.time() < deadline and "run" not in t:

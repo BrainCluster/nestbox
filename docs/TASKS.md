@@ -65,7 +65,7 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
-### M7 in progress (2026-11-28): Android 9 (B11 done, E9 started)
+### M7 in progress (2026-11-28): Android 9 (B11 and E9 done, 2026-11-29)
 
 **Nestbox's own Android 9 ROM (2026-11-29, rom-build.md section 8):**
 `nbox9_arm64-userdebug`, built on a new pod from `android-9.0.0_r61`.
@@ -182,12 +182,17 @@ old 32, and running out is now an error rather than a crash.
 Open for E9:
 - A first boot of a fresh container crashed system_server twice in 2 of
   10 runs of `guest test e9 --boot 2 --gpu` (2026-11-29; not seen in the
-  9 fresh boots after it, 6 of them that test): `InputMethodManagerService$Lifecycle` threw in its
+  19 fresh boots after it, 16 of them that test): `InputMethodManagerService$Lifecycle` threw in its
   constructor (cause not captured), then StorageManagerService found no
   vold (`IVold.fstrim` on null), and apps could not open their databases
   (`SQLITE_CANTOPEN`). No guest processes were left over from the run
-  before. `e9.sh` now prints the crash buffer's exceptions and causes
-  when its crash check fails.
+  before. Both failures came under load: the first boot right after
+  pushing a 1.1 GB rootfs to the phone, the other the second of two
+  back-to-back runs. A guess to check when it returns: the phone's low
+  memory killer ending guest processes (vold) during the first boot's
+  compilation. `e9.sh` now prints the crash buffer's exceptions and causes
+  when its crash check fails, and saves the whole log to
+  `<container>/root/data/nb-e9-log.txt` (and `nb-e9-crash.txt`).
 - ART's boot image: after an unfinished boot, `patchoat --verify` fails and
   the dalvik cache is pruned, and then system_server cannot load
   `services.jar` (its code is only in the shipped odex). Fresh containers
@@ -661,6 +666,8 @@ Open, new cards:
 
 **G12 — Gallery `GL error: 1282`** `[S]` — Gallery's GL view logs an invalid operation while drawing. *Done when:* identified and fixed or explained.
 
+**G15 — Software rendering for Android 8 and later** `[L]` — From E9 (2026-11-29). SurfaceFlinger needs GLES 2 from Android 8 on; `libGLES_android` is GLES 1, and Android 9's SwiftShader builds for x86, x86_64 and 32-bit ARM only. Only phones whose GPU cannot run the renderer need it (the app falls back to software mode there). Options: a newer SwiftShader (arm64 through its LLVM backend) built into Nestbox's own ROMs, or a software GLES 2 behind the host renderer. *Done when:* the own Android 9 ROM boots to the launcher without `--gpu`.
+
 ### M4 (2026-11-26)
 
 Exit check met on the software path: the guest's launcher is visible in
@@ -1015,7 +1022,7 @@ New cards from this work:
 
 One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
-**E9 — Android 9** `[L]` — *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported, tested and checked on screen (2026-11-29, rom-build.md section 8); open: an intermittent first-boot system_server crash, software rendering (not possible with Android 9's arm64 tree). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
+**E9 — Android 9** `[L]` — **Done 2026-11-29.** *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported, tested and checked on screen (2026-11-29, rom-build.md section 8). Follow-ups: an intermittent first-boot system_server crash (watched, see the M7 entry), software rendering (card G15). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
 **E5 — Android 5.1** `[L]` — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 

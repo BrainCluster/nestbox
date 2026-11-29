@@ -8,9 +8,14 @@
     <application>
         <!-- Debug builds only. Lets tools/nb.py run a packaged test program
              inside the real app sandbox and collect its output. -->
+        <!-- A task of its own: an activity it opens (vm DISPLAY) must not
+             keep its task, or the next `am start` only brings that task
+             to the front and runs nothing. -->
         <activity
             android:name=".TestRunnerActivity"
             android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
 
         <service
