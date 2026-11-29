@@ -92,8 +92,12 @@ every ROM had until then (`profile::Rom::legacy`): Android 7.1, `goldfish`,
   is read.
 - **`boot_props`:** they go where init reads them. `ro.hardware=H` becomes
   `androidboot.hardware=H`, `ro.boot.X=V` becomes `androidboot.X=V`, and
-  `ro.kernel.X=V` becomes the plain word `X=V` on `/proc/cmdline`. Every
-  other property is added to the guest's `default.prop`.
+  `ro.kernel.X=V` becomes the plain word `X=V` on `/proc/cmdline`. Other
+  `ro.` properties are added to the guest's `default.prop`, which init
+  loads first (for `ro.`, the first value set stays). The rest go into a
+  copy of the image's `/vendor/build.prop`, the last file init loads, so
+  that they override the image's; without a vendor `build.prop` (Android
+  7.1) they go into `default.prop` too.
   - Nestbox adds its own words: `androidboot.selinux=permissive` (the shim's
     SELinux is a permissive fake), `qemu.gles=1` with `--gpu` (`goldfish`
     only), and `androidboot.nestbox.su=1` with `--su`. A ROM cannot set

@@ -441,9 +441,17 @@ mod android {
             .filter(|l| !OURS.iter().any(|p| l.trim_start().starts_with(p)))
             .flat_map(|l| [l, "\n"])
             .collect();
-        if !props.is_empty() {
+        // ro. properties: the first value set stays, so here, before
+        // everything else. The others go last (write_vendor_build_prop)
+        // where the image has a vendor build.prop.
+        let late = dir.join("root/vendor/build.prop").exists();
+        let mine: Vec<_> = props
+            .iter()
+            .filter(|(k, _)| !late || k.starts_with("ro."))
+            .collect();
+        if !mine.is_empty() {
             text.push_str("# Nestbox: the ROM's boot properties\n");
-            for (k, v) in props {
+            for (k, v) in mine {
                 text.push_str(&format!("{k}={v}\n"));
             }
         }
@@ -464,6 +472,35 @@ mod android {
         // SAFETY: valid timespec.
         unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    /// `<dir>/vendor-build.prop`: the image's `/vendor/build.prop`, the last
+    /// property file init loads (Android 8 and later), with the ROM's boot
+    /// properties that are not `ro.` added, so that they override the
+    /// image's (Android 9's sets `debug.stagefright.ccodec=4`). Bound over
+    /// the original when written (the bindings below).
+    fn write_vendor_build_prop(dir: &Path, props: &[(String, String)]) -> Res<()> {
+        let path = dir.join("vendor-build.prop");
+        let _ = fs::remove_file(&path);
+        let late: Vec<_> = props
+            .iter()
+            .filter(|(k, _)| !k.starts_with("ro."))
+            .collect();
+        let Ok(image) = fs::read_to_string(dir.join("root/vendor/build.prop")) else {
+            return Ok(());
+        };
+        if late.is_empty() {
+            return Ok(());
+        }
+        let mut text = image;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("# Nestbox: the ROM's boot properties\n");
+        for (k, v) in late {
+            text.push_str(&format!("{k}={v}\n"));
+        }
+        ctx(fs::write(&path, text), "write", &path)
     }
 
     fn short(p: &mut ShortPath, v: &[u8], what: &str) -> Res<()> {
@@ -547,6 +584,7 @@ mod android {
             let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
             ctx(fs::write(&display_file, text), "write", &display_file)?;
             write_default_prop(&dir, &d, &prof.props)?;
+            write_vendor_build_prop(&dir, &prof.props)?;
             d
         } else {
             if display.is_some() {
@@ -849,6 +887,9 @@ mod android {
             (format!("/fstab.{hw}-noencrypt"), fstab.clone()),
             (format!("/fstab.{hw}"), fstab.clone()),
         ]);
+        if dir.join("vendor-build.prop").exists() {
+            bound.push(("/vendor/build.prop".into(), dir.join("vendor-build.prop")));
+        }
         // Android 9 keeps it in the vendor partition.
         if dir.join(format!("root/vendor/etc/fstab.{hw}")).exists() {
             bound.push((format!("/vendor/etc/fstab.{hw}"), fstab.clone()));

@@ -303,6 +303,11 @@ driver ignores. A private mapping of the memfd did not always see what the
 broker wrote later through its own mapping: hwservicemanager read stale
 offsets (`ipcSetDataReference: bad object offset`, `BAD_VALUE` for callers).
 
+**Order of a failed call's answers** (Linux 4.14): a deferred
+`BR_TRANSACTION_COMPLETE` goes out before the `BR_DEAD_REPLY` or
+`BR_FAILED_REPLY` of the same call. Sent after it, it reached a libhwbinder
+thread that was back in its loop, and libhwbinder aborts on it there.
+
 **Commands and objects** (Linux 4.14):
 
 | | Value | |

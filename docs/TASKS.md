@@ -83,11 +83,24 @@ is needed for E4.
 **E9, Android 9 (Google's emulator image, `arm64-v8a-28_r02`):** started.
 `nb.py rootfs fetch 28` cuts the system and vendor partitions out of the
 GPT images, and `guest setup --rootfs 28` gives `main` the profile
-`goldfish, hwbinder`. The guest boots in GPU mode:
+`goldfish, hwbinder`. **Android 9 boots to the end** in GPU mode on a
+fresh container: `sys.boot_completed=1` with Launcher3 in front, and no
+process crashes. On the way there:
 - init's second stage runs, `hwservicemanager` starts (B11's "done when"),
   and the HALs register;
-- zygote and system_server start, and SystemUI comes up;
-- the boot does not complete yet.
+- zygote, system_server and SystemUI start;
+- two last fixes, both later on 2026-11-28:
+  - The driver sends a deferred `BR_TRANSACTION_COMPLETE` before a
+    `BR_DEAD_REPLY` or `BR_FAILED_REPLY`, as Linux 4.14 does. Sent after it,
+    the completion reached a libhwbinder thread back in its loop, which
+    aborted system_server ("getAndExecuteCommand returned unexpected
+    error"). New test: `a_dead_reply_comes_after_the_deferred_complete`.
+  - Codec2 is off for this image (`debug.stagefright.ccodec=0`; the image
+    prefers it at 4). It needs `/dev/ion`, and its users (system_server,
+    SystemUI) crashed. A ROM's boot properties other than `ro.` now go
+    into a copy of `/vendor/build.prop`, the last property file init
+    loads, so that they override the image's. `ro.` properties stay in
+    `default.prop`.
 
 Fixed on the way. Each item is a change to the runtime, kept for Android 7.1
 too:
@@ -110,8 +123,8 @@ too:
   `netdstack.sh`.
 
 Open for E9:
-- system_server aborts in libhwbinder on one of its binder threads, with no
-  message; once, a null dereference.
+- Not yet checked by hand on the screen (the phone was locked), and no
+  Android 9 test suite yet (an `m4`-like boot check is next).
 - ART's boot image: after an unfinished boot, `patchoat --verify` fails and
   the dalvik cache is pruned, and then system_server cannot load
   `services.jar` (its code is only in the shipped odex). Fresh containers

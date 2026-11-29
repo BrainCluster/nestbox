@@ -503,6 +503,20 @@ impl Broker {
     /// receiver will find them.
     fn trace_delivery(&mut self, p: ProcId, tid: i32, d: &[u8]) {
         let base = self.core.map_base(p);
+        let mut cmds = Vec::new();
+        let mut q = 0;
+        while q + 4 <= d.len() {
+            let cmd = u32::from_le_bytes(d[q..q + 4].try_into().unwrap());
+            cmds.push(format!("{:x}", cmd & 0xff));
+            q += 4 + ((cmd >> 16) & 0x3fff) as usize;
+        }
+        if !cmds.is_empty() {
+            eprintln!(
+                "binder:   read {}:{tid} [{}]",
+                self.core.pid_of(p).unwrap_or(0),
+                cmds.join(" ")
+            );
+        }
         let mut pos = 0;
         while pos + 4 <= d.len() {
             let cmd = u32::from_le_bytes(d[pos..pos + 4].try_into().unwrap());

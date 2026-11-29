@@ -787,3 +787,35 @@ fn bad_scatter_gather_fails_the_call() {
     }
     assert_eq!(w.b.counts().2, 0, "no transaction left behind");
 }
+
+#[test]
+fn a_dead_reply_comes_after_the_deferred_complete() {
+    // A synchronous call whose target dies: the caller learns that its call
+    // was sent before it learns the target is gone, in one read, as from
+    // Linux 4.14. A BR_TRANSACTION_COMPLETE left for later would reach a
+    // thread back in its loop (libhwbinder aborts on it).
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let c = w.proc(20);
+    // A thread's first ioctl never blocks (NEED_RETURN).
+    assert_eq!(only(&w.wr(c, 21, &[])).3, vec![Br::Simple(BR_NOOP)]);
+    let t = w.txn(20, BC_TRANSACTION, 0, 7, 0, b"hi", &[]);
+    let r = w.wr(c, 21, &t);
+    assert!(r.iter().all(|x| x.0 != c), "the caller waits for the reply");
+    w.b.release(sm);
+    let r = w.done();
+    let caller = r.iter().find(|x| x.0 == c).expect("the caller is answered");
+    let cmds: Vec<&Br> = caller
+        .3
+        .iter()
+        .filter(|b| **b != Br::Simple(BR_NOOP))
+        .collect();
+    assert_eq!(
+        cmds,
+        vec![
+            &Br::Simple(BR_TRANSACTION_COMPLETE),
+            &Br::Simple(BR_DEAD_REPLY)
+        ]
+    );
+    assert!(w.wr(c, 21, &[]).is_empty(), "nothing left over");
+}

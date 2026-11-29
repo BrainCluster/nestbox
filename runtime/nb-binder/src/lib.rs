@@ -1531,8 +1531,17 @@ impl<F> Binder<F> {
             }
             let proc_work = th.stack.is_none() && th.todo.is_empty();
             if th.return_error != BR_OK && out.len() + 4 <= avail {
-                // Deferred work queued before the error goes out with the
-                // next read.
+                // A deferred BR_TRANSACTION_COMPLETE queued before the
+                // error goes out first, as in Linux 4.14, where the error
+                // is queued behind it. Delivered after the error (say a
+                // BR_DEAD_REPLY), it would reach a thread that is back in
+                // its loop; libhwbinder aborts on it there.
+                while matches!(th.todo.front(), Some(Work::TxnComplete)) && out.len() + 8 <= avail {
+                    th.todo.pop_front();
+                    out.extend_from_slice(&BR_TRANSACTION_COMPLETE.to_le_bytes());
+                }
+                // Other deferred work queued before the error goes out with
+                // the next read.
                 th.process_todo |= !th.todo.is_empty();
                 if th.return_error2 != BR_OK {
                     out.extend_from_slice(&th.return_error2.to_le_bytes());

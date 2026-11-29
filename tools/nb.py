@@ -397,7 +397,9 @@ GUEST_PROFILES = {
         "android_api": 28,
         "profile": ["goldfish", "hwbinder"],
         "env": {},
-        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+        # Codec2 (the image prefers it: debug.stagefright.ccodec=4) needs
+        # /dev/ion, which the sandbox does not have: its users crashed.
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0"},
     },
 }
 
