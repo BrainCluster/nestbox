@@ -1090,13 +1090,18 @@ impl<F> Binder<F> {
             }
 
             let mut done = 0;
+            // Where the objects were refused (a source line), for --trace-binder.
+            let mut why = 0u32;
             let objects: Result<(), u32> = 'o: {
                 let offs = off + align8(dsz);
                 if !host.copy_in(sender_pid, data_ptr, tp, off, dsz)
                     || !host.copy_in(sender_pid, offsets_ptr, tp, offs, osz)
                     || !osz.is_multiple_of(8)
                 {
-                    break 'o Err(BR_FAILED_REPLY);
+                    {
+                        why = line!();
+                        break 'o Err(BR_FAILED_REPLY);
+                    };
                 }
                 if self.trace && osz > 0 {
                     let mem = host.buf(tp);
@@ -1123,7 +1128,10 @@ impl<F> Binder<F> {
                 for i in 0..osz / 8 {
                     let o = u64le(host.buf(tp), offs + i * 8) as usize;
                     if dsz < 4 || o > dsz - 4 || o < min || !o.is_multiple_of(4) {
-                        break 'o Err(BR_FAILED_REPLY);
+                        {
+                            why = line!();
+                            break 'o Err(BR_FAILED_REPLY);
+                        };
                     }
                     let size = match u32le(host.buf(tp), off + o) {
                         TYPE_PTR => PTR_SIZE,
@@ -1131,7 +1139,10 @@ impl<F> Binder<F> {
                         _ => OBJ_SIZE,
                     };
                     if o + size > dsz {
-                        break 'o Err(BR_FAILED_REPLY);
+                        {
+                            why = line!();
+                            break 'o Err(BR_FAILED_REPLY);
+                        };
                     }
                     min = o + size;
                     let at = off + o;
@@ -1153,17 +1164,26 @@ impl<F> Binder<F> {
                         let (pidx, poff) = (u64le(mem, at + 24), u64le(mem, at + 32) as usize);
                         if length > sg_end - sg || !host.copy_in(sender_pid, buffer, tp, sg, length)
                         {
-                            break 'o Err(BR_FAILED_REPLY);
+                            {
+                                why = line!();
+                                break 'o Err(BR_FAILED_REPLY);
+                            };
                         }
                         let addr = tbase + sg as u64;
                         let mem = host.buf(tp);
                         mem[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
                         if oflags & PTR_HAS_PARENT != 0 {
                             let Some((pb, plen)) = parent(mem, pidx) else {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             };
                             if poff.checked_add(8).is_none_or(|e| e > plen) {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             }
                             mem[pb + poff..pb + poff + 8].copy_from_slice(&addr.to_le_bytes());
                         }
@@ -1176,7 +1196,10 @@ impl<F> Binder<F> {
                         let (num, pidx, poff) =
                             (val as usize, cookie, u64le(mem, at + 24) as usize);
                         let Some((pb, plen)) = parent(mem, pidx) else {
-                            break 'o Err(BR_FAILED_REPLY);
+                            {
+                                why = line!();
+                                break 'o Err(BR_FAILED_REPLY);
+                            };
                         };
                         let have = self.txns[&id].fds.len();
                         if !allowed_fds
@@ -1184,13 +1207,19 @@ impl<F> Binder<F> {
                             || !poff.is_multiple_of(4)
                             || poff.checked_add(num * 4).is_none_or(|e| e > plen)
                         {
-                            break 'o Err(BR_FAILED_REPLY);
+                            {
+                                why = line!();
+                                break 'o Err(BR_FAILED_REPLY);
+                            };
                         }
                         for k in 0..num {
                             let pos = pb + poff + 4 * k;
                             let sender_fd = u32le(host.buf(tp), pos);
                             let Some(fd) = host.take_fd(sender_fd) else {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             };
                             // The receiving shim stores the new number here,
                             // and closes it when the buffer is freed.
@@ -1219,7 +1248,10 @@ impl<F> Binder<F> {
                                 }
                             };
                             if self.nodes[&node].cookie != cookie {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             }
                             let r = self.get_ref_for_node(tp, node);
                             let strong = ty == TYPE_BINDER;
@@ -1234,7 +1266,10 @@ impl<F> Binder<F> {
                         }
                         TYPE_HANDLE | TYPE_WEAK_HANDLE => {
                             let Some(r) = self.get_ref(p, val as u32) else {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             };
                             let node = self.refs[&r].node;
                             let strong = ty == TYPE_HANDLE;
@@ -1258,16 +1293,25 @@ impl<F> Binder<F> {
                         TYPE_FD => {
                             let fds = &mut self.txns.get_mut(&id).unwrap().fds;
                             if !allowed_fds || fds.len() >= MAX_FDS {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             }
                             let Some(fd) = host.take_fd(val as u32) else {
-                                break 'o Err(BR_FAILED_REPLY);
+                                {
+                                    why = line!();
+                                    break 'o Err(BR_FAILED_REPLY);
+                                };
                             };
                             // The receiving shim stores the new number here.
                             fds.push(((at + 8) as u32, fd));
                             (nty, nval, ncookie) = (ty, 0, cookie);
                         }
-                        _ => break 'o Err(BR_FAILED_REPLY),
+                        _ => {
+                            why = line!();
+                            break 'o Err(BR_FAILED_REPLY);
+                        }
                     }
                     let mem = host.buf(tp);
                     mem[at..at + 4].copy_from_slice(&nty.to_le_bytes());
@@ -1278,6 +1322,9 @@ impl<F> Binder<F> {
                 Ok(())
             };
             if let Err(e) = objects {
+                if self.trace {
+                    eprintln!("binder:   object {done} refused (lib.rs line {why})");
+                }
                 self.buffer_release(host, tp, off, Some(done));
                 self.free_buf(tp, off);
                 self.txns.remove(&id);

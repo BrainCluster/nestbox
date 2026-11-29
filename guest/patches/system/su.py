@@ -10,7 +10,8 @@ shell use it, and fs_config makes it 04750 root:shell. Here:
 - /system/xbin/su is 06755, so apps can run it. Nestbox's shim applies
   the set-user-ID bit on exec (syscalls.md section 5).
 
-Usage: su.py AOSP (clean checkouts of both files).
+Usage: su.py AOSP (clean checkouts of both files: .c in Android 7.1, .cpp
+in Android 9).
 """
 import sys
 from pathlib import Path
@@ -42,6 +43,9 @@ def main() -> None:
     aosp = Path(sys.argv[1])
     for rel, edits in EDITS.items():
         f = aosp / rel
+        # Android 9 has the same code in C++ files (su.cpp, fs_config.cpp).
+        if not f.exists():
+            f = aosp / (rel + "pp")
         s = f.read_text(encoding="utf-8")
         for old, new in edits:
             if s.count(old) != 1:

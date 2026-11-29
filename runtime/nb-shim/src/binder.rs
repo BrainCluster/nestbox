@@ -634,14 +634,20 @@ fn send_fds(sock: i32, mut req: Req, wanted: &[u8]) {
         iov: &iov as *const Iovec as usize,
         iovlen: 1,
         control: base as usize,
-        controllen: (CMSG_HDR + 4 * n + CMSG_HDR - 1) & !(CMSG_HDR - 1),
+        // CMSG_SPACE: the data rounded to the word size, no further. A
+        // 32-bit process on a 64-bit kernel (compat) takes any byte past the
+        // message for the start of another header, and refuses the call
+        // (EINVAL) when that one is empty: rounding to the 12-byte header
+        // made 32 bytes of a 24-byte message (3 descriptors; card E9).
+        controllen: CMSG_HDR + (4 * n).next_multiple_of(core::mem::size_of::<usize>()),
         flags: 0,
     };
     // SAFETY: valid msghdr pointing at live buffers.
     let r = unsafe { sys!(nr::SENDMSG, sock, &msg as *const MsgHdr, MSG_NOSIGNAL) };
     if r < 0 {
-        // One of them is not an open descriptor. The broker fails the call.
-        req.a[0] = 1;
+        // One of them is not an open descriptor. The broker fails the call
+        // (the status is the error, for --trace-binder).
+        req.a[0] = r.unsigned_abs() as u64;
         send(sock, &req);
     }
 }

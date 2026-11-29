@@ -67,6 +67,36 @@ cards below come from that list.
 
 ### M7 in progress (2026-11-28): Android 9 (B11 done, E9 started)
 
+**Nestbox's own Android 9 ROM (2026-11-29, rom-build.md section 8):**
+`nbox9_arm64-userdebug`, built on a new pod from `android-9.0.0_r61`.
+- It has Nestbox's additions: the network agent, no telephony, Bluetooth
+  or NFC, Nestbox's audio HAL, the boot animation, the home screen, the
+  libc fast path (99.1% of shim calls without a trap) and `su`.
+- It passes:
+
+  | Suite | Result |
+  |---|---|
+  | `e9` | 27/27 |
+  | `m5` | 10/10 |
+  | `additionstest` | 7/7 |
+  | `installtest` | 6/6 |
+  | `audiotest` | 11/11 |
+
+- The signed package `nbox-9-arm64` imports and boots through the app
+  (`rom test`).
+- Runtime fix found on the way: a 32-bit process could not pass three or
+  more descriptors over binder. The shim rounded `sendmsg`'s control
+  length to its 12-byte header, and the 32-bit compat path reads the
+  padding as an empty header (EINVAL). That broke the 32-bit audio HAL's
+  stream queues.
+- `--trace-binder` now also names where an object is refused (a source
+  line) and which descriptors a write needs.
+- Not looked at on the screen: the phone was locked.
+- Android 7.1 after the descriptor fix: `m4` 17/17, `m2` 13/13,
+  `installtest` 6/6, `additionstest` 7/7, `audiotest` 11/11, `m5` 10/10
+  on Google's image, `VmJobsTest` for both ROMs, and no guest process left.
+  Host: 68 tests, clippy and fmt clean.
+
 **B11, the binder side:** done for the contexts and the Android 8
 commands. Spec: binder-wire.md, addendum B11. Protocol 7 is still open and
 is needed for E4.
@@ -970,7 +1000,7 @@ New cards from this work:
 
 One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
-**E9 — Android 9** `[L]` — *in progress 2026-11-28, see the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
+**E9 — Android 9** `[L]` — *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported and tested (2026-11-29, rom-build.md section 8); open: a look at its screen, software rendering (not possible with Android 9's arm64 tree). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
 **E5 — Android 5.1** `[L]` — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 

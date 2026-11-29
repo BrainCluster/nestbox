@@ -380,7 +380,8 @@ def cmd_guest_setup(args) -> int:
     sh(f"run-as {pkg} rm files/rootfs.tar")
     # The image's profile (card E0), as a ROM manifest would give it. Without
     # one the container boots with the Android 7.1 emulator profile.
-    prof = GUEST_PROFILES.get(args.api)
+    # A build's rootfs is named after its API level too (nbox-28, aosp-28).
+    prof = GUEST_PROFILES.get(args.api) or GUEST_PROFILES.get(args.api.rsplit("-", 1)[-1])
     if prof and code == "0":
         tmp = ROOTFS_DIR / "rom-profile.json"
         tmp.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -1230,7 +1231,8 @@ def cmd_rom_pack(args) -> int:
         info = json.loads((bdir / "rootfs.json").read_text(encoding="utf-8"))
         args.api = info["android_api"]
         abis = info["abis"]
-        args.id = args.id or "nbox-7-1-arm64"
+        # nbox-7-1-arm64 for 7.1.2, nbox-9-arm64 for 9 (card E9).
+        args.id = args.id or "nbox-" + "-".join(info["android_version"].split(".")[:2]) + "-arm64"
         args.name = args.name or f"Android {info['android_version']} (Nestbox)"
         # The build's time (UTC), so that a later build compares greater
         # (rompkg.rs: it replaces the installed one, card R8).
@@ -1993,7 +1995,7 @@ def main() -> int:
     rp.add_argument("--rootfs", help="rootfs tar (default: rootfs/rootfs-<api>.tar)")
     rp.add_argument("--from-build", metavar="DIR",
                     help="own ROM: rootfs.tar.zst and rootfs.json from guest/build.sh package")
-    rp.add_argument("--id", help="lowercase letters, digits and -, at most 32; default: nbox-7-1-arm64 (--from-build), aosp-7-1-dev")
+    rp.add_argument("--id", help="lowercase letters, digits and -, at most 32; default: nbox-<version>-arm64 (--from-build), aosp-<version>-dev")
     rp.add_argument("--name")
     rp.add_argument("--level", type=int, default=9, help="zstd level")
     rp.add_argument("--unsigned", action="store_true")

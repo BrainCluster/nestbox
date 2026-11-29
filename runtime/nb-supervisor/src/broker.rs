@@ -677,6 +677,9 @@ impl Broker {
                     return;
                 }
                 let need = scan_fds(pid, &wdata);
+                if self.core.trace && !need.is_empty() {
+                    eprintln!("binder:   {pid}:{tid} needs fds {need:?}");
+                }
                 if need.is_empty() {
                     self.write_read(p, tid, &req, &wdata);
                 } else {
@@ -688,6 +691,14 @@ impl Broker {
                 let Some(st) = self.conns.get_mut(&fd).unwrap().stalled.take() else {
                     return;
                 };
+                if self.core.trace {
+                    eprintln!(
+                        "binder:   fds {:?}: {} came, status {}",
+                        st.need,
+                        fds.len(),
+                        a[0]
+                    );
+                }
                 if a[0] == 0 {
                     self.io.fds = st.need.iter().copied().zip(fds).collect();
                 }

@@ -52,9 +52,10 @@ check "the guest's adbd does not run" '! pidof adbd'
 check "a plain sh keeps PATH" '[ "$(sh -c "echo \$PATH")" = "$PATH" ]'
 check "pm works from a shell" 'sh /system/bin/pm list packages android | grep -q "^package:android$"'
 
-# Sound: the image's /dev/eac HAL in place of its ALSA one.
-check "the audio HAL is the /dev/eac one" \
-    'grep -q audio.primary.goldfish_legacy.so /proc/$(pidof android.hardware.audio@2.0-service)/maps'
+# Sound: Nestbox's own HAL in its ROM (/dev/nbpcm), else the emulator
+# image's /dev/eac HAL in place of its ALSA one.
+check "the audio HAL is Nestbox's or the /dev/eac one" \
+    'grep -qE "audio.primary.(nbox|goldfish_legacy).so" /proc/$(pidof android.hardware.audio@2.0-service)/maps'
 check "the mixer has an output" 'dumpsys media.audio_flinger | grep -q "Output thread"'
 
 # Storage.

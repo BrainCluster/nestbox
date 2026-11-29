@@ -12,7 +12,9 @@ LOCAL_MANIFEST_FILE := src/main/AndroidManifest.xml
 LOCAL_PRIVILEGED_MODULE := true
 LOCAL_CERTIFICATE := platform
 LOCAL_PROGUARD_ENABLED := disabled
-# No LOCAL_SDK_VERSION: it uses the hidden NetworkAgent API.
+# No LOCAL_SDK_VERSION: it uses the hidden NetworkAgent API. Android 9
+# wants that said (Android 7.1 ignores the variable).
+LOCAL_PRIVATE_PLATFORM_APIS := true
 
 # What a virtual phone without a radio does not need (card R7, rom-build.md
 # section 7). Make cannot take packages out of the product it inherits;
@@ -21,6 +23,7 @@ LOCAL_OVERRIDES_PACKAGES := \
     TeleService \
     WAPPushManager \
     Bluetooth \
-    BluetoothMidiService
+    BluetoothMidiService \
+    NfcNci
 
 include $(BUILD_PACKAGE)

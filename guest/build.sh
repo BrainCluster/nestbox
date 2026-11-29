@@ -3,19 +3,22 @@
 # machine, container or pod with about 300 GB of disk (docs/specs/rom-build.md).
 #
 #   guest/build.sh setup          as root, once: packages, OpenJDK 8, repo, build user
-#   guest/build.sh sync           AOSP 7.1.2 into $AOSP (shallow, about 30 GB)
+#   guest/build.sh sync           AOSP $AOSP_TAG into $AOSP (shallow, about 30 GB
+#                                 for 7.1; android-9.0.0_r61 for Android 9, card E9)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
-# build first copies Nestbox's device tree (guest/device next to this
+# For a stock target (aosp_*: card R1, and E9's first step) build makes the
+# tree as it is. For Nestbox's own (nbox_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
 # card R4; the host clipboard and su, card R7).
 #
 # Environment: AOSP (default /aosp), AOSP_TAG (default android-7.1.2_r39),
+# INSTALLCLEAN=1 (make installclean first, after a change of packages),
 # JOBS (default: number of CPUs), SYNC_JOBS (parallel downloads, default 8).
 set -euo pipefail
 
@@ -79,6 +82,7 @@ sync() {
         echo "sync attempt $attempt failed; again in a minute"
         sleep 60
     done
+    echo "$AOSP_TAG" > "$AOSP/.nestbox-tag"
     echo "sync done: $AOSP_TAG in $AOSP ($(du -sh "$AOSP" | cut -f1))"
 }
 
@@ -105,11 +109,84 @@ patches() {
 build() {
     [ "$(id -un)" = "$BUILD_USER" ] || die "build runs as $BUILD_USER"
     local target=${1:-nbox_arm64-userdebug}
-    [ -d "$HERE/device" ] || die "no device tree at $HERE/device"
+    case "$target" in
+        nbox_*) nestbox_tree ;;
+        nbox9_*) nestbox9_tree ;;
+    esac
+    cd "$AOSP"
+    # ccache: in the tree's prebuilts up to Android 9.
+    local ccache=prebuilts/misc/linux-x86/ccache/ccache
+    if [ -x "$ccache" ]; then
+        export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache
+        "$ccache" -M 50G >/dev/null
+    fi
+    # The Jack server (Android 7) needs more heap than its default for a
+    # full build.
+    export JACK_SERVER_VM_ARGUMENTS="-Dfile.encoding=UTF-8 -XX:+TieredCompilation -Xmx6g"
+    set +u
+    source build/envsetup.sh
+    lunch "$target"
+    set -u
+    # make installs and starts the Jack server itself (it reads the heap
+    # setting above when it starts the server).
+    local t0=$SECONDS
+    # fs_config: the host tool `package` reads owners and modes from.
+    # INSTALLCLEAN=1 after a change to the product's packages: files of
+    # packages taken out stay in out/ otherwise, and end up in the ROM.
+    if [ "${INSTALLCLEAN:-0}" = 1 ]; then
+        make installclean
+    fi
+    make -j"$JOBS" droid fs_config
+    echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
+}
+
+# One of Nestbox's devices (guest/device/NAME) into the tree, alone: each
+# is for one Android version.
+device_tree() {
+    [ -d "$HERE/device/$1" ] || die "no device tree at $HERE/device/$1"
     mkdir -p "$AOSP/device/nestbox"
-    rsync -a --delete "$HERE/device/" "$AOSP/device/nestbox/"
+    find "$AOSP/device/nestbox" -mindepth 1 -maxdepth 1 ! -name "$1" -exec rm -rf {} +
+    rsync -a --delete "$HERE/device/$1/" "$AOSP/device/nestbox/$1/"
+}
+
+# Nestbox's Android 7.1 device tree, network app and patches into the tree.
+nestbox_tree() {
+    device_tree nbox_arm64
+    bootanimation nbox_arm64
+    guest_net
+    patches
+}
+
+# Nestbox's Android 9 device tree, network app and patches (card E9).
+nestbox9_tree() {
+    device_tree nbox9_arm64
+    bootanimation nbox9_arm64
+    guest_net
+    patches9
+}
+
+# Android 9's versions of the 7.1 patches: the libc fast path (R4) and su
+# (R7). The host clipboard link is in Android 9 already.
+patches9() {
+    local bionic=$AOSP/bionic
+    git -C "$bionic" checkout -q -- libc/arch-arm64/syscalls libc/arch-arm/syscalls
+    rm -f "$bionic"/libc/arch-arm64/syscalls/__nb_svc.S "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
+    python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
+    git -C "$AOSP/system/extras" checkout -q -- su/su.cpp
+    git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.cpp
+    python3.8 "$HERE/patches/system/su.py" "$AOSP"
+}
+
+# The boot animation (drawn by the 7.1 device's make.py; the format is the
+# same in Android 9) into device NAME.
+bootanimation() {
+    mkdir -p "$AOSP/device/nestbox/$1/bootanimation"
     python3.8 "$HERE/device/nbox_arm64/bootanimation/make.py" \
-        "$AOSP/device/nestbox/nbox_arm64/bootanimation/bootanimation.zip"
+        "$AOSP/device/nestbox/$1/bootanimation/bootanimation.zip"
+}
+
+# The guest network app (guest-net, card R7) as packages/apps/NestboxNet.
+guest_net() {
     local net=$HERE/../guest-net
     [ -f "$net/Android.mk" ] || die "no guest network app at $net"
     mkdir -p "$AOSP/packages/apps/NestboxNet"
@@ -120,22 +197,6 @@ build() {
         "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml"
     grep -q 'package="org.nestbox.guest.net"' "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml" \
         || die "NestboxNet manifest patch did not apply"
-    patches
-    cd "$AOSP"
-    export USE_CCACHE=1 CCACHE_DIR=$AOSP/.ccache
-    prebuilts/misc/linux-x86/ccache/ccache -M 50G >/dev/null
-    # The Jack server needs more heap than its default for a full build.
-    export JACK_SERVER_VM_ARGUMENTS="-Dfile.encoding=UTF-8 -XX:+TieredCompilation -Xmx6g"
-    set +u
-    source build/envsetup.sh
-    lunch "$target"
-    set -u
-    # make installs and starts the Jack server itself (it reads the heap
-    # setting above when it starts the server).
-    local t0=$SECONDS
-    # fs_config: the host tool `package` reads owners and modes from.
-    make -j"$JOBS" droid fs_config
-    echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
 }
 
 package() {

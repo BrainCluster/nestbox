@@ -8,7 +8,8 @@ PRODUCT_OUT is out/target/product/<device> after `make`; FS_CONFIG the host
 tool out/host/linux-x86/bin/fs_config (`make fs_config`). Writes to OUT_DIR:
 
 - rootfs.tar: the ramdisk (PRODUCT_OUT/root) with PRODUCT_OUT/system at
-  /system, as a pax tar for container-layout.md section 3.1. Owners, groups
+  /system and, where the build has a vendor partition (Android 8 and
+  later), PRODUCT_OUT/vendor at /vendor, as a pax tar for container-layout.md section 3.1. Owners, groups
   and modes come from fs_config, the table system.img and the ramdisk are
   made with; every entry gets the build's time; entries are sorted, so the
   same build gives the same archive.
@@ -80,10 +81,17 @@ def main():
     mtime = int(props["ro.build.date.utc"])
 
     # The ramdisk's own "system" is an empty mount point; the system
-    # partition's files go there.
-    paths = [p for p in walk(root, "") if p[0] != "system"]
-    paths.append(("system", system))
-    paths += walk(system, "system")
+    # partition's files go there. The same for "vendor" with a vendor
+    # partition (Android 8 and later; 7.1's "vendor" is a link into
+    # /system and stays).
+    parts = ["system"]
+    vendor = os.path.join(product_out, "vendor")
+    if os.path.isdir(vendor) and not os.path.islink(vendor) and os.listdir(vendor):
+        parts.append("vendor")
+    paths = [p for p in walk(root, "") if p[0].split("/")[0] not in parts]
+    for part in parts:
+        paths.append((part, os.path.join(product_out, part)))
+        paths += walk(os.path.join(product_out, part), part)
     paths.sort(key=lambda p: p[0].split("/"))
 
     # Links too: system.img gives them fs_config's owner and group.

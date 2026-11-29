@@ -308,3 +308,54 @@ Result: 1,660 files instead of 1,689, the package 293 MiB instead of
 first boot of two new containers; the SDK image 10.6 s. The card asked for
 under 25 s. `guest additionstest` checks the table above (7/7, or 8/8 with
 root for apps); every other suite passes on the ROM, `keytest` now 5/5.
+
+## 8. Android 9: `nbox9_arm64` (card E9)
+
+Built on 2026-11-29 on a RunPod CPU pod (32 vCPU, 64 GB, 300 GB):
+`AOSP_TAG=android-9.0.0_r61 guest/build.sh sync` (45 GB, under an hour),
+then `guest/build.sh build nbox9_arm64-userdebug` and
+`guest/build.sh package nbox9_arm64`. The same Ubuntu 18.04 setup serves
+both versions; Android 9 brings its own JDK and has no Jack.
+
+Stock first (R1's step): `build.sh build aosp_arm64-userdebug` (22 min)
+and `package generic_arm64` boot under Nestbox with Android 9's profile
+(`guest setup --rootfs aosp-28` after `rootfs import`). Its keystore aborts
+in a loop: the StrongBox test keymaster (`keymaster@4.0-strongbox-service`)
+also answers as keymaster 4.0 "default", which the device manifest does
+not list.
+
+The device (`guest/device/nbox9_arm64`, copied alone into
+`device/nestbox` by `build.sh`, as each Nestbox device is for one
+version):
+
+| | `aosp_arm64` (Android 9) | `nbox9_arm64` |
+|---|---|---|
+| Board | `generic_arm64`: system-as-root, vendor partition, goldfish HALs | the same (included), with room: system 2 GiB, vendor 200 MiB |
+| Product | `emulator.mk` with `aosp_base_telephony` | `emulator.mk`'s list without StrongBox, SwiftShader (Android 9 builds it for x86 and 32-bit ARM only) and CarrierConfig; `aosp_base` |
+| Sound | goldfish ALSA HAL | Nestbox's HAL (`audio/`, the 7.1 source as a vendor module, `ro.hardware.audio.primary=nbox` in the vendor build.prop, which the goldfish rc's `setprop` does not replace) |
+| Features | goldfish `handheld_core_hardware.xml`, camera, fingerprint, Wi-Fi | `nbox_core_hardware.xml`, Ethernet, and Wi-Fi: without that feature system_server starts no Wi-Fi service and Android 9's SystemUI crashes on the missing `WifiManager` |
+| Additions (section 7) | none | NestboxNet (now with `LOCAL_PRIVATE_PLATFORM_APIS`, which Android 9 asks for, and NFC overridden as well), the boot animation, the Launcher3 and framework overlays (Android 9's Launcher3QuickStep is built from the same directory) |
+| Patches | none | the fast path (`fastpath.py` applies unchanged: Android 9 still keeps the generated syscall stubs in the tree; 99.1% of shim calls without a trap) and `su` (`su.py` takes the C++ files, `su.cpp` and `fs_config.cpp`). The clipboard patch is not needed: Android 9 has `HostClipboardMonitor` |
+
+`build.sh` changes: Nestbox's additions apply only to `nbox_*` targets
+(stock `aosp_*` targets build as they are); ccache only where the tree has
+it; `INSTALLCLEAN=1` runs `make installclean` first, which a change of the
+product's packages needs (the first `nbox9` builds still carried
+TeleService, Bluetooth and NFC from before NestboxNet overrode them).
+`mkrootfs.py` adds the vendor partition at `/vendor` where the build has
+one. `nb.py`: `guest setup --rootfs nbox-28` takes Android 9's profile
+from the name's API level, and `rom pack --from-build` names the package
+after the version (`nbox-9-arm64`, "Android 9 (Nestbox)").
+
+Result: 2,895 files, the package 362 MiB. On a fresh container it boots
+in about 33 s (GPU mode). `guest test e9` 27/27, `m5` 10/10,
+`additionstest` 7/7, `installtest` 6/6, `audiotest` 11/11; `nb.py rom
+test build/roms/nbox-9-arm64.nbrom` imports it through the app
+(`RomImportTest`) and makes, boots and deletes a phone from it
+(`VmJobsTest`). The audio HAL service is 32-bit in this build; it found a
+runtime bug: the shim rounded the
+control message of a descriptor transfer to its 12-byte header on arm32,
+and a 32-bit process's kernel then reads the padding as a second, empty
+header and refuses the call, so a binder call carrying three or more
+descriptors from a 32-bit process failed. Software rendering stays
+unavailable (no GLES 2 software renderer for arm64 in Android 9).
