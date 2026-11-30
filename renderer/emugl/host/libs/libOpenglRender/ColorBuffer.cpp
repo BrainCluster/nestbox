@@ -62,6 +62,12 @@ static EGLImageKHR nbBackTexture(EGLDisplay display, GLuint tex, int width, int 
     return image;
 }
 
+// Nestbox: ids for EGLImages, never reused (a freed image's handle can be).
+static uint64_t nbNextImageId() {
+    static std::atomic<uint64_t> next(1);
+    return next++;
+}
+
 // Nestbox: the one helper this file used from the translator's GLutils.h.
 static inline void* SafePointerFromUInt(unsigned int handle) {
     return (void*)(uintptr_t)(handle);
@@ -73,6 +79,7 @@ static inline void* SafePointerFromUInt(unsigned int handle) {
 #include "OpenGLESDispatch/EGLDispatch.h"
 
 #include <stdio.h>
+#include <atomic>
 
 namespace {
 
@@ -216,6 +223,7 @@ ColorBuffer* ColorBuffer::create(EGLDisplay p_display,
     cb->m_blitEGLImage = nbBackTexture(p_display, cb->m_blitTex, p_width, p_height, format,
                                        (AHardwareBuffer**)&cb->m_blitNativeBuffer);
     cb->m_blitFormat = format;
+    cb->m_blitImageId = nbNextImageId();
     if (!cb->m_blitEGLImage) {
         fprintf(stderr, "ColorBuffer: cannot allocate a %dx%d hardware buffer\n", p_width, p_height);
         delete cb;
@@ -338,51 +346,46 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     // Angry Birds, Cut the Rope). m_blitEGLImage is only the copy's
     // intermediate, which the helper context then draws into m_tex, so it
     // takes the read surface's format.
-    {
-        const bool gl2 = tInfo->currContext->isGL2();
-        GLint red = 0, alpha = 0;
-        if (gl2) {
-            s_gles2.glGetIntegerv(GL_RED_BITS, &red);
-            s_gles2.glGetIntegerv(GL_ALPHA_BITS, &alpha);
-        } else {
-            s_gles1.glGetIntegerv(GL_RED_BITS, &red);
-            s_gles1.glGetIntegerv(GL_ALPHA_BITS, &alpha);
-        }
-        const uint32_t want = alpha > 0 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
-                            : (red > 0 && red <= 5) ? AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
-                            : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
-        if (red > 0 && want != m_blitFormat && !setBlitFormat(want)) {
-            return false;
-        }
+    const bool gl2 = tInfo->currContext->isGL2();
+    GLint red = 0, alpha = 0;
+    if (gl2) {
+        s_gles2.glGetIntegerv(GL_RED_BITS, &red);
+        s_gles2.glGetIntegerv(GL_ALPHA_BITS, &alpha);
+    } else {
+        s_gles1.glGetIntegerv(GL_RED_BITS, &red);
+        s_gles1.glGetIntegerv(GL_ALPHA_BITS, &alpha);
+    }
+    const uint32_t want = alpha > 0 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+                        : (red > 0 && red <= 5) ? AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
+                        : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+    // (Copying straight into the color buffer when the formats match would
+    // save the helper's draw, but that draw also turns the picture upright:
+    // a direct copy showed the guest upside down.)
+    if (red > 0 && want != m_blitFormat && !setBlitFormat(want)) {
+        return false;
     }
 
-    // Copy the content of the current read surface into m_blitEGLImage.
-    // This is done by creating a temporary texture, bind it to the EGLImage
-    // then call glCopyTexSubImage2D().
-    GLuint tmpTex;
-    GLint currTexBind;
-    if (tInfo->currContext->isGL2()) {
+    // Copy the content of the current read surface into m_blitEGLImage,
+    // through this context's texture of it (made once, RenderContext::
+    // imageTexture: binding an image every frame was a third of the
+    // renderer's time).
+    GLint currTexBind = 0;
+    if (gl2) {
         s_gles2.glGetIntegerv(GL_TEXTURE_BINDING_2D, &currTexBind);
-        s_gles2.glGenTextures(1,&tmpTex);
-        s_gles2.glBindTexture(GL_TEXTURE_2D, tmpTex);
-        s_gles2.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_blitEGLImage);
-        s_gles2.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0,
-                                  m_width, m_height);
-        // Nestbox: submit the copy before the helper context reads it.
-        s_gles2.glFlush();
-        s_gles2.glDeleteTextures(1, &tmpTex);
-        s_gles2.glBindTexture(GL_TEXTURE_2D, currTexBind);
-    }
-    else {
+    } else {
         s_gles1.glGetIntegerv(GL_TEXTURE_BINDING_2D, &currTexBind);
-        s_gles1.glGenTextures(1,&tmpTex);
-        s_gles1.glBindTexture(GL_TEXTURE_2D, tmpTex);
-        s_gles1.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_blitEGLImage);
-        s_gles1.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0,
-                                 m_width, m_height);
-        // Nestbox: submit the copy before the helper context reads it.
+    }
+    const GLuint tex = tInfo->currContext->imageTexture(m_blitImageId, m_blitEGLImage);
+    if (gl2) {
+        s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
+        s_gles2.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width, m_height);
+        // Nestbox: submit the copy before another context reads it.
+        s_gles2.glFlush();
+        s_gles2.glBindTexture(GL_TEXTURE_2D, currTexBind);
+    } else {
+        s_gles1.glBindTexture(GL_TEXTURE_2D, tex);
+        s_gles1.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width, m_height);
         s_gles1.glFlush();
-        s_gles1.glDeleteTextures(1, &tmpTex);
         s_gles1.glBindTexture(GL_TEXTURE_2D, currTexBind);
     }
 
@@ -442,6 +445,7 @@ bool ColorBuffer::setBlitFormat(uint32_t format) {
     m_blitTex = tex;
     m_blitEGLImage = image;
     m_blitNativeBuffer = buffer;
+    m_blitImageId = nbNextImageId();
     // The format asked for, also when the GPU gave another (R5G6B5
     // falls back to RGBX): asking again would not help.
     m_blitFormat = format;

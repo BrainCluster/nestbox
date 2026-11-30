@@ -151,8 +151,19 @@ After E5 (2026-11-30, the user's test with Angry Birds):
   contexts stay black". Found by recording the GL streams and the
   `-PnbGlErrors` build. Cut the Rope was black for the same reason with
   another pair (an alpha-less 24-bit window, an RGBA buffer): the copy's
-  intermediate buffer now takes each window surface's format. It loads
-  slowly (its ad libraries retry dead servers), then runs.
+  intermediate buffer now takes each window surface's format.
+- Cut the Rope's loading screen takes 53 s to the menu. Measured: not its
+  ad requests (the new "Block ad servers" setting, network.md section 3.1,
+  changes nothing for it), not the network, not a low frame rate (60 fps).
+  Its GL thread does about 3 ms of work per frame, reading its assets in
+  4-byte reads, and waits in `eglSwapBuffers` for the next frame. The
+  renderer was using a whole core per thread for that loading screen:
+  each frame's copy of a window into its color buffer bound the buffer's
+  image to a new texture, which on Adreno maps and cache-cleans the whole
+  buffer. Each guest context now keeps that texture: a quarter of a core.
+  The load time did not change: the game paces it by its frames. No
+  native comparison (the reference phone has a newer Cut the Rope
+  installed, which an old version cannot replace).
 - On the 7.1 ROM it fails earlier: its library has text relocations, and
   the phone refuses to make the code writable ("can't protect segments").
 

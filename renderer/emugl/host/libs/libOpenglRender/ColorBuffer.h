@@ -153,6 +153,8 @@ private:
     // Nestbox: the AHardwareBuffer format of m_blitNativeBuffer, which
     // follows the guest's read surface (blitFromCurrentReadBuffer).
     uint32_t m_blitFormat = 0;
+    // Nestbox: a unique id of m_blitEGLImage (RenderContext::imageTexture).
+    uint64_t m_blitImageId = 0;
     bool setBlitFormat(uint32_t format);
     GLuint m_width;
     GLuint m_height;

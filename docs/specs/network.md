@@ -83,9 +83,9 @@ address costs a connection timeout per attempt (Cut the Rope's YuMe,
 `plg1.yumenetworks.com`: 16 s, retried with a growing pause). Refused, the
 attempt fails in about 60 ms. Measured on the reference phone with Cut
 the Rope, its loading screen takes 53 s to the menu either way: its ad
-requests run beside the loading. The loading itself is slow; not yet
-known why (neither side uses a whole core, and the guest composes 60
-frames a second).
+requests run beside the loading. The loading is paced by the game's own
+frames (renderer/README.md, and TASKS.md after E5): its GL thread does a
+little each frame and waits for the next one.
 
 ## 4. `fwmarkd`
 

@@ -16,6 +16,7 @@
 #include "RenderContext.h"
 
 #include "OpenGLESDispatch/EGLDispatch.h"
+#include "DispatchTables.h"
 
 RenderContext* RenderContext::create(EGLDisplay display,
                                      EGLConfig config,
@@ -46,4 +47,37 @@ RenderContext::~RenderContext() {
     if (mContext != EGL_NO_CONTEXT) {
         s_egl.eglDestroyContext(mDisplay, mContext);
     }
+}
+
+// Nestbox: see RenderContext.h.
+GLuint RenderContext::imageTexture(uint64_t id, EGLImageKHR image) {
+    for (size_t i = 0; i < mImageTextures.size(); i++) {
+        if (mImageTextures[i].first == id) {
+            return mImageTextures[i].second;
+        }
+    }
+    // A context draws into few windows; textures of images that are gone
+    // (a resized window) go when the cache is full.
+    const size_t kMax = 8;
+    if (mImageTextures.size() >= kMax) {
+        GLuint old = mImageTextures[0].second;
+        if (mIsGl2) {
+            s_gles2.glDeleteTextures(1, &old);
+        } else {
+            s_gles1.glDeleteTextures(1, &old);
+        }
+        mImageTextures.erase(mImageTextures.begin());
+    }
+    GLuint tex = 0;
+    if (mIsGl2) {
+        s_gles2.glGenTextures(1, &tex);
+        s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
+        s_gles2.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    } else {
+        s_gles1.glGenTextures(1, &tex);
+        s_gles1.glBindTexture(GL_TEXTURE_2D, tex);
+        s_gles1.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    }
+    mImageTextures.push_back(std::make_pair(id, tex));
+    return tex;
 }

@@ -20,6 +20,11 @@
 #include "GLDecoderContextData.h"
 
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES/gl.h>
+
+#include <stdint.h>
+#include <vector>
 
 // A class used to model a guest EGLContext. This simply wraps a host
 // EGLContext, associated with an GLDecoderContextData instance that is
@@ -50,6 +55,14 @@ public:
     // RenderContext instance.
     GLDecoderContextData& decoderContextData() { return mContextData; }
 
+    // Nestbox: a texture of this context bound to |image| (identified by
+    // |id|, unique for the renderer's life), made once and kept: binding an
+    // EGLImage to a texture costs a mapping and a cache clean of the whole
+    // buffer on Adreno, which ColorBuffer::blitFromCurrentReadBuffer did
+    // every frame. Must be called with this context current. The texture
+    // binding of GL_TEXTURE_2D is left changed.
+    GLuint imageTexture(uint64_t id, EGLImageKHR image);
+
 private:
     RenderContext();
 
@@ -62,6 +75,8 @@ private:
     EGLContext mContext;
     bool mIsGl2;
     GLDecoderContextData mContextData;
+    // Nestbox: imageTexture's cache, oldest first.
+    std::vector<std::pair<uint64_t, GLuint> > mImageTextures;
 };
 
 typedef emugl::SmartPtr<RenderContext> RenderContextPtr;
