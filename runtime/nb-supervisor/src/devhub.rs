@@ -121,6 +121,7 @@ impl DevHub {
         mic_listener: RawFd,
         ep: RawFd,
         display: Display,
+        eac_rate: u32,
     ) -> Result<DevHub, String> {
         // SAFETY: plain syscalls; results are checked.
         let fb = unsafe {
@@ -154,7 +155,7 @@ impl DevHub {
             ep,
             fb,
             conns: HashMap::new(),
-            audio: crate::audio::Audio::new(audio_listener, mic_listener),
+            audio: crate::audio::Audio::new(audio_listener, mic_listener, eac_rate),
             display,
         };
         h.watch(dev_listener);

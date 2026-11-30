@@ -195,6 +195,55 @@ a device without a battery). On battery it turns off after a minute, and
 a touch does not wake it, so the app's display stays black (seen on
 2026-11-29 while the guest's charger followed the phone's).
 
+### 2.4 SELinux classes for Android 5
+
+Card E5 (2026-11-30). The fake selinuxfs (`<container>/selinuxfs`, bound
+to `/sys/fs/selinux`) is permissive: the shim answers every `access`
+query with "all allowed". From Android 6.0 on, libselinux also allows a
+check of a class it cannot find, as `deny_unknown` is 0, so the fake has
+no class definitions. Android 5's `selinux_check_access` denies such a
+check instead, and servicemanager asks it before every registration: it
+refused every service, and system_server stopped on the first one.
+
+For a ROM below API 23, nb-run writes `class/<name>/index` and
+`class/<name>/perms/<perm>` for Android 5.1's 86 classes
+(`nb-supervisor/src/selinux_classes_5.txt`, from external/sepolicy
+`security_classes` and `access_vectors` of android-5.1.1_r1;
+`profile::Rom::selinux_classes`). The numbers only have to resolve: the
+`access` answer allows every permission bit.
+
+Android 5's init has no second stage either: it loads `/sepolicy` itself
+on every start, by writing it to `/sys/fs/selinux/load`. The shim gives
+that file `/dev/null` (a pipe, as for the other transaction files, held
+only 64 KB of the 120 KB policy, and the write blocked for good).
+
+### 2.5 The SD card of Android 5
+
+Card E5 (2026-11-30). The emulator images of Android 5 keep external
+storage on an SD card: a block device that vold mounts and a FUSE daemon
+serves at `/storage/sdcard`. A container has neither (nb-run's fstab has
+no vold entries), so MountService reports the card unmounted and apps have
+no external storage.
+
+For a ROM below API 23 the profile adds `PROFILE_VOLD_STUB`:
+
+- The shim sends a `connect` to `/dev/socket/vold` to `run/vold`, where
+  the supervisor answers vold's clients (MountService, `vdc`;
+  `nb_supervisor::voldproto`): one volume, `sdcard /storage/sdcard`,
+  mounted; `volume mkdirs` makes the directory; mount, unmount and
+  format change nothing; no ASEC or OBB containers; `cryptfs` commands
+  end with `200 <result>` as vold's do (a failure code made MountService
+  throw, which stopped system_server). The guest's vold keeps running,
+  without clients.
+- `/storage/sdcard` and vold's path for it, `/mnt/media_rw/sdcard`, are
+  bound to `<container>/root/data/media/0`, where Android 6 and later keep
+  their emulated storage: the same files, and the shared folder's link
+  (`/sdcard/Shared`) at the same place.
+- `root/data/.layout_version` is written as `1` if it is missing. Without
+  it Android 5's installd takes `/data` for a single-user one and moves
+  all of `/data/media` into `/data/media/0` on the first boot, so the card
+  ended up in `/data/media/0/0`.
+
 healthd reads the files at start and then once a minute (its fast
 interval, on mains; on battery its awake poll has the same interval).
 No uevents are sent, so a change shows in the guest within a minute.

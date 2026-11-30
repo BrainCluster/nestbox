@@ -506,13 +506,27 @@ fn guest_cmdline<'a>(who: &[u8], buf: &'a mut [u8; 8192]) -> Option<(&'a [u8], &
 /// Plain files of the fake selinuxfs (`enforce`, `policyvers`, ...) are real
 /// files in the container, set up by the supervisor.
 fn open_selinux_transaction(leaf: &[u8], flags: u32) -> Option<isize> {
+    // A policy load writes the whole policy at once (Android 5.1's init,
+    // which has no second stage: about 120 KB), more than a pipe holds, so
+    // the write blocked for good. It only writes: /dev/null takes it all.
+    if leaf == b"load" {
+        // SAFETY: plain syscall on a constant path.
+        return Some(unsafe {
+            sys!(
+                nr::OPENAT,
+                AT_FDCWD,
+                b"/dev/null\0".as_ptr(),
+                2 /* O_RDWR */ | (flags & O_CLOEXEC)
+            )
+        });
+    }
     let reply: &[u8] = match leaf {
         // Any context that differs from the caller's own.
         b"create" | b"member" | b"relabel" => b"u:r:nestbox:s0\0",
         // allowed decided auditallow auditdeny seqno flags
         b"access" => b"ffffffff ffffffff 0 ffffffff 1 0\0",
         // check_context and policy load only write.
-        b"context" | b"load" | b"user" => b"",
+        b"context" | b"user" => b"",
         _ => return None,
     };
     let mut fds = [0i32; 2];

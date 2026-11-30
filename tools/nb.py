@@ -408,6 +408,13 @@ def cmd_guest_setup(args) -> int:
 # What `guest setup` gives `main` for images that are not Android 7.1: the
 # profile part of a ROM manifest (container-layout.md section 2.1).
 GUEST_PROFILES = {
+    # Android 5.1 (card E5): the emulator's ranchu board, like 7.1.
+    "22": {
+        "android_api": 22,
+        "profile": ["goldfish"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+    },
     "28": {
         "android_api": 28,
         "profile": ["goldfish", "hwbinder"],
@@ -806,14 +813,18 @@ def cmd_guest_installtest(args) -> int:
     # NEW_TASK | CLEAR_TASK: a fresh install dialog even if one is open.
     sh(f"am start -f 0x10008000 -a android.intent.action.VIEW -d file://{shared}/hello.apk "
        f"-t application/vnd.android.package-archive -n {pkg}/{BASE_PKG}.InstallActivity")
-    line = ""
+    line, answer = "", []
     for _ in range(90):
-        line = next((ln for ln in adb("logcat", "-d", "-s", "Nestbox:I").splitlines() if "pm install" in ln), "")
-        if line:
+        log = adb("logcat", "-d", "-s", "Nestbox:I").splitlines()
+        i = next((i for i, ln in enumerate(log) if "pm install" in ln), None)
+        if i is not None:
+            # pm's whole output: Android 5 prints a "pkg:" line before
+            # "Success", which logcat shows as a line of its own.
+            line, answer = log[i], log[i:i + 3]
             break
         time.sleep(1)
     print(f"# {line.split('Nestbox : ', 1)[-1].strip() if line else 'no answer from the installer'}")
-    check("the app reports a successful install", line.endswith("Success"))
+    check("the app reports a successful install", any(ln.rstrip().endswith("Success") for ln in answer))
     listed = guest_sh(f"sh /system/bin/pm list packages {HELLO_PKG}")
     check("the guest's package manager lists it", f"package:{HELLO_PKG}" in listed)
     launcher = guest_sh("sh /system/bin/am start -W -n " + HELLO_PKG + "/.HelloActivity | grep Status; sleep 1; "
@@ -851,7 +862,8 @@ def cmd_guest_audiotest(_args) -> int:
     pkg = pkg_name(None)
     player = "audio" in sh(f"run-as {pkg} ls files/{CONTAINER}/run", check=False).split() and \
         "gl" in sh(f"run-as {pkg} ls files/{CONTAINER}/run", check=False).split()
-    hal = guest_sh("dumpsys media.audio_flinger | grep -E 'Output thread|Sample rate' | head -2")
+    # No head or tail in Android 5.1's toolbox: lines are picked here.
+    hal = "\n".join(guest_sh("dumpsys media.audio_flinger | grep -E 'Output thread|Sample rate'").splitlines()[:2])
     check("the guest's mixer has an output", "Output thread" in hal)
     adb("logcat", "-c")
     # Media at full volume for the tone, put back after: the default differs
@@ -902,7 +914,7 @@ def cmd_guest_audiotest(_args) -> int:
             f"--ei channels {channels} | grep Status; t0=$(date +%s); "
             "while ! logcat -d -s NestboxRecord:* | grep -q result: && [ $(($(date +%s) - t0)) -lt 20 ]; "
             "do sleep 0.3; done", 60)
-        res = guest_sh("logcat -d -s NestboxRecord:* | grep result: | tail -1").strip()
+        res = (guest_sh("logcat -d -s NestboxRecord:* | grep result:").strip().splitlines() or [""])[-1]
         print(f"# {res[res.find('result:'):] if 'result:' in res else 'no result'}")
         m = re.search(r"result: (\d+) frames at \d+ Hz, \d+ ch, in (\d+) ms, peak (\d+), about (\d+) Hz", res)
         frames, ms, peak, hz = (int(x) for x in m.groups()) if m else (0, 0, 0, 0)

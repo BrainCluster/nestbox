@@ -33,6 +33,7 @@ pub const HWBINDER: u32 = nb_abi::PROFILE_HWBINDER;
 pub const ANON_COPY: u32 = nb_abi::PROFILE_ANON_COPY;
 /// Log unhandled and failing traps: `nb-run run --trace`, not a ROM's.
 pub const TRACE: u32 = nb_abi::PROFILE_TRACE;
+pub const VOLD_STUB: u32 = nb_abi::PROFILE_VOLD_STUB;
 
 /// Profile names, their bits, and whether this runtime implements them.
 const NAMES: [(&str, u32, bool); 6] = [
@@ -85,6 +86,19 @@ pub struct Boot {
     pub path: &'static str,
 }
 
+/// Differences of older Android versions that the supervisor serves (card
+/// E5; [Rom::compat]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compat {
+    /// dnsproxyd answers `getaddrinfo` in Android 5's format
+    /// (netproto::encode_addrinfo_legacy); 6.0 changed it.
+    pub legacy_addrinfo: bool,
+    /// The rate the emulator image's HAL plays at on `/dev/eac`: 44.1 kHz
+    /// in Android 5 (audio_hw_generic), 48 kHz in goldfish_legacy (7.1,
+    /// 9). The supervisor converts it for the app's player.
+    pub eac_rate: u32,
+}
+
 /// Init's `PATH` in Android 7.1.
 pub const PATH_7: &str = "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin";
 /// Android 8 and later (bionic's `_PATH_DEFPATH`): the vendor's programs
@@ -114,6 +128,29 @@ const OWN_ENV: [&str; 8] = [
 ];
 
 impl Rom {
+    /// The SELinux classes and permissions the fake selinuxfs must define
+    /// (`class/<name>/index`, `class/<name>/perms/<perm>`), one class per
+    /// line: Android 5's libselinux denies a check of a class it cannot
+    /// find (from 6.0 on it allows it, as `deny_unknown` is 0), and
+    /// servicemanager refused every service. Their numbers do not matter:
+    /// the shim's `access` answer allows every permission.
+    pub fn selinux_classes(&self) -> Option<&'static str> {
+        (self.android_api < 23).then_some(include_str!("selinux_classes_5.txt"))
+    }
+
+    /// What the supervisor's devices and services must do differently for
+    /// this ROM's Android version.
+    pub fn compat(&self) -> Compat {
+        Compat {
+            legacy_addrinfo: self.android_api < 23,
+            eac_rate: if self.android_api < 23 {
+                44_100
+            } else {
+                48_000
+            },
+        }
+    }
+
     /// Reads a container's copy of its ROM's manifest.
     pub fn parse(bytes: &[u8]) -> Result<Rom, String> {
         let r: Rom = serde_json::from_slice(bytes).map_err(|e| format!("rom.json: {e}"))?;
@@ -203,6 +240,11 @@ impl Rom {
         if o.trace {
             bits |= TRACE;
         }
+        // Android 5's SD card is vold's to mount, from a block device the
+        // container does not have (container-layout.md section 2.5).
+        if self.android_api < 23 {
+            bits |= VOLD_STUB;
+        }
         // Init 7.1 sets ro.boot.X from androidboot.X, ro.hardware from
         // androidboot.hardware, and, with qemu=1, ro.kernel.X from X.
         let mut boot_words = Vec::new();
@@ -269,6 +311,53 @@ impl From<&crate::rompkg::Manifest> for Rom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_5_gets_its_compat() {
+        let mut rom = Rom::legacy();
+        assert_eq!(
+            rom.compat(),
+            Compat {
+                legacy_addrinfo: false,
+                eac_rate: 48_000
+            }
+        );
+        rom.android_api = 22;
+        assert_eq!(
+            rom.compat(),
+            Compat {
+                legacy_addrinfo: true,
+                eac_rate: 44_100
+            }
+        );
+    }
+
+    #[test]
+    fn android_5_gets_the_vold_stub() {
+        let mut rom = Rom::legacy();
+        let o = || Options {
+            gpu: false,
+            su: false,
+            trace: false,
+        };
+        assert_eq!(rom.boot(o()).unwrap().bits & VOLD_STUB, 0);
+        rom.android_api = 22;
+        assert_ne!(rom.boot(o()).unwrap().bits & VOLD_STUB, 0);
+    }
+
+    #[test]
+    fn android_5_gets_selinux_classes() {
+        let mut rom = Rom::legacy();
+        assert!(rom.selinux_classes().is_none());
+        rom.android_api = 22;
+        let t = rom.selinux_classes().unwrap();
+        let lines: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines.len(), 86);
+        assert!(lines.contains(&"service_manager add find list"));
+        assert!(lines.contains(&"property_service set"));
+        // A permission is a bit of a 32-bit vector.
+        assert!(lines.iter().all(|l| l.split(' ').count() - 1 <= 32));
+    }
 
     /// The command line `nb-run` wrote before card E0, for each option.
     fn before_e0(gpu: bool, su: bool) -> String {

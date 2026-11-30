@@ -94,6 +94,37 @@ pub fn encode_addrinfo(answers: &[Answer]) -> Vec<u8> {
     out
 }
 
+/// The same answer as Android 5 and older (API 22 and below) read it: per
+/// address a raw 64-bit `struct addrinfo` (48 bytes: the four fields and
+/// the address length in native order, then padding and pointers, which
+/// the reader clears), the address and the canonical name, each after a
+/// big-endian length; a 0 ends the list. Android 6.0 changed to
+/// [encode_addrinfo]. A 32-bit reader takes the 48 bytes as well: its
+/// fields are at the same places, and it reads the length it is sent.
+pub fn encode_addrinfo_legacy(answers: &[Answer]) -> Vec<u8> {
+    let mut out = code(DNS_QUERY_RESULT);
+    for a in answers {
+        let mut ai = [0u8; 48];
+        for (i, v) in [
+            a.flags,
+            a.family,
+            a.socktype,
+            a.protocol,
+            a.addr.len() as i32,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ai[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+        }
+        len_and_data(&ai, &mut out);
+        len_and_data(&a.addr, &mut out);
+        len_and_data(a.canonname.as_deref().unwrap_or(&[]), &mut out);
+    }
+    be32(0, &mut out);
+    out
+}
+
 /// A `struct hostent` as DnsProxyListener's sendhostent writes it: code
 /// 222, the name, aliases (none) ending in an empty entry, address type and
 /// length, then each address in a 16-byte slot, ending in an empty entry.
@@ -197,6 +228,28 @@ mod tests {
         assert_eq!(&w[24..28], &[0, 0, 0, 16]);
         assert_eq!(&w[28..32], &[1, 2, 3, 4]);
         assert_eq!(&w[44..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn android_5_reads_raw_addrinfo_structs() {
+        let a = Answer {
+            flags: 0,
+            family: AF_INET6,
+            socktype: 1,
+            protocol: 6,
+            addr: vec![7; 28],
+            canonname: Some(b"x ".to_vec()),
+        };
+        let w = encode_addrinfo_legacy(&[a]);
+        assert_eq!(&w[..4], b"222 ");
+        assert_eq!(&w[4..8], &48u32.to_be_bytes());
+        assert_eq!(&w[12..16], &AF_INET6.to_ne_bytes());
+        assert_eq!(&w[24..28], &28i32.to_ne_bytes());
+        assert!(w[28..56].iter().all(|&b| b == 0));
+        assert_eq!(&w[56..60], &28u32.to_be_bytes());
+        assert_eq!(&w[88..92], &2u32.to_be_bytes());
+        assert_eq!(&w[92..94], b"x ");
+        assert_eq!(&w[94..], &0u32.to_be_bytes());
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::io::Write as _;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::netproto::*;
 
@@ -31,7 +32,14 @@ pub struct Listeners {
     /// The guest netd's command socket (host path).
     guest_netd: PathBuf,
     log: PathBuf,
+    legacy_addrinfo: bool,
+    /// Android 5's vold stand-in (voldproto): its listener and the host
+    /// directory of the SD card.
+    vold: Option<(RawFd, PathBuf)>,
 }
+
+/// The guest's `getaddrinfo` answer format ([Listeners::bind]).
+static LEGACY_ADDRINFO: AtomicBool = AtomicBool::new(false);
 
 /// True if something accepts connections at `path` (a stream socket).
 fn listening(path: &Path) -> bool {
@@ -76,7 +84,18 @@ impl Listeners {
     /// Creates the sockets in `run`; called before the guest starts so that
     /// they exist when its first process looks for them.
     /// `guest_root` is the container's root directory on the host.
-    pub fn bind(run: &Path, log_dir: &Path, guest_root: &Path) -> Result<Listeners, String> {
+    ///
+    /// `legacy_addrinfo`: the guest is Android 5 or older, which reads
+    /// `getaddrinfo` answers in the old format (netproto::
+    /// encode_addrinfo_legacy). `sdcard`: serve vold's clients too, with
+    /// this host directory as the SD card (voldproto).
+    pub fn bind(
+        run: &Path,
+        log_dir: &Path,
+        guest_root: &Path,
+        legacy_addrinfo: bool,
+        sdcard: Option<&Path>,
+    ) -> Result<Listeners, String> {
         let netd_path = run.join("netd");
         let _ = std::fs::remove_file(&netd_path);
         let log = log_dir.join("netd.log");
@@ -87,12 +106,21 @@ impl Listeners {
             netd_path,
             guest_netd: guest_root.join("dev/socket/netd"),
             log,
+            legacy_addrinfo,
+            vold: match sdcard {
+                Some(dir) => Some((listen_stream(&run.join("vold"))?, dir.to_path_buf())),
+                None => {
+                    let _ = std::fs::remove_file(run.join("vold"));
+                    None
+                }
+            },
         })
     }
 
     /// Closes the listeners (in the guest's first process after fork).
     pub fn close(&self) {
-        for fd in [self.dnsproxyd, self.fwmarkd] {
+        let vold = self.vold.as_ref().map(|v| v.0);
+        for fd in [self.dnsproxyd, self.fwmarkd].into_iter().chain(vold) {
             // SAFETY: closing descriptors this struct owns.
             unsafe { libc::close(fd) };
         }
@@ -100,9 +128,13 @@ impl Listeners {
 
     /// Serves all three on threads of their own, for the life of the process.
     pub fn serve(self) {
+        LEGACY_ADDRINFO.store(self.legacy_addrinfo, Ordering::Relaxed);
         let log = self.log.clone();
         spawn_acceptor(self.dnsproxyd, "nb-dnsproxyd", dnsproxy_conn);
         spawn_acceptor(self.fwmarkd, "nb-fwmarkd", fwmark_conn);
+        if let Some((fd, sdcard)) = self.vold.clone() {
+            spawn_acceptor(fd, "nb-vold", move |c| vold_conn(c, &sdcard));
+        }
         // The netd stub must not answer before the guest's netd has
         // registered its binder service: system_server looks that service
         // up as soon as the command socket accepts it. The real netd opens
@@ -303,6 +335,9 @@ fn dnsproxy_answer(args: &[String]) -> Vec<u8> {
                 Some((flags, num(4), num(5), num(6)))
             };
             match host_getaddrinfo(host.as_deref(), service.as_deref(), hints) {
+                Ok(answers) if LEGACY_ADDRINFO.load(Ordering::Relaxed) => {
+                    encode_addrinfo_legacy(&answers)
+                }
                 Ok(answers) => encode_addrinfo(&answers),
                 Err(e) => failure(e),
             }
@@ -417,7 +452,37 @@ fn dnsproxy_conn(conn: OwnedFd) {
     let mut pending = Vec::new();
     while let Some(line) = read_message(&conn, &mut pending) {
         let answer = dnsproxy_answer(&split_args(&line));
+        // Failed lookups into supervisor.log: the guest only sees "no
+        // address" whatever went wrong.
+        if !answer.starts_with(b"222") {
+            eprintln!("nb-run: dnsproxyd: {line:?} failed");
+        }
         if !send_all(&conn, &answer) {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// vold (Android 5, voldproto)
+// ---------------------------------------------------------------------------
+
+fn vold_conn(conn: OwnedFd, sdcard: &Path) {
+    let mut pending = Vec::new();
+    while let Some(line) = read_message(&conn, &mut pending) {
+        let mut args = split_args(&line);
+        if args.is_empty() {
+            continue;
+        }
+        // FrameworkListener with sequence numbers: the first argument.
+        let seq = args.remove(0);
+        let lines =
+            crate::voldproto::answer(&args, sdcard, &|p| std::fs::create_dir_all(p).is_ok());
+        let mut out = Vec::new();
+        for (c, text) in lines {
+            out.extend_from_slice(format!("{c} {seq} {text} ").as_bytes());
+        }
+        if !send_all(&conn, &out) {
             break;
         }
     }

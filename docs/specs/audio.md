@@ -51,6 +51,12 @@ supervisor's send buffer on it is the smallest the kernel allows, so
 silence does not pile up while nobody records (it did: a 3 s recording
 read in 0.86 s).
 
+Android 5's emulator image has no `goldfish_legacy`: its
+`audio.primary.goldfish` (audio_hw_generic) is the `/dev/eac` HAL, and it
+plays at 44.1 kHz stereo (8 kHz mono in). `profile::Compat::eac_rate`
+gives the supervisor the image's rate, and the output is converted to the
+player's format (section 3). A 440 Hz tone came out at 478 Hz before.
+
 ### 2.2 `/dev/nbpcm` (Nestbox's ROM)
 
 `audio.primary.nbox` (card R6) opens one connection per stream when the
@@ -92,7 +98,14 @@ estimate).
   its small send buffer is full.
 
 `/dev/nbpcm`, one thread per stream: an output stream runs the speaker
-above (only 48 kHz stereo goes to the player). An input stream takes the
+above.
+
+The player takes 48 kHz stereo. Output in another format, 8 to 48 kHz
+(4 to 192 kHz accepted), mono or stereo, is converted on the way
+(`resample.rs`, linear interpolation, mono to both channels; card E5,
+2026-11-30). Before, such output was only consumed: Android 5's 44.1 kHz
+`/dev/eac` and any Nestbox HAL stream at another rate were silent on the
+phone or, sent as they were, played at the wrong pitch. An input stream takes the
 app's microphone connection if there is one and no other stream holds it,
 sends it a start command, and forwards what comes back; if nothing comes
 for 100 ms it sends 100 ms of silence, so the guest's clock keeps going.

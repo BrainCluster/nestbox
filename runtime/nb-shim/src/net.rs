@@ -184,6 +184,8 @@ const SERVED: &[&[u8]] = &[
     b"/dev/socket/netd",
 ];
 
+const VOLD: &[u8] = b"/dev/socket/vold";
+
 /// For a `connect` to a served socket: the supervisor's address.
 ///
 /// # Safety
@@ -199,7 +201,14 @@ unsafe fn served(addr: *const u8, len: usize) -> Option<Rewritten> {
     }
     let path = &raw[2..];
     let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
-    let name = SERVED.iter().find(|&&p| p == path)?;
+    // Android 5's vold too, with PROFILE_VOLD_STUB
+    // (nb_supervisor::voldproto).
+    let vold = st().profile & nb_abi::PROFILE_VOLD_STUB != 0 && path == VOLD;
+    let name = if vold {
+        &VOLD
+    } else {
+        SERVED.iter().find(|&&p| p == path)?
+    };
     let name = &name[b"/dev/socket/".len()..];
     let dir = st().sock_dir.as_bytes();
     let n = dir.len() + 1 + name.len();

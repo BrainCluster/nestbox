@@ -199,6 +199,10 @@ pub const PROFILE_LEGACY_LOGGER: u32 = 1 << 2;
 pub const PROFILE_HWBINDER: u32 = 1 << 3;
 pub const PROFILE_ANON_COPY: u32 = 1 << 4;
 pub const PROFILE_TRACE: u32 = 1 << 5;
+/// Android 5 and older: the supervisor answers vold's clients
+/// (`/dev/socket/vold`) with a mounted SD card (container-layout.md
+/// section 2.5). Set from the ROM's Android version, not by name.
+pub const PROFILE_VOLD_STUB: u32 = 1 << 6;
 
 pub const COUNTER_TRAPS: usize = 0;
 pub const COUNTER_UNHANDLED: usize = 1;

@@ -3,7 +3,7 @@
 //! Two kinds of guest connection, both through the `dev` socket:
 //!
 //! - `/dev/eac`, the emulator's sound device, for the SDK images' legacy
-//!   HAL: PCM out at 48 kHz stereo, 8 kHz mono in, on one connection. In the
+//!   HAL: PCM out at 48 kHz stereo (44.1 kHz in Android 5), 8 kHz mono in, on one connection. In the
 //!   emulator the device's `write` blocks until the sound has been played,
 //!   which paces the guest's mixer;
 //! - `/dev/nbpcm`, Nestbox's own HAL (`audio.primary.nbox`): one connection
@@ -32,6 +32,8 @@ type Slot = Arc<Mutex<Option<OwnedFd>>>;
 pub struct Audio {
     player: Slot,
     mic: Slot,
+    /// The rate the guest's HAL plays at on `/dev/eac` (profile::Compat).
+    eac_rate: u32,
 }
 
 /// The `/dev/eac` output format, which is also the one the app's player
@@ -126,10 +128,11 @@ fn accept_into(listener: RawFd, slot: Slot, name: &str) {
 impl Audio {
     /// `player`, `mic`: listening `SOCK_SEQPACKET` sockets for the app's
     /// player (`run/audio`) and microphone (`run/mic`).
-    pub fn new(player: RawFd, mic: RawFd) -> Audio {
+    pub fn new(player: RawFd, mic: RawFd, eac_rate: u32) -> Audio {
         let a = Audio {
             player: Arc::new(Mutex::new(None)),
             mic: Arc::new(Mutex::new(None)),
+            eac_rate,
         };
         accept_into(player, a.player.clone(), "nb-audio-accept");
         accept_into(mic, a.mic.clone(), "nb-mic-accept");
@@ -147,9 +150,13 @@ impl Audio {
             .name("nb-audio-in".into())
             .spawn(move || eac_microphone(input));
         let player = self.player.clone();
+        let fmt = Open {
+            rate: self.eac_rate,
+            ..PLAYER
+        };
         let _ = std::thread::Builder::new()
             .name("nb-audio-out".into())
-            .spawn(move || speaker(fd, player, PLAYER));
+            .spawn(move || speaker(fd, player, fmt));
     }
 
     /// Serves one stream of Nestbox's HAL (`/dev/nbpcm`) until the guest
@@ -174,19 +181,34 @@ impl Audio {
     }
 }
 
-/// Output: guest PCM to the player, or consumed at playback speed. Only the
-/// player's own format goes to the player.
+/// Output: guest PCM to the player, or consumed at playback speed. Another
+/// format is converted to the player's (resample.rs); one that cannot be is
+/// only consumed.
 fn speaker(guest: OwnedFd, player: Slot, fmt: Open) {
     let mut buf = vec![0u8; 64 * 1024];
     // When nobody plays, `debt` is how far ahead of real time the guest is.
     let mut clock = Instant::now();
     let mut debt = Duration::ZERO;
-    let playable = fmt.rate == PLAYER.rate && fmt.channels == PLAYER.channels;
+    let native = fmt.rate == PLAYER.rate && fmt.channels == PLAYER.channels;
+    let mut conv = if native {
+        None
+    } else {
+        crate::resample::Resampler::new(fmt.rate, fmt.channels as usize, PLAYER.rate)
+    };
+    let playable = native || conv.is_some();
+    let mut converted = Vec::new();
     while let Ok(n) = recv(guest.as_raw_fd(), &mut buf) {
         if n == 0 {
             break;
         }
-        let pcm = &buf[..n];
+        let pcm = match conv.as_mut() {
+            Some(c) => {
+                converted.clear();
+                c.process(&buf[..n], &mut converted);
+                &converted[..]
+            }
+            None => &buf[..n],
+        };
         let sent = playable && {
             let mut slot = player.lock().unwrap();
             match slot.as_ref() {

@@ -55,6 +55,16 @@ aliases, type, length, addresses in 16-byte slots). Failure: `401\0`, a
 big-endian length 4 and the error code. Details and unit tests in
 `netproto.rs`.
 
+Android 5 (API 22 and below, card E5) reads `getaddrinfo` answers in the
+format netd had before 6.0: per address a length-prefixed raw `struct
+addrinfo` (48 bytes, the 64-bit layout; the reader clears its pointers and
+a 32-bit reader finds its fields at the same places), then the sockaddr and
+the canonical name, and a 0 (`encode_addrinfo_legacy`, chosen by
+`profile::Compat`). The newer format made every lookup from Java fail
+there ("No address associated with hostname"), so the framework never
+validated the network; `ping`, which uses `gethostbyname`, worked. Failed
+lookups are logged in `supervisor.log`.
+
 ## 4. `fwmarkd`
 
 Every guest `connect`, `accept` and network selection asks `fwmarkd` to mark
@@ -80,7 +90,9 @@ only after registering the service. Until then system_server retries every
 
 ## 6. NestboxNet
 
-A privileged, persistent, direct-boot-aware guest app
+A privileged, persistent, direct-boot-aware guest app (Android 5.0 and
+later: `minSdk` 21; NetworkAgent and the calls by reflection are the same
+there)
 (`org.nestbox.guest.net`, `guest-net/`), copied by the host app into
 `/system/priv-app/NestboxNet/` before every boot (`GuestFiles.kt`). Nestbox's
 own ROM builds it in (card R7, rom-build.md section 7) and says so with

@@ -849,6 +849,8 @@ pub fn supervise(
     gpu: bool,
     display: nb_abi::devipc::Display,
     hwbinder: bool,
+    compat: crate::profile::Compat,
+    sdcard: Option<&Path>,
 ) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
@@ -890,7 +892,13 @@ pub fn supervise(
     let clip_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::CLIP_SOCK));
     let _ = std::fs::remove_file(&clip_path);
     let clip_listener = listen_at(&clip_path, libc::SOCK_SEQPACKET)?;
-    let net = crate::netsvc::Listeners::bind(&run, &dir.join("log"), &dir.join("root"))?;
+    let net = crate::netsvc::Listeners::bind(
+        &run,
+        &dir.join("log"),
+        &dir.join("root"),
+        compat.legacy_addrinfo,
+        sdcard,
+    )?;
     // SAFETY: plain syscalls with valid arguments; results are checked.
     let (sfd, child) = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -973,6 +981,7 @@ pub fn supervise(
         mic_listener,
         ep,
         display,
+        compat.eac_rate,
     )?;
     // Threads only now, in the parent: the guest's process was forked
     // from a single-threaded one.

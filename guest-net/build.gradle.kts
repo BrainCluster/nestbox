@@ -12,8 +12,9 @@ android {
 
     defaultConfig {
         applicationId = "org.nestbox.guest.net"
-        // The Android 7.1 guest.
-        minSdk = 24
+        // Android 5.0 and later guests (card E5): NetworkAgent's
+        // constructor and the calls by reflection are the same there.
+        minSdk = 21
         targetSdk = 25
         versionCode = 1
         versionName = "1"

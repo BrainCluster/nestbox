@@ -65,7 +65,49 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
-### M7 in progress (2026-11-28): Android 9 (B11 and E9 done, 2026-11-29)
+### M7 in progress (2026-11-30): Android 5.1 (E5 started)
+
+**E5, Android 5.1 (Google's emulator image, `arm64-v8a-22_r02`, 5.1.1,
+64-bit only):** `nb.py rootfs fetch 22`, `guest setup --rootfs 22`
+(profile `goldfish`, API 22). **It boots to Launcher2** in software and
+GPU mode, with network, storage, sound and app installs:
+`guest test e5 --boot 2` 20/20 (new suite `tools/guest/e5.sh`; 5.1's
+toolbox has no sed, head, tail, printf or pidof), `installtest` 6/6,
+`audiotest` 11/11. On the way:
+- Init loads the SELinux policy itself (no second stage): the write to
+  the fake `/sys/fs/selinux/load` blocked, a pipe being smaller than the
+  policy. Now `/dev/null` (container-layout.md section 2.4).
+- servicemanager refused every service: Android 5's libselinux denies a
+  check of a class it cannot find. The fake selinuxfs defines 5.1's
+  classes for ROMs below API 23 (section 2.4).
+- NestboxNet needed `minSdk` 21. The framework then did not validate the
+  network: Android 5 reads dnsproxyd's `getaddrinfo` answers in netd's
+  pre-6.0 format (network.md section 3).
+- No external storage: the image's SD card needs vold and a block device.
+  The supervisor now answers vold's clients with a mounted card bound to
+  `/data/media/0`, and `/data/.layout_version` keeps installd from moving
+  `/data/media` on the first boot (container-layout.md section 2.5).
+- Sound at 478 Hz instead of 440: the image's `/dev/eac` HAL plays at
+  44.1 kHz. The supervisor now converts any output format to the
+  player's 48 kHz stereo (audio.md section 3), which also helps Nestbox's
+  HAL streams at other rates.
+- Test fixes: installtest reads pm's two-line answer, audiotest no longer
+  pipes into head or tail. `nb.py rootfs fetch` unpacked a new image over
+  the previous one's files (one folder per image now).
+
+Open for E5:
+- Nestbox's own Android 5.1 ROM (R1–R3, R7 steps on a pod).
+- A program writing into a pipe whose reader has gone dies of SIGSEGV
+  (exit 139) instead of SIGPIPE; seen with `ls -lR /system | true`.
+  Probably the linker's debuggerd handler, which covers SIGPIPE in 5.1.
+- `ls -l /system/xbin` shows `su` but cannot `lstat` it (the file that
+  hides it is missing); check whether 7.1 is the same.
+- A look at the screen on the phone (the phone was locked).
+- Fresh 7.1 containers probably have the same installd migration of
+  `/data/media` on their first boot (no `.layout_version` in the image
+  either); the shared folder's link is remade on the next start.
+
+### M7 (2026-11-28): Android 9 (B11 and E9 done, 2026-11-29)
 
 **Nestbox's own Android 9 ROM (2026-11-29, rom-build.md section 8):**
 `nbox9_arm64-userdebug`, built on a new pod from `android-9.0.0_r61`.
@@ -1024,7 +1066,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E9 — Android 9** `[L]` — **Done 2026-11-29.** *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported, tested and checked on screen (2026-11-29, rom-build.md section 8). Follow-ups: an intermittent first-boot system_server crash (watched, see the M7 entry), software rendering (card G15). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
-**E5 — Android 5.1** `[L]` — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
+**E5 — Android 5.1** `[L]` — *Started 2026-11-30: Google's image boots with network, storage, sound and app installs (see the M7 entry at the top); open: Nestbox's own 5.1 ROM* — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 
 **E4 — Android 4.4** `[L]` — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 

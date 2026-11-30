@@ -616,6 +616,23 @@ mod android {
                 .and_then(|s| Display::parse(s.trim()))
                 .unwrap_or(Display::DEFAULT)
         };
+        // Android 5's SD card (voldproto): the supervisor answers vold's
+        // clients, and the card is the container's /data/media/0, where
+        // later versions keep their emulated storage too.
+        let sdcard = (prof.bits & PROFILE_VOLD_STUB != 0).then(|| dir.join("root/data/media/0"));
+        if let Some(s) = &sdcard {
+            ctx(fs::create_dir_all(s), "create", s)?;
+            // A /data without a layout version is a single-user one to
+            // Android 5's installd, which then moves all of /data/media into
+            // /data/media/0 on the first boot: the card (and the shared
+            // folder's link in it) ended up in /data/media/0/0. Version 1 is
+            // the multi-user layout; installd still makes the later steps'
+            // directories.
+            let version = dir.join("root/data/.layout_version");
+            if !version.exists() {
+                ctx(fs::write(&version, "1"), "write", &version)?;
+            }
+        }
         if boot {
             // Returns in the child only; the parent stays as supervisor.
             nb_supervisor::broker::supervise(
@@ -624,6 +641,8 @@ mod android {
                 gpu,
                 display,
                 prof.bits & PROFILE_HWBINDER != 0,
+                rom.compat(),
+                sdcard.as_deref(),
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.
@@ -727,6 +746,34 @@ mod android {
             "create",
             &selinuxfs.join("class"),
         )?;
+        // Android 5 needs the classes defined (profile::Rom::selinux_classes).
+        if let Some(table) = rom
+            .selinux_classes()
+            .filter(|_| boot || !selinuxfs.join("class/file").exists())
+        {
+            let classes = table
+                .lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#'));
+            for (i, line) in classes.enumerate() {
+                let mut words = line.split(' ');
+                let Some(name) = words.next() else { continue };
+                let c = selinuxfs.join("class").join(name);
+                let perms = c.join("perms");
+                ctx(fs::create_dir_all(&perms), "create", &perms)?;
+                ctx(
+                    fs::write(c.join("index"), (i + 1).to_string()),
+                    "write",
+                    &c.join("index"),
+                )?;
+                for (j, p) in words.enumerate() {
+                    ctx(
+                        fs::write(perms.join(p), (j + 1).to_string()),
+                        "write",
+                        &perms.join(p),
+                    )?;
+                }
+            }
+        }
         // What a boot loader would pass on the kernel command line, from
         // the ROM's boot properties and the boot's options (card E0,
         // nb_supervisor::profile). Written at boot only: a command that
@@ -943,6 +990,14 @@ mod android {
         ]);
         if kconfig.exists() {
             bound.push(("/proc/config.gz".into(), kconfig.clone()));
+        }
+        if let Some(s) = &sdcard {
+            for g in [
+                nb_supervisor::voldproto::MOUNT_POINT,
+                nb_supervisor::voldproto::VOLD_PATH,
+            ] {
+                bound.push((g.into(), s.clone()));
+            }
         }
         if dir.join("vendor-build.prop").exists() {
             bound.push(("/vendor/build.prop".into(), dir.join("vendor-build.prop")));

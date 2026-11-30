@@ -18,6 +18,8 @@ pub mod netproto;
 #[cfg(target_os = "android")]
 pub mod netsvc;
 pub mod profile;
+pub mod resample;
 pub mod rmtree;
 pub mod rompkg;
 pub mod vintf;
+pub mod voldproto;
