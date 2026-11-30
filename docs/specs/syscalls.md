@@ -273,7 +273,7 @@ launcher (`nb-supervisor/src/bin/nb-run.rs`).
 | `bind`, `connect`, `sendto` with a pathname `AF_UNIX` address | path translated (SP3 section 8, including the long-path fallback). Addresses reported back by the kernel are not reverse-translated yet. `sendmsg` with `msg_name` is not handled yet |
 | `socket(AF_NETLINK, NETLINK_KOBJECT_UEVENT \| SELINUX \| AUDIT)` | returns an unconnected unix datagram socket, which never becomes readable. A later `bind` of a netlink address on it returns 0. Other netlink protocols pass through |
 | `setsockopt(SO_RCVBUFFORCE / SO_SNDBUFFORCE)` | downgraded to `SO_RCVBUF` / `SO_SNDBUF`, always returns 0 |
-| `getsockopt(SO_PEERCRED)` | pid unchanged; uid and gid replaced by the peer's virtual `euid`/`egid`, read from the peer's state area with `process_vm_readv`. Peers that are not guest processes are reported unchanged |
+| `getsockopt(SO_PEERCRED)` | pid unchanged; uid and gid replaced by the peer's virtual `euid`/`egid`, read from the peer's state area with `process_vm_readv` (a 32-bit process reads a 64-bit peer through `/proc/<pid>/mem`: its `process_vm_readv` cannot address the 64-bit zone above 4 GiB; card E5). Peers that are not guest processes are reported unchanged |
 | `kill(-1, sig)` | returns 0 without signalling anything (it would hit every process of the host app) |
 | Thread name | the loader sets the main thread's name to the guest program's basename |
 

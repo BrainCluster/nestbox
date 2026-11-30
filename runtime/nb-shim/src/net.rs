@@ -494,6 +494,56 @@ fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
             return Some(unsafe { creds.assume_init() });
         }
     }
+    // A 32-bit process cannot name a 64-bit peer's zone (above 4 GiB) in
+    // process_vm_readv: read it through /proc/<pid>/mem, whose pread64
+    // takes a 64-bit offset (card E5: the 32-bit zygote saw system_server
+    // as the host app and refused to start every 32-bit app).
+    #[cfg(target_arch = "arm")]
+    if let Some(c) = peer_creds_mem(pid, nb_abi::ZONE_BASE_ARM64 + offset as u64) {
+        return Some(c);
+    }
+    None
+}
+
+/// `peer_creds` for a 64-bit peer seen from a 32-bit process.
+#[cfg(target_arch = "arm")]
+fn peer_creds_mem(pid: i32, addr: u64) -> Option<nb_abi::Creds> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut num = [0u8; 20];
+    let digits = sys::fmt_dec(pid as u64, &mut num);
+    let mut name = [0u8; 32];
+    let mut n = 0;
+    for part in [b"/proc/" as &[u8], digits, b"/mem\0"] {
+        name[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
+    let size = core::mem::size_of::<nb_abi::Creds>();
+    // SAFETY: valid path and buffer; arm EABI passes the 64-bit offset in an
+    // even register pair, after a padding argument.
+    let r = unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, name.as_ptr(), O_RDONLY | O_CLOEXEC);
+        if is_err(fd) {
+            return None;
+        }
+        let r = sys!(
+            nr::PREAD64,
+            fd,
+            creds.as_mut_ptr(),
+            size,
+            0,
+            addr as u32,
+            (addr >> 32) as u32
+        );
+        sys!(nr::CLOSE, fd);
+        r
+    };
+    if r == size as isize {
+        // SAFETY: fully read; Creds is plain data.
+        return Some(unsafe { creds.assume_init() });
+    }
     None
 }
 

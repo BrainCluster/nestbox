@@ -132,6 +132,20 @@ Then (2026-11-30, second part):
 
 E5 is done.
 
+After E5 (2026-11-30, the user's test with Angry Birds):
+- No 32-bit app started on the 5.1 ROM: the 32-bit zygote refused every
+  request ("App UIDs may not specify uid's or gid's"). It checks its
+  peer's credentials, and the shim's `SO_PEERCRED` answer reads the
+  peer's virtual uid from its state area with `process_vm_readv`, which a
+  32-bit process cannot point above 4 GiB, where a 64-bit peer's zone is.
+  It now reads a 64-bit peer through `/proc/<pid>/mem` (`pread64` takes a
+  64-bit offset). Gallery and the game start; `e5` 20/20.
+- Angry Birds runs in software mode (sideways: no rotation, display-input.md
+  section 8). In GPU mode it stays black: its GL thread and the renderer
+  wait on each other at a `glCompressedTexImage2D` (open).
+- On the 7.1 ROM it fails earlier: its library has text relocations, and
+  the phone refuses to make the code writable ("can't protect segments").
+
 ### M7 (2026-11-28): Android 9 (B11 and E9 done, 2026-11-29)
 
 **Nestbox's own Android 9 ROM (2026-11-29, rom-build.md section 8):**
