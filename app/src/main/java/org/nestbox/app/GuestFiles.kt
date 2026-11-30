@@ -13,6 +13,10 @@ import java.io.File
  * built in (card R7; `ro.nestbox.guest_net=rom` in its build.prop), and its
  * copy is left alone.
  *
+ * NestboxDisplay (guest-display/, display rotation, display-input.md
+ * section 11) goes to /system/priv-app as well, for every ROM: no ROM
+ * builds it in.
+ *
  * The shared folder (card X2): the guest's /sdcard/Shared is a link to the
  * app's folder on the phone's shared storage, Android/data/<app>/files/
  * Shared, which the phone's file manager and a PC over USB can reach.
@@ -58,15 +62,32 @@ object GuestFiles {
         false
     }
 
+    private const val DISPLAY_ASSET = "guest/NestboxDisplay.apk"
+    private const val DISPLAY_DIR = "root/system/priv-app/NestboxDisplay"
+    private const val DISPLAY_FILES = "root/data/data/org.nestbox.guest.display/files"
+
+    /** The guest screen's rotation, written by NestboxDisplay (0 to 3). */
+    fun rotationFile(context: Context, id: String) = File(Vm.containerDir(context, id), "$DISPLAY_FILES/rotation")
+
+    /** The rotation the host asks the guest for; NestboxDisplay creates it. */
+    fun rotationRequestFile(context: Context, id: String) =
+        File(Vm.containerDir(context, id), "$DISPLAY_FILES/request")
+
     /** Installs or updates the guest's system files. Safe to call before every boot. */
     fun install(context: Context, id: String = Vm.DEFAULT_CONTAINER) {
         linkShared(context, id)
-        val dir = File(Vm.containerDir(context, id), NET_DIR)
-        if (!dir.parentFile!!.isDirectory) return // no guest system installed
-        if (romHasNet(context, id)) return
-        val target = File(dir, "NestboxNet.apk")
+        val root = File(Vm.containerDir(context, id), "root/system/priv-app")
+        if (!root.isDirectory) return // no guest system installed
+        if (!romHasNet(context, id)) copyApk(context, NET_ASSET, File(Vm.containerDir(context, id), NET_DIR))
+        copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
+    }
+
+    /** The app's copy of a guest APK into [dir], unless it is there already. */
+    private fun copyApk(context: Context, asset: String, dir: File) {
+        val name = asset.substringAfterLast('/')
+        val target = File(dir, name)
         try {
-            val bytes = context.assets.open(NET_ASSET).use { it.readBytes() }
+            val bytes = context.assets.open(asset).use { it.readBytes() }
             if (target.isFile && target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) {
                 return
             }
@@ -75,13 +96,13 @@ object GuestFiles {
             // "system", and the app's own process loads it.
             dir.setReadable(true, false)
             dir.setExecutable(true, false)
-            val tmp = File(dir, "NestboxNet.apk.tmp")
+            val tmp = File(dir, "$name.tmp")
             tmp.writeBytes(bytes)
             tmp.setReadable(true, false)
             if (!tmp.renameTo(target)) throw IllegalStateException("rename failed")
             Log.i(Vm.TAG, "installed ${target.path} (${bytes.size} bytes)")
         } catch (e: Exception) {
-            Log.e(Vm.TAG, "cannot install the guest network app", e)
+            Log.e(Vm.TAG, "cannot install the guest app $name", e)
         }
     }
 }

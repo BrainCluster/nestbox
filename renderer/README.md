@@ -37,7 +37,7 @@ Every change is marked with a `Nestbox:` comment.
 | `host/include/OpenglRender/render_api_platform_types.h` | `FBNativeWindowType` is `ANativeWindow*` on Android |
 | `host/libs/libOpenGLESDispatch/{EGL,GLESv1,GLESv2}Dispatch.cpp` | load `libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so` instead of the translator |
 | `shared/emugl/common/lazy_instance.cpp` | memory barriers for ARM |
-| `host/libs/libOpenglRender/ColorBuffer.cpp`, `.h` | color buffers are `AHardwareBuffer`s (two per buffer) instead of plain textures, RGB565 for `GL_RGB` buffers (the guest's 16-bit windows: copying a 16-bit surface into a 32-bit image fails with `GL_INVALID_OPERATION`, card E5); `glFlush` wherever a buffer passes from one context to another; local copy of one translator helper |
+| `host/libs/libOpenglRender/ColorBuffer.cpp`, `.h` | color buffers are `AHardwareBuffer`s (two per buffer) instead of plain textures, RGB565 for `GL_RGB` buffers; the blit buffer, into which `blitFromCurrentReadBuffer` copies the guest's window surface, takes that surface's format (RGBA8888, RGB565 or RGBX8888) and is made again when it changes: the GPU refuses (`GL_INVALID_OPERATION`) to copy a surface into an image with channels or a depth it does not have (card E5); `glFlush` wherever a buffer passes from one context to another; local copy of one translator helper |
 | `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist; `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi |
 
 Why the string changes matter (each cost a debugging session):
@@ -73,10 +73,12 @@ Why the string changes matter (each cost a debugging session):
 
 - One lock serialises all decoding (as upstream): one guest thread renders
   at a time. Not a bottleneck at 60 fps in the UI (card G14).
-- (Fixed 2026-11-30, card E5: guest windows with a 16-bit RGB565 config
-  stayed black, GLES 1 or 2. Each frame's copy into the color buffer,
-  `glCopyTexSubImage2D` in `ColorBuffer::blitFromCurrentReadBuffer`,
-  failed with `GL_INVALID_OPERATION` because `GL_RGB` buffers were
-  32-bit; `-PnbGlErrors` reported it at the next decoded call.)
+- (Fixed 2026-11-30, card E5: guest windows whose surface format differed
+  from their color buffer's stayed black, GLES 1 or 2: a 16-bit window
+  (Angry Birds) or a 24-bit one without alpha in an RGBA buffer (Cut the
+  Rope). Each frame's copy, `glCopyTexSubImage2D` in
+  `ColorBuffer::blitFromCurrentReadBuffer`, failed with
+  `GL_INVALID_OPERATION`; `-PnbGlErrors` reported it at the next decoded
+  call.)
 - The guest's Gallery logs `GL error: 1282` while drawing.
 - No vsync from the host.

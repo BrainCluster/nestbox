@@ -145,14 +145,14 @@ class VmService : Service() {
             callbacks.unregister(callback)
         }
 
-        override fun attachSurface(surface: Surface, width: Int, height: Int): Boolean {
+        override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Boolean {
             val s = synchronized(lock) { machine.status }
             if (!s.gpu || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return false
-            return Renderer.setSurface(surface, width, height, s.width, s.height)
+            return Renderer.setSurface(surface, width, height, s.width, s.height, rotation)
         }
 
         override fun detachSurface() {
-            Renderer.setSurface(null, 0, 0, 0, 0)
+            Renderer.setSurface(null, 0, 0, 0, 0, 0)
         }
 
         override fun offerClipboard(text: String) {

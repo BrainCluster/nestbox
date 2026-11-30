@@ -69,7 +69,7 @@ class IpcRoundTripTest {
         val tex = SurfaceTexture(false)
         val surface = Surface(tex)
         try {
-            assertTrue(s.attachSurface(surface, 640, 480))
+            assertTrue(s.attachSurface(surface, 640, 480, 0))
             assertEquals("surface 640x480 valid=true", next().error)
         } finally {
             surface.release()

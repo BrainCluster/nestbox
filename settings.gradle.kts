@@ -17,5 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "nestbox"
 include(":app")
 include(":guest-net")
+include(":guest-display")
 include(":guest-net-stubs")
 include(":testapps:hello")

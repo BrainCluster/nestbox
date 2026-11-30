@@ -143,8 +143,8 @@ object VmClient {
 
     fun stop() = call(Unit) { it.stop() }
 
-    fun attachSurface(surface: Surface, width: Int, height: Int): Boolean =
-        call(false) { it.attachSurface(surface, width, height) }
+    fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Boolean =
+        call(false) { it.attachSurface(surface, width, height, rotation) }
 
     fun detachSurface() = call(Unit) { it.detachSurface() }
 

@@ -230,12 +230,14 @@ Java_org_nestbox_app_Renderer_nativeAddClient(JNIEnv*, jobject, jint fd) {
     return JNI_TRUE;
 }
 
-// Shows the guest's display on |surface| (width x height pixels), or
-// detaches it when |surface| is null. The guest keeps rendering either way.
+// Shows the guest's display on |surface| (width x height pixels), its frame
+// turned clockwise by |rotation| degrees (display rotation,
+// display-input.md section 11), or detaches it when |surface| is null. The
+// guest keeps rendering either way.
 JNIEXPORT jboolean JNICALL
 Java_org_nestbox_app_Renderer_nativeSetSurface(JNIEnv* env, jobject, jobject surface,
                                                jint width, jint height, jint fbWidth,
-                                               jint fbHeight) {
+                                               jint fbHeight, jint rotation) {
     std::lock_guard<std::mutex> guard(s_stateLock);
     if (!s_window) return JNI_FALSE;
     if (s_surface) {
@@ -250,8 +252,9 @@ Java_org_nestbox_app_Renderer_nativeSetSurface(JNIEnv* env, jobject, jobject sur
     // the guest's frame is to fill the whole surface, whatever its size.
     (void)fbWidth;
     (void)fbHeight;
-    LOGI("display surface %dx%d", width, height);
-    if (!s_window->setupSubWindow(win, 0, 0, width, height, width, height, 1.0f, 0.0f)) {
+    LOGI("display surface %dx%d, rotation %d", width, height, rotation);
+    if (!s_window->setupSubWindow(win, 0, 0, width, height, width, height, 1.0f,
+                                  (float)rotation)) {
         LOGE("cannot attach the display surface");
         ANativeWindow_release(win);
         return JNI_FALSE;

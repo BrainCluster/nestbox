@@ -140,14 +140,19 @@ After E5 (2026-11-30, the user's test with Angry Birds):
   32-bit process cannot point above 4 GiB, where a 64-bit peer's zone is.
   It now reads a 64-bit peer through `/proc/<pid>/mem` (`pread64` takes a
   64-bit offset). Gallery and the game start; `e5` 20/20.
-- Angry Birds runs in software and GPU mode (sideways: no rotation,
-  display-input.md section 8). In GPU mode it was black: its window is
+- Angry Birds runs in software and GPU mode, upright in landscape since
+  display rotation (display-input.md section 11: the guest app
+  NestboxDisplay reports and applies the guest's rotation, DisplayActivity
+  turns with it). In GPU mode it was black: its window is
   RGB565, the renderer backed `GL_RGB` color buffers with 32-bit hardware
   buffers, and the GPU refused each frame's copy from the 16-bit surface
   (`glCopyTexSubImage2D`, `GL_INVALID_OPERATION`). `GL_RGB` buffers are
   RGB565 now (renderer/README.md); this was also the README's "GLES 1
   contexts stay black". Found by recording the GL streams and the
-  `-PnbGlErrors` build.
+  `-PnbGlErrors` build. Cut the Rope was black for the same reason with
+  another pair (an alpha-less 24-bit window, an RGBA buffer): the copy's
+  intermediate buffer now takes each window surface's format. It loads
+  slowly (its ad libraries retry dead servers), then runs.
 - On the 7.1 ROM it fails earlier: its library has text relocations, and
   the phone refuses to make the code writable ("can't protect segments").
 
@@ -746,7 +751,7 @@ in that mode.
 
 Open, new cards:
 
-**G9 — GLES 1 on the host** `[M]` — GLES 1.1 guest contexts raise `GL_INVALID_OPERATION` every frame and the boot animation is black. Find the failing call with `-PnbGlErrors`. *Done when:* the boot animation is visible.
+**G9 — GLES 1 on the host** `[M]` — GLES 1.1 guest contexts raise `GL_INVALID_OPERATION` every frame and the boot animation is black. Find the failing call with `-PnbGlErrors`. *Done when:* the boot animation is visible. — *2026-11-30: the error was each frame's copy into the color buffer, refused when the window surface's format differed from the buffer's (renderer/README.md); fixed for every format pair. The boot animation is still to be checked.*
 
 **G11 — GPU mode in the test driver** `[S]` — Partly done: `nb.py guest boot --gpu` starts the guest through `VmService`; frames are counted in GPU mode. Missing: a screenshot from the renderer (`setPostCallback`), and with it the UI test's drawer check. *Done when:* `guest uitest` passes 7 of 7 in GPU mode.
 

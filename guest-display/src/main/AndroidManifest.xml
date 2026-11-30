@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Runs inside the guest system, as a privileged system app (display
+     rotation, docs/specs/display-input.md section 11). Persistent: the
+     guest's activity manager starts it at boot and restarts it if it dies.
+     No android:directBootAware: Android 5's aapt does not know it, and the
+     guest has no lock screen. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The guest's user rotation (Settings.System); a preinstalled app
+         gets it. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <application
+        android:name=".DisplayApp"
+        android:label="Nestbox display"
+        android:persistent="true"
+        android:allowBackup="false" />
+</manifest>

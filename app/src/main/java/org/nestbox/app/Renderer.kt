@@ -32,7 +32,9 @@ object Renderer {
 
     private external fun nativeStart(width: Int, height: Int): Boolean
     private external fun nativeAddClient(fd: Int): Boolean
-    private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int): Boolean
+    private external fun nativeSetSurface(
+        surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int,
+    ): Boolean
     private external fun nativeRepaint()
     private external fun nativeSetFrameCounter(fd: Int, trailerOffset: Int): Boolean
 
@@ -146,9 +148,12 @@ object Renderer {
         feederSocket = null
     }
 
-    /** Shows the guest on [surface], or detaches the display when null. */
-    fun setSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int): Boolean =
-        started && nativeSetSurface(surface, width, height, fbWidth, fbHeight)
+    /**
+     * Shows the guest on [surface], its frame turned clockwise by [rotation]
+     * degrees, or detaches the display when null.
+     */
+    fun setSurface(surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int): Boolean =
+        started && nativeSetSurface(surface, width, height, fbWidth, fbHeight, rotation)
 
     fun repaint() {
         if (started) nativeRepaint()

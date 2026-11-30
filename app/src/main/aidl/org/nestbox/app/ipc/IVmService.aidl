@@ -29,9 +29,11 @@ interface IVmService {
 
     /**
      * GPU mode: shows the guest on `surface`, which is `width` x `height`
-     * pixels. False without a GPU-rendered guest.
+     * pixels, its frame turned clockwise by `rotation` degrees (0, 90, 180
+     * or 270; display-input.md section 11). False without a GPU-rendered
+     * guest.
      */
-    boolean attachSurface(in Surface surface, int width, int height);
+    boolean attachSurface(in Surface surface, int width, int height, int rotation);
 
     void detachSurface();
 

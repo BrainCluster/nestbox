@@ -204,8 +204,8 @@ open.
 
 ## 8. Not done
 
-- The mode is set per container at start (section 10); no rotation, no
-  resize while running.
+- The mode is set per container at start (section 10); no resize while
+  running. (Rotation: section 11.)
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
@@ -342,3 +342,78 @@ Test: `nb.py guest displaytest` against a booted guest of any mode:
 size (software mode), and a tap at the centre of the Settings "Display"
 row as located by `uiautomator dump`. Boot a mode from the PC with `nb.py
 guest boot --display WxH@DPI` (software mode).
+
+## 11. Rotation (2026-11-30)
+
+Until then the guest's screen was always shown upright as a portrait
+screen: an app that wanted landscape (Angry Birds) made the guest rotate
+its own display, and the phone showed the result sideways, with the phone's
+own bars and keyboard the other way round. Turning the phone only laid the
+portrait picture out again.
+
+The guest rotates as on a phone; the app follows it:
+
+```
+guest WindowManager ── rotation ──► NestboxDisplay ── files/rotation ──► DisplayActivity
+                                    (guest app)                         turns itself, draws
+guest user rotation ◄── apply ───── NestboxDisplay ◄── files/request ── the frame turned,
+                                                                        maps touches back
+                                                       phone turned (auto-rotate on)
+```
+
+**NestboxDisplay** (`guest-display/`, `org.nestbox.guest.display`): a
+privileged, persistent guest app (Android 5.0 and later), copied into
+every container's `/system/priv-app` before every boot (`GuestFiles.kt`;
+no ROM builds it in, so Nestbox's own ROMs get it too). In
+`/data/data/org.nestbox.guest.display/files` (spelled out: the host
+follows no guest symlink such as `/data/user/0`):
+
+| file | written by | content |
+|---|---|---|
+| `rotation` | NestboxDisplay, when the guest display's rotation changes (`DisplayListener`, and a check every 300 ms) | `0` to `3` (`Surface.ROTATION_*`) |
+| `request` | the app, when the phone is turned; NestboxDisplay creates it (mode 0666) so that the host writes into the guest's own file | `0` to `3`, or `-1`; NestboxDisplay reads it every 300 ms and sets `Settings.System.ACCELEROMETER_ROTATION` 0 and `USER_ROTATION` to it (`WRITE_SETTINGS`, granted to a preinstalled app) |
+
+The guest's window manager decides: an app that asks for an orientation
+gets it whatever the user rotation is (Angry Birds is landscape, the
+Android 5 launcher portrait).
+
+**DisplayActivity** holds the guest's orientation from the moment it
+opens (portrait until `rotation` says otherwise), so turning the phone
+never turns the activity itself, only asks the guest. (The first version
+set it only on a change of the guest's rotation: with an upright guest the
+activity turned with the phone and showed the portrait guest small between
+black bars.) It reads `rotation` every 250 ms while it shows a guest.
+On a change it sets its own requested orientation to the same rotation
+(portrait, landscape, reverse portrait, reverse landscape: the phone's
+natural orientation is portrait, as the guest's) and shows the guest's
+frame, which is in its natural position, turned the way the guest's
+display turns it:
+
+- GPU mode: `IVmService.attachSurface(surface, w, h, rotation)` passes
+  `(360 - 90 r) mod 360` degrees to the renderer's `setupSubWindow`, whose
+  shader turns clockwise;
+- software mode: the canvas is turned (`r = 1`: translate to the bottom
+  left, rotate -90 degrees) and the bitmap stretched to the turned
+  surface;
+- layout: turned a quarter, the guest's aspect ratio is swapped;
+- touch: a view position `(u, v)` (0 to 1) goes to the guest's natural
+  position `(1 - v, u)` for `r = 1`, `(1 - u, 1 - v)` for 2, `(v, 1 - u)`
+  for 3: the inverse of what Android's input reader does for each
+  rotation.
+
+The activity listens to the phone's orientation sensor
+(`OrientationEventListener`) and, when the phone's auto-rotate is on,
+writes the matching rotation to `request`: 0 near upright, 3 turned
+clockwise (60 to 120 degrees), 1 counterclockwise (240 to 300). Upside
+down is left out, as on most phones. With auto-rotate off it asks
+nothing and the guest keeps its rotation.
+
+Not handled: a guest whose natural screen is landscape (`width > height`,
+section 10) is shown as before; a phone whose natural orientation is
+landscape (tablets) would turn the wrong way.
+
+Measured on the reference phone (2026-11-30), own Android 5.1 ROM: Angry
+Birds turns the phone to landscape and is upright in GPU and software mode
+(60 fps), a tap on Play opens the level screen; Home turns it back to
+portrait; a request for rotation 1 turns the guest's Settings (two
+columns) and the phone with it.

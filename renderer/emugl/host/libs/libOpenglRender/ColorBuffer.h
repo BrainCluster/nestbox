@@ -150,6 +150,10 @@ private:
     // Nestbox: the AHardwareBuffers behind m_tex and m_blitTex.
     void* m_nativeBuffer = nullptr;
     void* m_blitNativeBuffer = nullptr;
+    // Nestbox: the AHardwareBuffer format of m_blitNativeBuffer, which
+    // follows the guest's read surface (blitFromCurrentReadBuffer).
+    uint32_t m_blitFormat = 0;
+    bool setBlitFormat(uint32_t format);
     GLuint m_width;
     GLuint m_height;
     GLuint m_fbo;

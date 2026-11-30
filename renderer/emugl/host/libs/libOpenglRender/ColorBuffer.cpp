@@ -215,6 +215,7 @@ ColorBuffer* ColorBuffer::create(EGLDisplay p_display,
     s_gles2.glBindTexture(GL_TEXTURE_2D, cb->m_blitTex);
     cb->m_blitEGLImage = nbBackTexture(p_display, cb->m_blitTex, p_width, p_height, format,
                                        (AHardwareBuffer**)&cb->m_blitNativeBuffer);
+    cb->m_blitFormat = format;
     if (!cb->m_blitEGLImage) {
         fprintf(stderr, "ColorBuffer: cannot allocate a %dx%d hardware buffer\n", p_width, p_height);
         delete cb;
@@ -331,6 +332,30 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
         return false;
     }
 
+    // Nestbox: glCopyTexSubImage2D refuses (GL_INVALID_OPERATION) to copy
+    // a surface into an image with channels or a depth the surface does not
+    // have: a 16-bit or an alpha-less guest window stayed black (card E5:
+    // Angry Birds, Cut the Rope). m_blitEGLImage is only the copy's
+    // intermediate, which the helper context then draws into m_tex, so it
+    // takes the read surface's format.
+    {
+        const bool gl2 = tInfo->currContext->isGL2();
+        GLint red = 0, alpha = 0;
+        if (gl2) {
+            s_gles2.glGetIntegerv(GL_RED_BITS, &red);
+            s_gles2.glGetIntegerv(GL_ALPHA_BITS, &alpha);
+        } else {
+            s_gles1.glGetIntegerv(GL_RED_BITS, &red);
+            s_gles1.glGetIntegerv(GL_ALPHA_BITS, &alpha);
+        }
+        const uint32_t want = alpha > 0 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+                            : (red > 0 && red <= 5) ? AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
+                            : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+        if (red > 0 && want != m_blitFormat && !setBlitFormat(want)) {
+            return false;
+        }
+    }
+
     // Copy the content of the current read surface into m_blitEGLImage.
     // This is done by creating a temporary texture, bind it to the EGLImage
     // then call glCopyTexSubImage2D().
@@ -386,6 +411,40 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     s_gles2.glViewport(vport[0], vport[1], vport[2], vport[3]);
     unbindFbo();
 
+    return true;
+}
+
+// Nestbox: a new blit buffer in |format| (see blitFromCurrentReadBuffer),
+// made in the helper context, which then gives the caller's context back.
+bool ColorBuffer::setBlitFormat(uint32_t format) {
+    ScopedHelperContext context(m_helper);
+    if (!context.isOk()) {
+        return false;
+    }
+    GLuint tex = 0;
+    s_gles2.glGenTextures(1, &tex);
+    s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
+    AHardwareBuffer* buffer = NULL;
+    EGLImageKHR image = nbBackTexture(m_display, tex, m_width, m_height, format, &buffer);
+    if (!image) {
+        s_gles2.glDeleteTextures(1, &tex);
+        return false;
+    }
+    s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (m_blitEGLImage) {
+        s_egl.eglDestroyImageKHR(m_display, m_blitEGLImage);
+    }
+    s_gles2.glDeleteTextures(1, &m_blitTex);
+    if (m_blitNativeBuffer) AHardwareBuffer_release((AHardwareBuffer*)m_blitNativeBuffer);
+    m_blitTex = tex;
+    m_blitEGLImage = image;
+    m_blitNativeBuffer = buffer;
+    // The format asked for, also when the GPU gave another (R5G6B5
+    // falls back to RGBX): asking again would not help.
+    m_blitFormat = format;
     return true;
 }
 

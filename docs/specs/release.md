@@ -176,8 +176,9 @@ the published APK and ship ours. Things its reviewers will ask about:
 - the APK carries native executables named `lib*.so`, which Android runs
   from `nativeLibraryDir` (they are built from `runtime/` in the same
   build);
-- `assets/guest/NestboxNet.apk` is built from `guest-net/` in the same
-  build;
+- `assets/guest/NestboxNet.apk` and `assets/guest/NestboxDisplay.apk` are
+  built from `guest-net/` and `guest-display/` in the same build (both
+  signed with the published key below);
 - `guest-net/nestboxnet-public.p12` is a binary file, a key published on
   purpose (section 3);
 - the app's only network use is what the user starts: downloading a ROM,
