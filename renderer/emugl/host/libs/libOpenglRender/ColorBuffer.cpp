@@ -29,21 +29,25 @@
 // extension prototypes. Available from API 26.
 extern "C" EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
 
-// Allocates a hardware buffer, makes |tex| (bound here to GL_TEXTURE_2D) its
-// GL view, and returns the EGLImage other contexts use to reach the same
-// memory. NULL image on failure.
+// Allocates a hardware buffer in |format|, makes |tex| (bound here to
+// GL_TEXTURE_2D) its GL view, and returns the EGLImage other contexts use to
+// reach the same memory. NULL image on failure.
 static EGLImageKHR nbBackTexture(EGLDisplay display, GLuint tex, int width, int height,
-                                 bool alpha, AHardwareBuffer** out) {
+                                 uint32_t format, AHardwareBuffer** out) {
     AHardwareBuffer_Desc desc = {};
     desc.width = width;
     desc.height = height;
     desc.layers = 1;
-    desc.format = alpha ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
-                        : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+    desc.format = format;
     desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
     AHardwareBuffer* buffer = NULL;
     if (AHardwareBuffer_allocate(&desc, &buffer) != 0 || !buffer) {
-        return EGL_NO_IMAGE_KHR;
+        // Nestbox: a GPU without 16-bit buffers gets the 32-bit format.
+        if (format != AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM) {
+            return EGL_NO_IMAGE_KHR;
+        }
+        return nbBackTexture(display, tex, width, height,
+                             AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, out);
     }
     const EGLint attrs[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
     EGLImageKHR image = s_egl.eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
@@ -182,8 +186,16 @@ ColorBuffer* ColorBuffer::create(EGLDisplay p_display,
     // to another on tile-based mobile GPUs (the guest's compositor kept
     // seeing each buffer's first frame); a native buffer is shared memory
     // for every context that binds it.
-    const bool hasAlpha = texInternalFormat != GL_RGB;
-    cb->m_eglImage = nbBackTexture(p_display, cb->m_tex, p_width, p_height, hasAlpha,
+    //
+    // GL_RGB buffers are RGB565: the guest's gralloc asks for GL_RGB for its
+    // 16-bit windows (and for 24-bit ones, which are rare), and the host
+    // window surface of such a guest is 16-bit too. The GPU refuses to copy
+    // (glCopyTexSubImage2D, blitFromCurrentReadBuffer) a 16-bit surface into
+    // a 32-bit image with GL_INVALID_OPERATION, so every frame of a 16-bit
+    // window stayed black (card E5: Angry Birds, a GLES 1 game).
+    const uint32_t format = texInternalFormat == GL_RGB ? AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
+                                                        : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    cb->m_eglImage = nbBackTexture(p_display, cb->m_tex, p_width, p_height, format,
                                    (AHardwareBuffer**)&cb->m_nativeBuffer);
     if (!cb->m_eglImage) {
         fprintf(stderr, "ColorBuffer: cannot allocate a %dx%d hardware buffer\n", p_width, p_height);
@@ -201,7 +213,7 @@ ColorBuffer* ColorBuffer::create(EGLDisplay p_display,
     //
     s_gles2.glGenTextures(1, &cb->m_blitTex);
     s_gles2.glBindTexture(GL_TEXTURE_2D, cb->m_blitTex);
-    cb->m_blitEGLImage = nbBackTexture(p_display, cb->m_blitTex, p_width, p_height, hasAlpha,
+    cb->m_blitEGLImage = nbBackTexture(p_display, cb->m_blitTex, p_width, p_height, format,
                                        (AHardwareBuffer**)&cb->m_blitNativeBuffer);
     if (!cb->m_blitEGLImage) {
         fprintf(stderr, "ColorBuffer: cannot allocate a %dx%d hardware buffer\n", p_width, p_height);

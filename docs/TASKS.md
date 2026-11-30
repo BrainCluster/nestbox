@@ -140,9 +140,14 @@ After E5 (2026-11-30, the user's test with Angry Birds):
   32-bit process cannot point above 4 GiB, where a 64-bit peer's zone is.
   It now reads a 64-bit peer through `/proc/<pid>/mem` (`pread64` takes a
   64-bit offset). Gallery and the game start; `e5` 20/20.
-- Angry Birds runs in software mode (sideways: no rotation, display-input.md
-  section 8). In GPU mode it stays black: its GL thread and the renderer
-  wait on each other at a `glCompressedTexImage2D` (open).
+- Angry Birds runs in software and GPU mode (sideways: no rotation,
+  display-input.md section 8). In GPU mode it was black: its window is
+  RGB565, the renderer backed `GL_RGB` color buffers with 32-bit hardware
+  buffers, and the GPU refused each frame's copy from the 16-bit surface
+  (`glCopyTexSubImage2D`, `GL_INVALID_OPERATION`). `GL_RGB` buffers are
+  RGB565 now (renderer/README.md); this was also the README's "GLES 1
+  contexts stay black". Found by recording the GL streams and the
+  `-PnbGlErrors` build.
 - On the 7.1 ROM it fails earlier: its library has text relocations, and
   the phone refuses to make the code writable ("can't protect segments").
 
