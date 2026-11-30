@@ -134,6 +134,11 @@ object Library {
          * hidden. Root in the guest is not root on the phone.
          */
         val rootForApps: Boolean = false,
+        /**
+         * Name lookups of ad servers fail at once (network.md section 3.1):
+         * old games wait for their ad libraries' dead servers otherwise.
+         */
+        val blockAds: Boolean = true,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -191,6 +196,7 @@ object Library {
             clipboard = s.optBoolean("clipboard", true),
             microphone = s.optBoolean("microphone", false),
             rootForApps = s.optBoolean("su", false),
+            blockAds = s.optBoolean("blockAds", true),
         )
     }
 
@@ -224,7 +230,8 @@ object Library {
         j.put(
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
-                .put("microphone", settings.microphone).put("su", settings.rootForApps),
+                .put("microphone", settings.microphone).put("su", settings.rootForApps)
+                .put("blockAds", settings.blockAds),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

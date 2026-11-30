@@ -851,6 +851,7 @@ pub fn supervise(
     hwbinder: bool,
     compat: crate::profile::Compat,
     sdcard: Option<&Path>,
+    block_ads: bool,
 ) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
@@ -898,6 +899,7 @@ pub fn supervise(
         &dir.join("root"),
         compat.legacy_addrinfo,
         sdcard,
+        block_ads,
     )?;
     // SAFETY: plain syscalls with valid arguments; results are checked.
     let (sfd, child) = unsafe {

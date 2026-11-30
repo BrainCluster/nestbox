@@ -1,5 +1,6 @@
 //! Supervisor-side code: the guest's parent process and the binder broker.
 
+pub mod adhosts;
 #[cfg(target_os = "android")]
 pub mod audio;
 #[cfg(target_os = "android")]

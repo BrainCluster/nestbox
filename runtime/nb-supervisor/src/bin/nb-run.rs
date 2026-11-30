@@ -1,7 +1,7 @@
 //! Development launcher (cards U1 and U2).
 //!
 //!   nb-run extract <rootfs.tar> <container-dir> [--rom <rom.json>]
-//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su]
+//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su] [--block-ads]
 //!              [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
@@ -541,6 +541,7 @@ mod android {
         let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
         let mut gpu = false;
         let mut su = false;
+        let mut block_ads = false;
         let mut display = None;
         let mut i = 1;
         while i < sep {
@@ -561,6 +562,9 @@ mod android {
                 // Apps in the guest may use su (card R7): the ROM's su
                 // reads ro.boot.nestbox.su.
                 "--su" => su = true,
+                // Lookups of ad servers fail at once (the virtual phone's
+                // "Block ad servers" setting, network.md section 3.1).
+                "--block-ads" => block_ads = true,
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
                 "--boot" => boot = true,
@@ -643,6 +647,7 @@ mod android {
                 prof.bits & PROFILE_HWBINDER != 0,
                 rom.compat(),
                 sdcard.as_deref(),
+                block_ads,
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.

@@ -65,6 +65,28 @@ there ("No address associated with hostname"), so the framework never
 validated the network; `ping`, which uses `gethostbyname`, worked. Failed
 lookups are logged in `supervisor.log`.
 
+### 3.1 Ad servers (2026-11-30)
+
+With the virtual phone's **Block ad servers** setting (on by default;
+`blockAds` in `container.json`, settings-logs.md), `VmService` passes
+`--block-ads` to nb-run, and `getaddrinfo` and `gethostbyname` of a name
+in `nb-supervisor/src/adhosts.rs` (a domain or any name under it) fail as
+for a name that does not exist (`EAI_NONAME`), without asking the phone's
+resolver. `supervisor.log` says `ad server <name> blocked`. The list:
+about forty ad networks and ad analytics, old ones (YuMe, Greystripe,
+Burstly, appads, AdWhirl, Mobclix) and current ones (AdMob, DoubleClick,
+MoPub, AppLovin, Unity Ads); nothing an app needs to work.
+
+Why: old games carry ad libraries whose servers are gone. A name that no
+longer exists fails at once anyway; one that still resolves to a dead
+address costs a connection timeout per attempt (Cut the Rope's YuMe,
+`plg1.yumenetworks.com`: 16 s, retried with a growing pause). Refused, the
+attempt fails in about 60 ms. Measured on the reference phone with Cut
+the Rope, its loading screen takes 53 s to the menu either way: its ad
+requests run beside the loading. The loading itself is slow; not yet
+known why (neither side uses a whole core, and the guest composes 60
+frames a second).
+
 ## 4. `fwmarkd`
 
 Every guest `connect`, `accept` and network selection asks `fwmarkd` to mark

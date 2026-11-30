@@ -40,6 +40,11 @@ class SettingsTest {
             Library.updateContainer(dir, "Work phone", Library.Settings(gpu = false, clipboard = false), big)
             assertEquals(Library.Settings(gpu = false, clipboard = false), Library.settings(dir))
             assertEquals(big, Library.screen(dir))
+            // Ad servers are blocked unless the user turns it off.
+            assertTrue(Library.Settings().blockAds)
+            Library.updateContainer(dir, "Work phone", Library.Settings(blockAds = false), big)
+            assertEquals(Library.Settings(blockAds = false), Library.settings(dir))
+            Library.updateContainer(dir, "Work phone", Library.Settings(gpu = false, clipboard = false), big)
             val j = JSONObject(File(dir, "container.json").readText())
             assertEquals("Work phone", j.getString("name"))
             assertEquals("aosp", j.getString("rom"))

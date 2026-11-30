@@ -6,7 +6,9 @@
 //! supervisor serves its three client sockets instead. The shim sends a
 //! guest `connect` to `/dev/socket/{dnsproxyd,fwmarkd,netd}` here.
 //!
-//! - `dnsproxyd`: name lookups, answered with the phone's own resolver.
+//! - `dnsproxyd`: name lookups, answered with the phone's own resolver;
+//!   ad servers are not found when the virtual phone blocks them
+//!   (adhosts).
 //! - `fwmarkd`: asked on every guest `connect`, `accept` and network
 //!   selection to mark the socket; always answers success. All guest
 //!   traffic uses the phone's default network.
@@ -33,6 +35,8 @@ pub struct Listeners {
     guest_netd: PathBuf,
     log: PathBuf,
     legacy_addrinfo: bool,
+    /// Ad servers are not found (adhosts).
+    block_ads: bool,
     /// Android 5's vold stand-in (voldproto): its listener and the host
     /// directory of the SD card.
     vold: Option<(RawFd, PathBuf)>,
@@ -88,13 +92,15 @@ impl Listeners {
     /// `legacy_addrinfo`: the guest is Android 5 or older, which reads
     /// `getaddrinfo` answers in the old format (netproto::
     /// encode_addrinfo_legacy). `sdcard`: serve vold's clients too, with
-    /// this host directory as the SD card (voldproto).
+    /// this host directory as the SD card (voldproto). `block_ads`: ad
+    /// servers are not found (adhosts).
     pub fn bind(
         run: &Path,
         log_dir: &Path,
         guest_root: &Path,
         legacy_addrinfo: bool,
         sdcard: Option<&Path>,
+        block_ads: bool,
     ) -> Result<Listeners, String> {
         let netd_path = run.join("netd");
         let _ = std::fs::remove_file(&netd_path);
@@ -107,6 +113,7 @@ impl Listeners {
             guest_netd: guest_root.join("dev/socket/netd"),
             log,
             legacy_addrinfo,
+            block_ads,
             vold: match sdcard {
                 Some(dir) => Some((listen_stream(&run.join("vold"))?, dir.to_path_buf())),
                 None => {
@@ -129,6 +136,7 @@ impl Listeners {
     /// Serves all three on threads of their own, for the life of the process.
     pub fn serve(self) {
         LEGACY_ADDRINFO.store(self.legacy_addrinfo, Ordering::Relaxed);
+        BLOCK_ADS.store(self.block_ads, Ordering::Relaxed);
         let log = self.log.clone();
         spawn_acceptor(self.dnsproxyd, "nb-dnsproxyd", dnsproxy_conn);
         spawn_acceptor(self.fwmarkd, "nb-fwmarkd", fwmark_conn);
@@ -320,7 +328,27 @@ fn ip_bytes(a: &Answer) -> Option<&[u8]> {
     }
 }
 
+/// Lookups of ad servers fail as for a name that does not exist (the
+/// virtual phone's setting, adhosts).
+static BLOCK_ADS: AtomicBool = AtomicBool::new(false);
+
+/// The name a lookup asks for, if it is an ad server to refuse.
+fn blocked_name(args: &[String]) -> Option<&str> {
+    if !BLOCK_ADS.load(Ordering::Relaxed) {
+        return None;
+    }
+    let name = match args.first().map(String::as_str) {
+        Some("getaddrinfo") => args.get(1),
+        Some("gethostbyname") => args.get(2),
+        _ => None,
+    }?;
+    crate::adhosts::blocked(name).then_some(name.as_str())
+}
+
 fn dnsproxy_answer(args: &[String]) -> Vec<u8> {
+    if blocked_name(args).is_some() {
+        return failure(libc::EAI_NONAME);
+    }
     match args.first().map(String::as_str) {
         // getaddrinfo <host> <service> <flags> <family> <socktype> <protocol> <netid>
         Some("getaddrinfo") if args.len() >= 7 => {
@@ -451,10 +479,13 @@ impl From<std::net::SocketAddrV6> for SockAddrBytes {
 fn dnsproxy_conn(conn: OwnedFd) {
     let mut pending = Vec::new();
     while let Some(line) = read_message(&conn, &mut pending) {
-        let answer = dnsproxy_answer(&split_args(&line));
+        let args = split_args(&line);
+        let answer = dnsproxy_answer(&args);
         // Failed lookups into supervisor.log: the guest only sees "no
         // address" whatever went wrong.
-        if !answer.starts_with(b"222") {
+        if let Some(name) = blocked_name(&args) {
+            eprintln!("nb-run: dnsproxyd: ad server {name} blocked");
+        } else if !answer.starts_with(b"222") {
             eprintln!("nb-run: dnsproxyd: {line:?} failed");
         }
         if !send_all(&conn, &answer) {

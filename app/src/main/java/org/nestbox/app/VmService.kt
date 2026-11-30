@@ -345,6 +345,7 @@ class VmService : Service() {
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"
+        if (Library.settings(dir).blockAds) command += "--block-ads"
         // Debuggable builds: every binder transaction into supervisor.log
         // when the container has a `trace-binder` file (nb.py guest boot
         // --gpu --trace-binder).

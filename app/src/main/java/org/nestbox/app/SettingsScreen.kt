@@ -50,8 +50,11 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
     var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
     var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
+    var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
-    val settings = Library.Settings(gpu = gpu, clipboard = clipboard, microphone = microphone, rootForApps = rootForApps)
+    val settings = Library.Settings(
+        gpu = gpu, clipboard = clipboard, microphone = microphone, rootForApps = rootForApps, blockAds = blockAds,
+    )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
     Column(
@@ -88,6 +91,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 "It gives no access to this phone. Off: su is hidden.",
             rootForApps, "settings-root",
         ) { rootForApps = it }
+        SwitchRow(
+            "Block ad servers",
+            "Apps in the virtual phone cannot reach known ad servers. Old games load faster: they no longer " +
+                "wait for ad servers that are gone. Off: apps reach them as on a phone.",
+            blockAds, "settings-block-ads",
+        ) { blockAds = it }
         // Android lays its apps out again for a new size; nothing is lost.
         ScreenChoice(screen, state.hostScreen) { screen = it }
         if (state.running) {
