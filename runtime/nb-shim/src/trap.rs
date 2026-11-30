@@ -77,6 +77,7 @@ const TRAPS_A64: &[u32] = &[
     a64::SETGROUPS,
     a64::RT_SIGACTION,
     a64::RT_SIGPROCMASK,
+    a64::SIGALTSTACK,
     a64::SECCOMP,
     a64::BRK,
     a64::MOUNT,
@@ -182,6 +183,7 @@ const TRAPS_A32: &[u32] = &[
     // small for rt_sigaction); it must not replace the SIGSYS handler either.
     a32::SIGACTION,
     a32::RT_SIGPROCMASK,
+    a32::SIGALTSTACK,
     a32::SECCOMP,
     a32::BRK,
     a32::MOUNT,
@@ -906,6 +908,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             #[cfg(target_arch = "arm")]
             nr::SIGACTION => old_sigaction(a),
             nr::RT_SIGPROCMASK => rt_sigprocmask(a, uc),
+            nr::SIGALTSTACK => sigaltstack(a),
             nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, true),
             nr::PPOLL => with_clean_mask(n, a, 3, true),
             nr::PSELECT6 => pselect6(a),
@@ -1253,6 +1256,140 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         b[1] = &copy as *const KSigaction as usize;
         raw(nr::RT_SIGACTION as usize, &b)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Alternate signal stacks (card E5): a guest's is replaced with a larger one.
+//
+// A guest signal handler on its alternate stack that makes a trapped syscall
+// gets a second signal frame (SIGSYS) on the same stack, which a real phone
+// never has. An arm64 frame is about 4.6 KiB (more with SVE), and Android 5's
+// bionic gives each thread 8 KiB (SIGSTKSZ; 16 KiB from Android 6): the
+// kernel could not push the SIGSYS frame and killed the process with
+// SIGSEGV. That turned every crash handler's re-raised SIGPIPE or SIGABRT
+// into exit 139. The shim's own work already runs on its pool stacks.
+// ---------------------------------------------------------------------------
+
+/// Stacks smaller than this are replaced.
+const ALT_MIN: usize = 64 * 1024;
+/// The replacement's usable size. Odd on purpose: it marks a stack as the
+/// shim's (no guest uses it), so the header page can be found again.
+const ALT_SIZE: usize = 64 * 1024 - 8;
+/// A page in front of the replacement, with the guest's own stack.
+const ALT_HDR: usize = 4096;
+const ALT_MAP: usize = ALT_HDR + 64 * 1024;
+const ALT_MAGIC: usize = 0x4e42_4153; // "NBAS"
+const SS_DISABLE: i32 = 2;
+
+/// The kernel's `stack_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct StackT {
+    sp: usize,
+    flags: i32,
+    size: usize,
+}
+
+/// The header page: what the guest asked for.
+#[repr(C)]
+struct AltHdr {
+    magic: usize,
+    sp: usize,
+    size: usize,
+}
+
+/// The header of the shim's stack `s` is, if it is one.
+fn alt_hdr(s: &StackT) -> Option<*mut AltHdr> {
+    if s.flags & SS_DISABLE != 0 || s.size != ALT_SIZE || s.sp < ALT_HDR {
+        return None;
+    }
+    let h = (s.sp - ALT_HDR) as *mut AltHdr;
+    // SAFETY: a stack of exactly ALT_SIZE is one of ours, with its header
+    // page mapped right below it.
+    (unsafe { (*h).magic } == ALT_MAGIC).then_some(h)
+}
+
+fn alt_free(h: *mut AltHdr) {
+    // SAFETY: the mapping alt_hdr found, no longer the thread's stack.
+    unsafe { sys!(nr::MUNMAP, h as usize, ALT_MAP) };
+}
+
+/// # Safety
+/// Pointers in `a` follow the `sigaltstack` contract.
+unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
+    let new = a[0] as *const StackT;
+    let old = a[1] as *mut StackT;
+    let mut cur = StackT::default();
+    // SAFETY: valid out pointer.
+    let r = unsafe { sys!(nr::SIGALTSTACK, 0, &mut cur as *mut StackT) };
+    if is_err(r) {
+        return r;
+    }
+    let cur_hdr = alt_hdr(&cur);
+    // The guest's own values, with the kernel's flags (SS_ONSTACK is about
+    // where the thread runs, which the kernel knows).
+    let mut report = cur;
+    if let Some(h) = cur_hdr {
+        // SAFETY: our header page.
+        unsafe {
+            report.sp = (*h).sp;
+            report.size = (*h).size;
+        }
+    }
+    if !new.is_null() {
+        // SAFETY: caller contract.
+        let n = unsafe { new.read_unaligned() };
+        let mut set = n;
+        let mut mine = None;
+        if n.flags & SS_DISABLE == 0 && n.size < ALT_MIN {
+            // SAFETY: fresh anonymous mapping.
+            let m = unsafe {
+                mmap(
+                    0,
+                    ALT_MAP,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
+            if !is_err(m) {
+                let h = m as usize as *mut AltHdr;
+                // SAFETY: the new mapping's first page.
+                unsafe {
+                    h.write(AltHdr {
+                        magic: ALT_MAGIC,
+                        sp: n.sp,
+                        size: n.size,
+                    })
+                };
+                set = StackT {
+                    sp: m as usize + ALT_HDR,
+                    flags: n.flags,
+                    size: ALT_SIZE,
+                };
+                mine = Some(h);
+            }
+        }
+        // SAFETY: valid stack_t.
+        let r = unsafe { sys!(nr::SIGALTSTACK, &set as *const StackT, 0) };
+        if is_err(r) {
+            if let Some(h) = mine {
+                alt_free(h);
+            }
+            return r;
+        }
+        // The previous replacement is no longer the thread's stack (the
+        // kernel refuses a change while the thread runs on it).
+        if let Some(h) = cur_hdr {
+            alt_free(h);
+        }
+    }
+    if !old.is_null() {
+        // SAFETY: caller contract.
+        unsafe { old.write_unaligned(report) };
+    }
+    0
 }
 
 /// The kernel's `struct old_sigaction` (arm32): a one-word signal mask.

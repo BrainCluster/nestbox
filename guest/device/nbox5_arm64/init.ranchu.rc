@@ -1,0 +1,37 @@
+# Nestbox's Android 5.1 virtual phone (nbox5_arm64, card E5). The SDK
+# image's init.ranchu.rc without its block devices, debugfs, emulator
+# setup script, qemu-props, console logcat and FUSE daemon: Nestbox serves
+# the emulator's devices itself, and its vold stand-in reports the SD card
+# as mounted, with the container's storage bound at both paths below
+# (container-layout.md section 2.5).
+
+on init
+    mkdir /mnt/media_rw/sdcard 0700 media_rw media_rw
+    mkdir /storage/sdcard 0555 root root
+
+    export EXTERNAL_STORAGE /storage/sdcard
+
+    # Legacy paths
+    symlink /storage/sdcard /sdcard
+    symlink /storage/sdcard /mnt/sdcard
+
+    symlink /dev/goldfish_pipe /dev/android_pipe
+    symlink /dev/goldfish_pipe /dev/qemu_pipe
+
+on fs
+    mount_all /fstab.ranchu
+
+on boot
+    # No radio daemon.
+    setprop ro.radio.noril yes
+    setprop ro.hwui.texture_cache_size 72
+    setprop ro.hwui.layer_cache_size 48
+    setprop ro.hwui.r_buffer_cache_size 8
+    setprop ro.hwui.path_cache_size 32
+    setprop ro.hwui.gradient_cache_size 1
+    setprop ro.hwui.drop_shadow_cache_size 6
+    setprop ro.hwui.texture_cache_flushrate 0.4
+    setprop ro.hwui.text_small_cache_width 1024
+    setprop ro.hwui.text_small_cache_height 1024
+    setprop ro.hwui.text_large_cache_width 2048
+    setprop ro.hwui.text_large_cache_height 1024

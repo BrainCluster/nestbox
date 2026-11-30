@@ -965,6 +965,10 @@ def cmd_guest_additionstest(_args) -> int:
           guest_sh("ls -l /system/media/bootanimation.zip").startswith("-rw"))
     fav = guest_sh("content query --uri content://com.android.launcher3.settings/favorites "
                    "--projection container:intent 2>&1")
+    if "container=" not in fav:
+        # Android 5.1's ROM has Launcher2 (card E5).
+        fav = guest_sh("content query --uri content://com.android.launcher2.settings/favorites "
+                       "--projection container:intent 2>&1")
     hotseat = [ln for ln in fav.splitlines() if "container=-101" in ln]
     print(f"# hotseat: {len(hotseat)} icons")
     check("the home screen has Nestbox's hotseat (Settings, no Phone)",

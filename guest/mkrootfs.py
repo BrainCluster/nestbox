@@ -54,10 +54,13 @@ def walk(top, prefix):
     return out
 
 
-def fs_config(tool, product_out, entries):
+def fs_config(tool, product_out, entries, api):
     """fs_config's (uid, gid, mode) for each (guest path, is_dir)."""
     query = "".join(p + ("/" if d else "") + "\n" for p, d in entries)
-    res = subprocess.run([tool, "-D", product_out], input=query.encode(),
+    # The product's own config files (-D) came with Android 7.0; before,
+    # the table is compiled into the tool (Android 5.1, card E5).
+    args = [tool, "-D", product_out] if api >= 24 else [tool]
+    res = subprocess.run(args, input=query.encode(),
                          stdout=subprocess.PIPE, check=True)
     lines = res.stdout.decode().splitlines()
     if len(lines) != len(entries):
@@ -96,7 +99,7 @@ def main():
 
     # Links too: system.img gives them fs_config's owner and group.
     queries = [(g, stat.S_ISDIR(os.lstat(h).st_mode)) for g, h in paths]
-    meta = fs_config(tool, product_out, queries)
+    meta = fs_config(tool, product_out, queries, int(props["ro.build.version.sdk"]))
 
     os.makedirs(out_dir, exist_ok=True)
     tar_path = os.path.join(out_dir, "rootfs.tar")

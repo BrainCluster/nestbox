@@ -1,0 +1,5 @@
+# Nestbox: nothing to mount, the container's files are the whole file
+# system. init's mount_all still needs one entry that mounts: after a
+# successful one it imports /system/etc/init and starts the main services
+# ("nonencrypted"). Nestbox binds its own copy of this file over it.
+tmpfs   /mnt/nbox   tmpfs   defaults   defaults

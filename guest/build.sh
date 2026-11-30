@@ -2,16 +2,18 @@
 # Builds the guest ROM from AOSP (cards R1-R3). Runs on an Ubuntu 18.04
 # machine, container or pod with about 300 GB of disk (docs/specs/rom-build.md).
 #
-#   guest/build.sh setup          as root, once: packages, OpenJDK 8, repo, build user
+#   guest/build.sh setup          as root, once: packages, OpenJDK 8 (and 7
+#                                 for Android 5), repo, build user
 #   guest/build.sh sync           AOSP $AOSP_TAG into $AOSP (shallow, about 30 GB
-#                                 for 7.1; android-9.0.0_r61 for Android 9, card E9)
+#                                 for 7.1; android-9.0.0_r61 for Android 9, card E9;
+#                                 android-5.1.1_r38 for Android 5.1, card E5)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # For a stock target (aosp_*: card R1, and E9's first step) build makes the
-# tree as it is. For Nestbox's own (nbox_*) it first copies Nestbox's device tree (guest/device next to this
+# tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
@@ -28,6 +30,8 @@ JOBS=${JOBS:-$(nproc)}
 # Parallel downloads; the source server rate-limits more.
 SYNC_JOBS=${SYNC_JOBS:-8}
 BUILD_USER=build
+JDK7=/opt/jdk7
+JDK7_URL=https://cdn.azul.com/zulu/bin/zulu7.56.0.11-ca-jdk7.0.352-linux_x64.tar.gz
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Android 7.1's prebuilt flex and bison abort in other locales.
@@ -41,18 +45,27 @@ setup() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     # The packages AOSP lists for Ubuntu 18.04, plus OpenJDK 8 (7.1's Jack
-    # compiler), Python 2 (7.1's build scripts) and 3.8 (the repo tool).
+    # compiler), Python 2 (7.1's build scripts), 3.8 (the repo tool) and gperf
+    # (5.1's WebView).
     apt-get install -y --no-install-recommends \
         git-core gnupg flex bison build-essential zip unzip curl ca-certificates \
         zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 libncurses5 \
         lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev \
         libxml2-utils xsltproc fontconfig openjdk-8-jdk python python3.8 \
-        rsync bc ccache zstd m4 lzop schedtool procps file less sudo locales
+        rsync bc ccache zstd m4 lzop schedtool procps file less sudo locales \
+        gperf
     # Jack talks to its server over TLSv1, which some OpenJDK 8 updates
     # disable ("Communication error with Jack server (35)"). The setting can
     # span several lines.
     sed -i -E '/^jdk\.tls\.disabledAlgorithms=/,/[^\\]$/ s/TLSv1(\.1)?, ?//g' \
         /etc/java-8-openjdk/security/java.security
+    # Android 5's build insists on Java 7 (card E5), which Ubuntu 18.04
+    # does not package: Azul's OpenJDK 7 build, used by build() for 5.x trees.
+    if [ ! -x "$JDK7/bin/javac" ]; then
+        mkdir -p "$JDK7"
+        curl -fsSL "$JDK7_URL" | tar -xz -C "$JDK7" --strip-components=1
+        "$JDK7/bin/javac" -version
+    fi
     curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
     chmod 755 /usr/local/bin/repo
     id "$BUILD_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$BUILD_USER"
@@ -112,8 +125,16 @@ build() {
     case "$target" in
         nbox_*) nestbox_tree ;;
         nbox9_*) nestbox9_tree ;;
+        nbox5_*) nestbox5_tree ;;
     esac
     cd "$AOSP"
+    # Android 5 wants Java 7 (setup installs it).
+    case "$(cat .nestbox-tag 2>/dev/null)" in
+        android-5.*)
+            export PATH=$JDK7/bin:$PATH JAVA_HOME=$JDK7
+            python3.8 "$HERE/patches/build_core/java7.py" "$AOSP/build"
+            python3.8 "$HERE/patches/build_core/host_as.py" "$AOSP/build" ;;
+    esac
     # ccache: in the tree's prebuilts up to Android 9.
     local ccache=prebuilts/misc/linux-x86/ccache/ccache
     if [ -x "$ccache" ]; then
@@ -136,6 +157,10 @@ build() {
     if [ "${INSTALLCLEAN:-0}" = 1 ]; then
         make installclean
     fi
+    # A fresh build.prop, so every build has its own date: the ROM's
+    # version comes from it (rom pack), and the app replaces an installed
+    # ROM only with a later one. Android 5.1 kept the first build's.
+    rm -f "$AOSP/out/target/product/"*/system/build.prop
     make -j"$JOBS" droid fs_config
     echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
 }
@@ -163,6 +188,30 @@ nestbox9_tree() {
     bootanimation nbox9_arm64
     guest_net
     patches9
+}
+
+# Nestbox's Android 5.1 device tree, network app and patches (card E5).
+nestbox5_tree() {
+    device_tree nbox5_arm64
+    bootanimation nbox5_arm64
+    guest_net
+    patches5
+}
+
+# Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the
+# same list, some wrappers under older names), su (R7; the mode table is a
+# header in 5.1) and the host clipboard link (R7; applies unchanged).
+patches5() {
+    local bionic=$AOSP/bionic
+    git -C "$bionic" checkout -q -- libc/arch-arm64/syscalls libc/arch-arm/syscalls
+    rm -f "$bionic"/libc/arch-arm64/syscalls/__nb_svc.S "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
+    python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
+    git -C "$AOSP/frameworks/base" checkout -q -- \
+        services/core/java/com/android/server/clipboard/ClipboardService.java
+    python3.8 "$HERE/patches/frameworks_base/clipboard.py" "$AOSP/frameworks/base"
+    git -C "$AOSP/system/extras" checkout -q -- su/su.c
+    git -C "$AOSP/system/core" checkout -q -- include/private/android_filesystem_config.h
+    python3.8 "$HERE/patches/system/su.py" "$AOSP"
 }
 
 # Android 9's versions of the 7.1 patches: the libc fast path (R4) and su
@@ -197,6 +246,11 @@ guest_net() {
         "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml"
     grep -q 'package="org.nestbox.guest.net"' "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml" \
         || die "NestboxNet manifest patch did not apply"
+    # Android 5's aapt does not know the direct-boot attribute (Android 7).
+    case "$(cat "$AOSP/.nestbox-tag" 2>/dev/null)" in
+        android-5.*) sed -i '/android:directBootAware=/d' \
+            "$AOSP/packages/apps/NestboxNet/src/main/AndroidManifest.xml" ;;
+    esac
 }
 
 package() {

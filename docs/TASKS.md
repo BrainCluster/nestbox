@@ -65,7 +65,7 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
-### M7 in progress (2026-11-30): Android 5.1 (E5 started)
+### M7 in progress (2026-11-30): Android 5.1 (E5 done)
 
 **E5, Android 5.1 (Google's emulator image, `arm64-v8a-22_r02`, 5.1.1,
 64-bit only):** `nb.py rootfs fetch 22`, `guest setup --rootfs 22`
@@ -95,17 +95,42 @@ toolbox has no sed, head, tail, printf or pidof), `installtest` 6/6,
   pipes into head or tail. `nb.py rootfs fetch` unpacked a new image over
   the previous one's files (one folder per image now).
 
-Open for E5:
-- Nestbox's own Android 5.1 ROM (R1–R3, R7 steps on a pod).
-- A program writing into a pipe whose reader has gone dies of SIGSEGV
-  (exit 139) instead of SIGPIPE; seen with `ls -lR /system | true`.
-  Probably the linker's debuggerd handler, which covers SIGPIPE in 5.1.
-- `ls -l /system/xbin` shows `su` but cannot `lstat` it (the file that
-  hides it is missing); check whether 7.1 is the same.
-- A look at the screen on the phone (the phone was locked).
-- Fresh 7.1 containers probably have the same installd migration of
-  `/data/media` on their first boot (no `.layout_version` in the image
-  either); the shared folder's link is remade on the next start.
+Then (2026-11-30, second part):
+- **Screen checked on the phone** (GPU mode): Launcher2 with its first-run
+  hints, the app drawer opens on a tap, every app listed.
+- **Signals:** a guest handler on its alternate stack that makes a trapped
+  syscall needs a second signal frame there (SIGSYS). 5.1's bionic gives
+  threads 8 KiB, less than two arm64 frames: the kernel killed the process
+  with SIGSEGV, so the crash handler's re-raised SIGPIPE or SIGABRT became
+  exit 139 (`ls -lR /system | true`). The shim now traps `sigaltstack` and
+  replaces stacks under 64 KiB with its own (syscalls.md section 10), for
+  every version: SIGPIPE exits 141, SIGABRT 134.
+- Fresh 7.1 containers keep the shared folder's link on their first boot
+  (installd writes `.layout_version` 3 without moving `/data/media`): not
+  an issue.
+- `ls -l /system/xbin` lists the hidden `su` but cannot `lstat` it, in
+  every version: hiding binds it to a missing file, and directory listings
+  are not filtered (that would trap every `getdents64`). Accepted.
+- **Nestbox's own Android 5.1 ROM** (rom-build.md section 9):
+  `nbox5_arm64-userdebug` from `android-5.1.1_r38`, package
+  `nbox-5-1-arm64` (231 MiB, arm64 and arm32). `e5` 20/20 in GPU and
+  software mode, `additionstest` 7/7, `installtest` 6/6, `audiotest` 13/13
+  (Nestbox's HAL, test tone heard at 999 Hz), `rom test` passes (import,
+  create, boot, delete through the app). `guest/build.sh` builds 5.x trees
+  with Azul's OpenJDK 7 and two build-system patches
+  (`guest/patches/build_core`). The 7.1 patches are in: libc fast path
+  (97.5% of shim calls without a trap), `su` (`additionstest` 8/8 with
+  `--su`), the host clipboard (`keytest` 5/5, after a settings overlay took
+  the guest's lock screen away).
+- Regression on the reference phone after the `sigaltstack` change: m4
+  17/17, m2 13/13, installtest 6/6, additionstest 7/7, audiotest 11/11, m5
+  10/10, VmJobsTest for three ROMs, e9 31/31, e5 20/20, no leftovers.
+
+- Own ROM's screen checked on the phone (GPU mode): Launcher2 with
+  Nestbox's hotseat (Browser, Gallery, all apps, Downloads, Settings);
+  Settings opens from it and lists no Wi-Fi, Bluetooth or mobile network.
+
+E5 is done.
 
 ### M7 (2026-11-28): Android 9 (B11 and E9 done, 2026-11-29)
 
@@ -1066,7 +1091,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E9 — Android 9** `[L]` — **Done 2026-11-29.** *Google's image boots (2026-11-28) and Nestbox's own ROM `nbox9_arm64` is built, imported, tested and checked on screen (2026-11-29, rom-build.md section 8). Follow-ups: an intermittent first-boot system_server crash (watched, see the M7 entry), software rendering (card G15). See the M7 entry at the top* — hwbinder and vndbinder contexts in broker and shim; binderized HAL services; `linker` namespaces config; netd over binder (`INetd` stub service).
 
-**E5 — Android 5.1** `[L]` — *Started 2026-11-30: Google's image boots with network, storage, sound and app installs (see the M7 entry at the top); open: Nestbox's own 5.1 ROM* — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
+**E5 — Android 5.1** `[L]` — *2026-11-30: Google's image and Nestbox's own 5.1 ROM (`nbox-5-1-arm64`) boot with network, storage, sound and app installs (see the M7 entry at the top); done* — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 
 **E4 — Android 4.4** `[L]` — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 

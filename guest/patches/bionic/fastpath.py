@@ -64,6 +64,20 @@ CALL_ARM = """\
 """
 
 
+# Android 5.1's names for the same wrappers (card E5): libc's own checking
+# wrappers came later, so these calls had public names; statfs was
+# statfs64 on arm64.
+OLDER_NAMES = {
+    "___close": "close",
+    "___faccessat": "faccessat",
+    "___fchmod": "fchmod",
+    "___fchmodat": "fchmodat",
+    "___fgetxattr": "fgetxattr",
+    "___fsetxattr": "fsetxattr",
+    "__statfs": "statfs64",
+}
+
+
 def patch(bionic, arch, names, trap_re, call):
     here = os.path.dirname(os.path.abspath(__file__))
     sysdir = os.path.join(bionic, "libc", "arch-" + arch, "syscalls")
@@ -73,6 +87,8 @@ def patch(bionic, arch, names, trap_re, call):
     shutil.copyfile(os.path.join(here, "__nb_svc_%s.S" % arch), helper)
     for name in names:
         path = os.path.join(sysdir, name + ".S")
+        if not os.path.exists(path) and name in OLDER_NAMES:
+            path = os.path.join(sysdir, OLDER_NAMES[name] + ".S")
         with open(path) as f:
             text = f.read()
         new, n = re.subn(trap_re, call, text)

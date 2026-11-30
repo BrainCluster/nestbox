@@ -1,0 +1,1 @@
+add_lunch_combo nbox5_arm64-userdebug

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nestbox's Android 5.1 virtual phone (card E5): what the emulator
+     overlays give the 7.1 and 9 ROMs. No lock screen (the guest is the
+     user's app, behind the phone's own lock), and the screen stays on
+     while plugged in: Nestbox's guest is always on AC (container-layout.md
+     section 2.3), and its screen did not wake on touch after sleeping. -->
+<resources>
+    <bool name="def_lockscreen_disabled">true</bool>
+    <bool name="def_stay_on_while_plugged_in">true</bool>
+</resources>

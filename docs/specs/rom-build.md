@@ -378,3 +378,61 @@ the next build:
 `e9` now has 31 checks, among them that no service restarts. Google's
 image has the same DHCP client loop (`dhcpclient_def` on the emulator's
 `eth0`); nb-run hides `/vendor/bin/init.ranchu-net.sh`, which starts it.
+
+## 9. Android 5.1: `nbox5_arm64` (card E5)
+
+Built on 2026-11-30 on a new RunPod CPU pod (32 vCPU, 64 GB, 300 GB):
+`AOSP_TAG=android-5.1.1_r38 guest/build.sh sync` (19 GB, minutes), then
+`guest/build.sh build nbox5_arm64-userdebug` (39 min from scratch, 24 min
+after an overlay change) and `guest/build.sh package nbox5_arm64`.
+
+Android 5.1 on the same Ubuntu 18.04 setup needed:
+
+- **Java 7.** Ubuntu 18.04 does not package it: `setup` installs Azul's
+  OpenJDK 7 build (Zulu 7) in `/opt/jdk7`, and `build` puts it first in
+  `PATH` for trees whose `.nestbox-tag` is `android-5.*`. 5.1's version
+  check wants `java version "1.7`, which current OpenJDK 7 builds print as
+  `openjdk version`: `guest/patches/build_core/java7.py` accepts both.
+- **The host assembler.** 5.1's host clang runs with `-no-integrated-as`
+  and so used Ubuntu's binutils 2.30, whose relaxed GOT relocations the
+  tree's 2011 prebuilt linker rejects ("unsupported reloc 43").
+  `guest/patches/build_core/host_as.py` points clang at the prebuilt
+  toolchain's own assembler (`-B`), as its linker flags already did.
+- **gperf** (5.1's WebView), now in `setup`'s packages.
+- (The patches folder is `build_core`, not `build`: the source archive for
+  the pod excludes every `build` directory.)
+
+A stock `aosp_arm64-eng` build got past both build errors and was then
+stopped: Google's 5.1 image already serves as the stock reference.
+
+The device (`guest/device/nbox5_arm64`):
+
+| | `aosp_arm64` (Android 5.1) | `nbox5_arm64` |
+|---|---|---|
+| Board | `generic_arm64` (no vendor partition, no `*.ranchu` HALs in 5.1's tree) | the same (included), system 1.5 GiB, `TARGET_BOARD_PLATFORM := goldfish`: libhardware tries `ro.board.platform` after `ro.hardware` (ranchu, Nestbox's name for every ROM), so the goldfish HALs load |
+| Product | `emulator.mk` with `aosp_base_telephony` | `aosp_base`; the GL libraries, `gralloc.goldfish` and `gralloc.default` (gralloc.goldfish loads it itself without a GPU), lights, GPS, power, vibrator; no sensors, camera, qemud or setup script |
+| Storage | an SD card through vold and FUSE | the same paths (`/storage/sdcard`, `/mnt/media_rw/sdcard`, `EXTERNAL_STORAGE`) in the device's own `init.ranchu.rc`, without the FUSE daemon: Nestbox's vold stand-in reports the card mounted and binds the container's storage at both (container-layout.md section 2.5) |
+| Sound | goldfish `/dev/eac` HAL | Nestbox's HAL (the 7.1 source, built with `-std=gnu99` and without `get_capture_position`, which 5.1's HAL interface lacks) |
+| Additions (section 7) | none | NestboxNet (the build drops `android:directBootAware` from its manifest for 5.x trees: 5.1's aapt does not know it), the boot animation, the framework overlay, and a Launcher2 overlay (`default_workspace.xml`): 5.1's home screen is Launcher2, as in the SDK image, with Nestbox's hotseat (Browser, Gallery, all apps, Downloads, Settings) |
+| Patches | none | all three of 7.1's (`patches5` in `build.sh`): the fast path (`fastpath.py` finds six wrappers under 5.1's names, `close.S` for 7.1's `___close.S`, and `statfs64` for `__statfs` on arm64; 97.5% of shim calls without a trap), `su` (`su.py` takes 5.1's `myuid` check and its mode table in `include/private/android_filesystem_config.h`), the host clipboard link (applies unchanged) |
+| Settings | `generic` overlays | a SettingsProvider overlay: no lock screen, and the screen stays on while plugged in (what the emulator overlays give 7.1 and 9; the guest's lock screen took the keyboard's input) |
+
+`build.sh` deletes `system/build.prop` before each build: 5.1 kept the
+first build's, so later packages had the same version and the app refused
+them ("already installed, and the package's build is not later").
+
+`mkrootfs.py`: 5.1's `fs_config` has no `-D` (the product's own config
+files came with Android 7.0; the table is compiled in), so it is called
+without it below API 24. `nb.py rom pack --from-build build/nbox5` names
+the package `nbox-5-1-arm64`, "Android 5.1.1 (Nestbox)"; `guest setup
+--rootfs nbox-22` takes API 22's profile.
+
+Result: 1,351 files, the package 231 MiB, arm64 with arm32 as second ABI
+(both zygotes run; Google's 5.1 image is 64-bit only). `guest test e5`
+20/20 in GPU and software mode, `additionstest` 7/7 (it reads Launcher2's
+favourites when Launcher3 has none), `installtest` 6/6, `audiotest` 13/13
+with the test tone (heard at 999 Hz at 48 kHz mono and 16 kHz stereo),
+`keytest` 5/5, `additionstest` 8/8 after a `--su` boot (an app's uid
+becomes root);
+`nb.py rom test build/roms/nbox-5-1-arm64.nbrom` passes (`RomImportTest`,
+`VmJobsTest`).

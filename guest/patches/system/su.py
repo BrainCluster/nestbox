@@ -11,48 +11,63 @@ shell use it, and fs_config makes it 04750 root:shell. Here:
   the set-user-ID bit on exec (syscalls.md section 5).
 
 Usage: su.py AOSP (clean checkouts of both files: .c in Android 7.1, .cpp
-in Android 9).
+in Android 9; in Android 5.1 the mode table is a header, card E5).
 """
 import sys
 from pathlib import Path
 
-EDITS = {
-    "system/extras/su/su.c": [
-        ("#include <private/android_filesystem_config.h>\n",
-         "#include <private/android_filesystem_config.h>\n"
-         "#include <sys/system_properties.h>\n"
-         "\n"
-         "/* Nestbox (card R7): apps may use su when the user allowed it. */\n"
-         "static int nestbox_su_allowed(void) {\n"
-         "    char v[PROP_VALUE_MAX] = \"\";\n"
-         "    __system_property_get(\"ro.boot.nestbox.su\", v);\n"
-         "    return strcmp(v, \"1\") == 0;\n"
-         "}\n"),
-        ("    if (current_uid != AID_ROOT && current_uid != AID_SHELL) error(1, 0, \"not allowed\");\n",
-         "    if (current_uid != AID_ROOT && current_uid != AID_SHELL && !nestbox_su_allowed())\n"
-         "        error(1, 0, \"not allowed\");\n"),
-    ],
-    "system/core/libcutils/fs_config.c": [
-        ('    { 04750, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n',
-         '    { 06755, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n'),
-    ],
-}
+ALLOWED = (
+    "#include <private/android_filesystem_config.h>\n"
+    "#include <sys/system_properties.h>\n"
+    "\n"
+    "/* Nestbox (card R7): apps may use su when the user allowed it. */\n"
+    "static int nestbox_su_allowed(void) {\n"
+    "    char v[PROP_VALUE_MAX] = \"\";\n"
+    "    __system_property_get(\"ro.boot.nestbox.su\", v);\n"
+    "    return strcmp(v, \"1\") == 0;\n"
+    "}\n"
+)
+
+# Per file: the places it may be (first found wins), and the edits; each
+# edit is a list of (old, new) alternatives, one of which must match once.
+EDITS = [
+    (["system/extras/su/su.c", "system/extras/su/su.cpp"], [
+        [("#include <private/android_filesystem_config.h>\n", ALLOWED)],
+        [
+            # Android 7.1 and 9
+            ("    if (current_uid != AID_ROOT && current_uid != AID_SHELL) error(1, 0, \"not allowed\");\n",
+             "    if (current_uid != AID_ROOT && current_uid != AID_SHELL && !nestbox_su_allowed())\n"
+             "        error(1, 0, \"not allowed\");\n"),
+            # Android 5.1
+            ("    if (myuid != AID_ROOT && myuid != AID_SHELL) {\n",
+             "    if (myuid != AID_ROOT && myuid != AID_SHELL && !nestbox_su_allowed()) {\n"),
+        ],
+    ]),
+    (["system/core/libcutils/fs_config.c", "system/core/libcutils/fs_config.cpp",
+      "system/core/include/private/android_filesystem_config.h"], [
+        [('    { 04750, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n',
+          '    { 06755, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n')],
+    ]),
+]
 
 
 def main() -> None:
     aosp = Path(sys.argv[1])
-    for rel, edits in EDITS.items():
-        f = aosp / rel
-        # Android 9 has the same code in C++ files (su.cpp, fs_config.cpp).
-        if not f.exists():
-            f = aosp / (rel + "pp")
+    for places, edits in EDITS:
+        found = [aosp / p for p in places if (aosp / p).exists()]
+        if not found:
+            sys.exit(f"su.py: none of {places} exists")
+        f = found[0]
         s = f.read_text(encoding="utf-8")
-        for old, new in edits:
-            if s.count(old) != 1:
-                sys.exit(f"su.py: expected text not found once in {rel}: {old[:60]!r}")
-            s = s.replace(old, new)
+        for alternatives in edits:
+            for old, new in alternatives:
+                if s.count(old) == 1:
+                    s = s.replace(old, new)
+                    break
+            else:
+                sys.exit(f"su.py: expected text not found once in {f}: {alternatives[0][0][:60]!r}")
         f.write_text(s, encoding="utf-8")
-        print(f"su.py: patched {rel}")
+        print(f"su.py: patched {f.relative_to(aosp)}")
 
 
 if __name__ == "__main__":
