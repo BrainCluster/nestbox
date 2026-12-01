@@ -145,15 +145,26 @@ pub fn encode_hostent(name: &[u8], family: i32, addrs: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+/// The guest's interface as `interface getcfg` describes it (network.md:
+/// every Nestbox guest has this one).
+pub const ETH0_CFG: &str = "52:54:00:12:34:56 10.0.2.15 24 up broadcast running multicast";
+
 /// The answer to one netd command (without the sequence number): a list of
 /// (code, text) lines, the last one final.
-pub fn netd_answer(args: &[String]) -> Vec<(u32, String)> {
+///
+/// `eth0`: the guest's framework finds its network through netd's
+/// interface list (Android 4.4's Ethernet tracker, card E4): `lo` and
+/// `eth0` are listed and `eth0` has its configuration. Otherwise netd has
+/// no interfaces: from Android 5 on NestboxNet registers the network, and
+/// the framework's own Ethernet service would run DHCP on a listed eth0.
+pub fn netd_answer(args: &[String], eth0: bool) -> Vec<(u32, String)> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = |text: &str| vec![(200, text.to_string())];
     match a.as_slice() {
         // Queries whose callers check the answer's code.
         ["ipfwd", "status", ..] => vec![(211, "Forwarding disabled".into())],
         ["tether", "status", ..] => vec![(210, "Tethering services stopped".into())],
+        ["interface", "getcfg", "eth0", ..] if eth0 => vec![(213, ETH0_CFG.into())],
         ["interface", "getcfg", iface, ..] => {
             vec![(213, format!("00:00:00:00:00:00 0.0.0.0 0 down {iface}"))]
         }
@@ -162,8 +173,13 @@ pub fn netd_answer(args: &[String]) -> Vec<(u32, String)> {
         ["bandwidth", "getiquota", ..] | ["bandwidth", "getquota", ..] => {
             vec![(220, "0".into())]
         }
-        // Lists: no interfaces, nothing tethered. An empty list is just the
-        // final line.
+        // Lists: no interfaces (or the guest's two), nothing tethered. An
+        // empty list is just the final line.
+        ["interface", "list", ..] if eth0 => vec![
+            (110, "lo".into()),
+            (110, "eth0".into()),
+            (200, "Interface list completed".into()),
+        ],
         ["interface", "list", ..] => ok("Interface list completed"),
         ["tether", "interface", "list", ..] => ok("Tether interface list completed"),
         ["tether", "dns", "list", ..] => ok("Dns forwarder list completed"),
@@ -261,10 +277,20 @@ mod tests {
 
     #[test]
     fn netd_queries_get_their_codes() {
-        let q = |s: &str| netd_answer(&split_args(s));
+        let q = |s: &str| netd_answer(&split_args(s), false);
         assert_eq!(q("ipfwd status")[0].0, 211);
         assert_eq!(q("interface getcfg eth0")[0].0, 213);
+        assert!(q("interface getcfg eth0")[0].1.contains(" down "));
         assert_eq!(q("network create 100")[0].0, 200);
-        assert_eq!(q("interface list")[0].0, 200);
+        assert_eq!(
+            q("interface list"),
+            [(200, "Interface list completed".to_string())]
+        );
+        // Android 4.4 (card E4): the guest's interface is listed.
+        let e = |s: &str| netd_answer(&split_args(s), true);
+        assert_eq!(e("interface list").len(), 3);
+        assert_eq!(e("interface list")[1], (110, "eth0".to_string()));
+        assert_eq!(e("interface getcfg eth0")[0], (213, ETH0_CFG.to_string()));
+        assert!(e("interface getcfg wlan0")[0].1.contains(" down "));
     }
 }

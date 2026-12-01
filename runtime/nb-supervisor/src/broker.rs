@@ -914,6 +914,7 @@ pub fn supervise(
         &dir.join("log"),
         &dir.join("root"),
         compat.legacy_addrinfo,
+        compat.legacy_ethernet,
         sdcard,
         block_ads,
     )?;

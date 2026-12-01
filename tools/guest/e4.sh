@@ -1,6 +1,6 @@
-# Card E4 checks that run inside an Android 4.4 guest (Google's emulator
-# image): python tools/nb.py guest test e4 --boot 2
-# (guest setup --rootfs 19 first). Output is TAP.
+# Card E4 checks that run inside an Android 4.4 guest, Google's emulator
+# image or Nestbox's own ROM: python tools/nb.py guest test e4 --boot 2
+# (guest setup --rootfs 19, or nbox-19, first). Output is TAP.
 #
 # Android 4.4's toolbox is smaller still than 5.1's: only grep, cat, ls,
 # ps, getprop and the framework's commands are used. `ps` shows the
@@ -43,9 +43,28 @@ echo "# restarting: $(getprop | grep '^\[init.svc.*\]: \[restarting\]')"
 check "no service is restarting" '! getprop | grep -q "^\[init.svc.*\]: \[restarting\]"'
 check "the guest's adbd does not run" '! running /sbin/adbd'
 
-# One CPU (the uniprocessor profile): this shell and system_server.
-check "this shell runs on one CPU" \
-    '! grep Cpus_allowed_list /proc/self/status | grep -qE "[-,]"'
+# Google's image: one CPU (the uniprocessor profile). Nestbox's own ROM
+# is built for several and finds its network as Ethernet (rom-build.md
+# section 10).
+if [ "$(getprop ro.product.brand)" = Nestbox ]; then
+    echo "# Nestbox's own ROM"
+    check "it runs on several CPUs" \
+        'grep Cpus_allowed_list /proc/self/status | grep -qE "[-,]"'
+    waited=0
+    while ! dumpsys connectivity | grep -q "Active network: ETHERNET" && [ $waited -lt 30 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    check "the framework's active network is Ethernet" \
+        'dumpsys connectivity | grep -q "Active network: ETHERNET"'
+    check "eth0 has Nestbox's address" \
+        'dumpsys connectivity | grep "InterfaceName: eth0" | grep -q "10.0.2.15/24"'
+else
+    echo "# Google's emulator image"
+    check "this shell runs on one CPU" \
+        '! grep Cpus_allowed_list /proc/self/status | grep -qE "[-,]"'
+fi
+check "a name resolves from the shell" 'ping -c 1 -W 5 example.org'
 
 # Screen and touch.
 inp=$(dumpsys input)

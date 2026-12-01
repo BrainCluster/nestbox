@@ -37,6 +37,8 @@ pub struct Listeners {
     guest_netd: PathBuf,
     log: PathBuf,
     legacy_addrinfo: bool,
+    /// netd lists eth0 (Android 4.4's Ethernet tracker, card E4).
+    netd_eth0: bool,
     /// Ad servers are not found (adhosts).
     block_ads: bool,
     /// Android 5's vold stand-in (voldproto): its listener and the host
@@ -46,6 +48,8 @@ pub struct Listeners {
 
 /// The guest's `getaddrinfo` answer format ([Listeners::bind]).
 static LEGACY_ADDRINFO: AtomicBool = AtomicBool::new(false);
+/// netd lists eth0 (netproto::netd_answer, card E4).
+static NETD_ETH0: AtomicBool = AtomicBool::new(false);
 
 /// True if something accepts connections at `path` (a stream socket).
 fn listening(path: &Path) -> bool {
@@ -98,7 +102,8 @@ impl Listeners {
     ///
     /// `legacy_addrinfo`: the guest is Android 5 or older, which reads
     /// `getaddrinfo` answers in the old format (netproto::
-    /// encode_addrinfo_legacy). `sdcard`: serve vold's clients too, with
+    /// encode_addrinfo_legacy). `netd_eth0`: netd lists the guest's eth0
+    /// (netproto::netd_answer). `sdcard`: serve vold's clients too, with
     /// this host directory as the SD card (voldproto). `block_ads`: ad
     /// servers are not found (adhosts).
     pub fn bind(
@@ -106,6 +111,7 @@ impl Listeners {
         log_dir: &Path,
         guest_root: &Path,
         legacy_addrinfo: bool,
+        netd_eth0: bool,
         sdcard: Option<&Path>,
         block_ads: bool,
     ) -> Result<Listeners, String> {
@@ -124,6 +130,7 @@ impl Listeners {
             guest_netd: guest_root.join("dev/socket/netd"),
             log,
             legacy_addrinfo,
+            netd_eth0,
             block_ads,
             vold: match sdcard {
                 Some(dir) => Some((listen_stream(&run.join("vold"))?, dir.to_path_buf())),
@@ -150,6 +157,7 @@ impl Listeners {
     /// Serves all three on threads of their own, for the life of the process.
     pub fn serve(self) {
         LEGACY_ADDRINFO.store(self.legacy_addrinfo, Ordering::Relaxed);
+        NETD_ETH0.store(self.netd_eth0, Ordering::Relaxed);
         BLOCK_ADS.store(self.block_ads, Ordering::Relaxed);
         let log = self.log.clone();
         spawn_acceptor(self.dnsproxyd, "nb-dnsproxyd", dnsproxy_conn);
@@ -622,7 +630,7 @@ fn netd_conn(conn: OwnedFd, log: &Path) {
         }
         // NativeDaemonConnector puts a sequence number first.
         let seq = args.remove(0);
-        let lines = netd_answer(&args);
+        let lines = netd_answer(&args, NETD_ETH0.load(Ordering::Relaxed));
         if let Some(f) = logf.as_mut() {
             let _ = writeln!(
                 f,

@@ -107,6 +107,9 @@ pub struct Compat {
     /// The ROM was built for one CPU: the supervisor keeps the guest on one
     /// (`uniprocessor`, card E4).
     pub uniprocessor: bool,
+    /// Android 4.4 finds its network as Ethernet through netd's interface
+    /// list (card E4); later versions get it from NestboxNet.
+    pub legacy_ethernet: bool,
 }
 
 /// Init's `PATH` in Android 7.1.
@@ -160,6 +163,7 @@ impl Rom {
             },
             binder7: self.android_api < 21,
             uniprocessor: self.profile.iter().any(|p| p == "uniprocessor"),
+            legacy_ethernet: self.android_api < 21,
         }
     }
 
@@ -383,6 +387,7 @@ mod tests {
                 eac_rate: 48_000,
                 binder7: false,
                 uniprocessor: false,
+                legacy_ethernet: false,
             }
         );
         rom.android_api = 22;
@@ -393,6 +398,7 @@ mod tests {
                 eac_rate: 44_100,
                 binder7: false,
                 uniprocessor: false,
+                legacy_ethernet: false,
             }
         );
         // Android 4.4: binder protocol 7, in the broker and the shim.

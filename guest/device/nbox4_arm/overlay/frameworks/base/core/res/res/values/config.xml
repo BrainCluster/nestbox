@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nestbox's Android 4.4 virtual phone (card E4). No radio: like a Wi-Fi
+     tablet, it is neither a voice nor an SMS device (card R7).
+
+     The network is Ethernet (rom-build.md section 10): Android 4.4 has no
+     NetworkAgent for NestboxNet, and ConnectivityService knows only the
+     networks listed here. Its tracker gives eth0 Nestbox's configuration
+     (guest/patches/frameworks_base/ethernet44.py). No Wi-Fi or mobile:
+     the container has neither. -->
+<resources>
+    <bool name="config_voice_capable">false</bool>
+    <bool name="config_sms_capable">false</bool>
+
+    <!-- name, type, radio, priority, restoral time, dependency met -->
+    <string-array translatable="false" name="networkAttributes">
+        <item>"ethernet,9,9,1,-1,true"</item>
+    </string-array>
+
+    <!-- radio, priority -->
+    <string-array translatable="false" name="radioAttributes">
+        <item>"9,1"</item>
+    </string-array>
+
+    <string translatable="false" name="config_ethernet_iface_regex">eth\\d</string>
+</resources>

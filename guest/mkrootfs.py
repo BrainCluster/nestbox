@@ -135,6 +135,9 @@ def main():
                 sys.exit("mkrootfs: unsupported file type: " + host)
 
     abis = props.get("ro.product.cpu.abilist", "").split(",")
+    # Android 4.4 has no list yet, only the primary and secondary ABI.
+    if not any(abis):
+        abis = [props.get("ro.product.cpu.abi", ""), props.get("ro.product.cpu.abi2", "")]
     info = {
         "android_api": int(props["ro.build.version.sdk"]),
         "android_version": props["ro.build.version.release"],

@@ -2,18 +2,20 @@
 # Builds the guest ROM from AOSP (cards R1-R3). Runs on an Ubuntu 18.04
 # machine, container or pod with about 300 GB of disk (docs/specs/rom-build.md).
 #
-#   guest/build.sh setup          as root, once: packages, OpenJDK 8 (and 7
-#                                 for Android 5), repo, build user
+#   guest/build.sh setup          as root, once: packages, OpenJDK 8 (7 for
+#                                 Android 5, 6 and GNU make 3.82 for Android
+#                                 4.4), repo, build user
 #   guest/build.sh sync           AOSP $AOSP_TAG into $AOSP (shallow, about 30 GB
 #                                 for 7.1; android-9.0.0_r61 for Android 9, card E9;
-#                                 android-5.1.1_r38 for Android 5.1, card E5)
+#                                 android-5.1.1_r38 for Android 5.1, card E5;
+#                                 android-4.4.4_r2 for Android 4.4, card E4)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # For a stock target (aosp_*: card R1, and E9's first step) build makes the
-# tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*) it first copies Nestbox's device tree (guest/device next to this
+# tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*, nbox4_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
@@ -32,6 +34,10 @@ SYNC_JOBS=${SYNC_JOBS:-8}
 BUILD_USER=build
 JDK7=/opt/jdk7
 JDK7_URL=https://cdn.azul.com/zulu/bin/zulu7.56.0.11-ca-jdk7.0.352-linux_x64.tar.gz
+JDK6=/opt/jdk6
+JDK6_URL=https://cdn.azul.com/zulu/bin/zulu6.22.0.3-jdk6.0.119-linux_x64.tar.gz
+MAKE382=/opt/make382
+MAKE382_URL=https://ftp.gnu.org/gnu/make/make-3.82.tar.gz
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Android 7.1's prebuilt flex and bison abort in other locales.
@@ -65,6 +71,24 @@ setup() {
         mkdir -p "$JDK7"
         curl -fsSL "$JDK7_URL" | tar -xz -C "$JDK7" --strip-components=1
         "$JDK7/bin/javac" -version
+    fi
+    # Android 4.4 (card E4) insists on Java 6 and on GNU make 3.81 or 3.82;
+    # Ubuntu 18.04 has neither. make 3.82's glob does not know glibc 2.27's
+    # interface version, which only grew since (the usual fix).
+    if [ ! -x "$JDK6/bin/javac" ]; then
+        mkdir -p "$JDK6"
+        curl -fsSL "$JDK6_URL" | tar -xz -C "$JDK6" --strip-components=1
+        "$JDK6/bin/javac" -version
+    fi
+    if [ ! -x "$MAKE382/bin/make" ]; then
+        local src
+        src=$(mktemp -d)
+        curl -fsSL "$MAKE382_URL" | tar -xz -C "$src" --strip-components=1
+        sed -i 's/# if _GNU_GLOB_INTERFACE_VERSION == GLOB_INTERFACE_VERSION/# if _GNU_GLOB_INTERFACE_VERSION >= GLOB_INTERFACE_VERSION/' \
+            "$src/glob/glob.c"
+        (cd "$src" && ./configure --prefix="$MAKE382" >/dev/null && make -j"$(nproc)" >/dev/null && make install >/dev/null)
+        rm -rf "$src"
+        "$MAKE382/bin/make" --version | head -1
     fi
     curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
     chmod 755 /usr/local/bin/repo
@@ -126,6 +150,7 @@ build() {
         nbox_*) nestbox_tree ;;
         nbox9_*) nestbox9_tree ;;
         nbox5_*) nestbox5_tree ;;
+        nbox4_*) nestbox4_tree ;;
     esac
     cd "$AOSP"
     # Android 5 wants Java 7 (setup installs it).
@@ -134,6 +159,13 @@ build() {
             export PATH=$JDK7/bin:$PATH JAVA_HOME=$JDK7
             python3.8 "$HERE/patches/build_core/java7.py" "$AOSP/build"
             python3.8 "$HERE/patches/build_core/host_as.py" "$AOSP/build" ;;
+        # Android 4.4 wants Java 6 (setup installs it) and make 3.81 or
+        # 3.82; the system's make 4.1 is used instead (make4.py: 3.82
+        # built here crashed). Card E4.
+        android-4.*)
+            export PATH=$JDK6/bin:$PATH JAVA_HOME=$JDK6
+            python3.8 "$HERE/patches/build_core/java7.py" "$AOSP/build" 6
+            python3.8 "$HERE/patches/build_core/make4.py" "$AOSP/build" ;;
     esac
     # ccache: in the tree's prebuilts up to Android 9.
     local ccache=prebuilts/misc/linux-x86/ccache/ccache
@@ -196,6 +228,21 @@ nestbox5_tree() {
     bootanimation nbox5_arm64
     guest_net
     patches5
+}
+
+# Nestbox's Android 4.4 device tree and patches (card E4). No NestboxNet:
+# it needs API 21 (NetworkAgent). The network is the framework's Ethernet
+# tracker instead, given Nestbox's configuration (ethernet44.py). The 7.1
+# patches (fast path, su, clipboard) are not ported to 4.4 yet.
+nestbox4_tree() {
+    device_tree nbox4_arm
+    bootanimation nbox4_arm
+    patches4
+}
+
+patches4() {
+    git -C "$AOSP/frameworks/base" checkout -q -- core/java/android/net/EthernetDataTracker.java
+    python3.8 "$HERE/patches/frameworks_base/ethernet44.py" "$AOSP/frameworks/base"
 }
 
 # Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the

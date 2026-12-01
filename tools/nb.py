@@ -429,6 +429,14 @@ GUEST_PROFILES = {
             "dalvik.vm.heapmaxfree": "8m",
         },
     },
+    # Nestbox's own Android 4.4 ROM (card E4, rom-build.md section 10):
+    # built for several CPUs, with the ranchu name and its own heap sizes.
+    "nbox-19": {
+        "android_api": 19,
+        "profile": ["goldfish"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"},
+    },
     # Android 5.1 (card E5): the emulator's ranchu board, like 7.1.
     "22": {
         "android_api": 22,
@@ -1304,8 +1312,10 @@ def cmd_rom_pack(args) -> int:
         info = json.loads((bdir / "rootfs.json").read_text(encoding="utf-8"))
         args.api = info["android_api"]
         abis = info["abis"]
-        # nbox-7-1-arm64 for 7.1.2, nbox-9-arm64 for 9 (card E9).
-        args.id = args.id or "nbox-" + "-".join(info["android_version"].split(".")[:2]) + "-arm64"
+        # nbox-7-1-arm64 for 7.1.2, nbox-9-arm64 for 9 (card E9),
+        # nbox-4-4-arm for the 32-bit 4.4 (card E4).
+        arch = "arm64" if "arm64-v8a" in abis else "arm"
+        args.id = args.id or "nbox-" + "-".join(info["android_version"].split(".")[:2]) + "-" + arch
         args.name = args.name or f"Android {info['android_version']} (Nestbox)"
         # The build's time (UTC), so that a later build compares greater
         # (rompkg.rs: it replaces the installed one, card R8).
@@ -1322,7 +1332,7 @@ def cmd_rom_pack(args) -> int:
         args.name = args.name or f"Android {version.replace('-', '.')} (emulator image, development)"
     # The version's profile (card E0), as `guest setup` gives it; 7.1's
     # is the one every ROM had before.
-    prof = GUEST_PROFILES.get(str(args.api), {
+    prof = (build and GUEST_PROFILES.get(f"nbox-{args.api}")) or GUEST_PROFILES.get(str(args.api), {
         "profile": ["goldfish"], "env": {}, "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu"}})
     # The importer's rule (rompkg.rs valid_id).
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.id):
