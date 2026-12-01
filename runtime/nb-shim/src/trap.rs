@@ -319,6 +319,11 @@ const CONDS_A64: &[Cond] = &[
         arg: 1,
         values: fbdev::IOCTLS,
     },
+    Cond::ArgIn {
+        nr: a64::IOCTL,
+        arg: 1,
+        values: crate::dev::LOGGER_IOCTLS,
+    },
     // The interface getters (network.md section 10).
     Cond::ArgIn {
         nr: a64::IOCTL,
@@ -427,6 +432,12 @@ const CONDS_A32: &[Cond] = &[
         nr: a32::IOCTL,
         arg: 1,
         values: fbdev::IOCTLS,
+    },
+    // Android 4.4's logger (card E4).
+    Cond::ArgIn {
+        nr: a32::IOCTL,
+        arg: 1,
+        values: crate::dev::LOGGER_IOCTLS,
     },
     // The interface getters (network.md section 10).
     Cond::ArgIn {
@@ -1412,6 +1423,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x45 => crate::dev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x62 => binder::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x89 => net::ifreq_ioctl(a),
+            nr::IOCTL if a[1] & !0xff == 0xae00 => crate::dev::log_ioctl(a),
             // Any other request: only through the entry table (card R4),
             // which sends every ioctl here.
             nr::IOCTL => raw(nr::IOCTL as usize, a),

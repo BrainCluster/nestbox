@@ -1,5 +1,5 @@
 // A minimal launcher app for installing into the guest in tests (card X2).
-// Plain Java, no libraries, so it installs on the Android 7.1 guest.
+// Plain Java, no libraries, so it installs on every guest from Android 4.4.
 plugins {
     alias(libs.plugins.android.application)
 }
@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "org.nestbox.test.hello"
-        minSdk = 21
+        minSdk = 19
         targetSdk = 25
         versionCode = 1
         versionName = "1"

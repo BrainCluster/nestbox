@@ -1002,6 +1002,17 @@ mod android {
             // is Nestbox's, network.md): init restarted it every 5 s. The
             // script's service is oneshot, so hidden it just fails once.
             bound.push(("/vendor/bin/init.ranchu-net.sh".into(), disabled.clone()));
+            // Android 4.4's emulator image lets apps record at 8 or 16 kHz
+            // mono only (its audio_policy.conf; its remote-submix module is
+            // not in the image): apps asking for anything else were refused
+            // (card E4). Nestbox's policy lists the usual rates in mono and
+            // stereo; AudioFlinger opens the HAL at its 8 kHz mono and
+            // converts.
+            if rom.android_api < 21 {
+                let conf = dir.join("audio_policy.conf");
+                ctx(fs::write(&conf, crate::AUDIO_POLICY_4), "write", &conf)?;
+                bound.push(("/system/etc/audio_policy.conf".into(), conf));
+            }
         }
         bound.extend([
             ("/proc/mounts".into(), mounts.clone()),
@@ -1298,10 +1309,32 @@ mod android {
             c(&format!("INIT_STARTED_AT={}", boottime_ns())),
             c("INIT_SELINUX_TOOK=0"),
         ];
+        // A command joining a running guest also gets what the ROM's init
+        // scripts export (BOOTCLASSPATH, EXTERNAL_STORAGE, ...), as adb's
+        // shell would; never in place of Nestbox's own variables.
+        let mut joined: Vec<(String, String)> = Vec::new();
+        if !boot {
+            for rc in ["init.rc", "init.environ.rc"] {
+                if let Ok(text) = fs::read_to_string(dir.join("root").join(rc)) {
+                    for (k, v) in nb_supervisor::profile::init_exports(&text) {
+                        joined.retain(|(o, _)| *o != k);
+                        joined.push((k, v));
+                    }
+                }
+            }
+            let ours = env.iter().map(|e| e.to_bytes()).collect::<Vec<_>>();
+            joined.retain(|(k, _)| {
+                !ours
+                    .iter()
+                    .any(|e| e.starts_with(k.as_bytes()) && e.get(k.len()) == Some(&b'='))
+                    && !prof.env.iter().any(|(rk, _)| rk == k)
+            });
+        }
         // The ROM's environment (card E0), after Nestbox's own.
         let rom_env: Vec<CString> = prof
             .env
             .iter()
+            .chain(joined.iter())
             .map(|(k, v)| c(&format!("{k}={v}")))
             .collect();
         let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
@@ -1309,6 +1342,13 @@ mod android {
         let mut env_p: Vec<*const libc::c_char> =
             env.iter().chain(&rom_env).map(|a| a.as_ptr()).collect();
         env_p.push(std::ptr::null());
+        // A command joining a uniprocessor guest runs on its CPU (cpupin).
+        #[cfg(target_os = "android")]
+        if !boot && prof.bits & nb_abi::PROFILE_UNIPROCESSOR != 0 {
+            if let Some(cpu) = nb_supervisor::cpupin::guest_cpu(st.init_pid) {
+                nb_supervisor::cpupin::pin_self(cpu);
+            }
+        }
         // SAFETY: valid NUL-terminated arrays.
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
         Err(format!(
@@ -1322,3 +1362,35 @@ mod android {
     #[allow(dead_code)]
     fn _assert_read<T: Read>(_: &T) {}
 }
+
+/// The audio policy for Android 4.4's emulator image (card E4): the image's
+/// own output, and a microphone at the usual rates in mono and stereo.
+#[cfg(target_os = "android")]
+const AUDIO_POLICY_4: &str = "global_configuration {
+  attached_output_devices AUDIO_DEVICE_OUT_SPEAKER
+  default_output_device AUDIO_DEVICE_OUT_SPEAKER
+  attached_input_devices AUDIO_DEVICE_IN_BUILTIN_MIC
+}
+
+audio_hw_modules {
+  primary {
+    outputs {
+      primary {
+        sampling_rates 44100
+        channel_masks AUDIO_CHANNEL_OUT_STEREO
+        formats AUDIO_FORMAT_PCM_16_BIT
+        devices AUDIO_DEVICE_OUT_SPEAKER
+        flags AUDIO_OUTPUT_FLAG_PRIMARY
+      }
+    }
+    inputs {
+      primary {
+        sampling_rates 8000|11025|16000|22050|32000|44100|48000
+        channel_masks AUDIO_CHANNEL_IN_MONO|AUDIO_CHANNEL_IN_STEREO
+        formats AUDIO_FORMAT_PCM_16_BIT
+        devices AUDIO_DEVICE_IN_BUILTIN_MIC
+      }
+    }
+  }
+}
+";

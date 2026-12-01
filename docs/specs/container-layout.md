@@ -248,6 +248,72 @@ healthd reads the files at start and then once a minute (its fast
 interval, on mains; on battery its awake poll has the same interval).
 No uevents are sent, so a change shows in the guest within a minute.
 
+### 2.6 Android 4.4
+
+Card E4 (2026-12-01), Google's `armeabi-v7a-19_r05` image. A ROM below
+API 21 gets these profile bits (`profile::Rom::boot`):
+
+- **`binder7`**: binder protocol 7 (binder-wire.md, addendum E4).
+- **`legacy-logger`**: Android 4.4 logs to the kernel's logger,
+  `/dev/log/{main,events,radio,system}`, not to logd. nb-run creates the
+  four nodes (logcat looks before it opens them), and the shim sends
+  every open to the supervisor (`nb-supervisor/src/logger.rs`), over the
+  device socket:
+  - A writer's open is a connection (`logw:<buffer>`) that carries one
+    message per packet. The supervisor stamps each with the sending
+    process's pid (`SO_PASSCRED`: zygote's children share its
+    descriptor) and the time, keeps it in the buffer's ring (256 KiB each)
+    and appends it as text to `<container>/log/logcat.txt` (the previous
+    boot's is `logcat.txt.1`; a new file past 8 MB).
+  - A reader's open (`logr:<buffer>`) gets back a socket that already
+    holds the buffer's entries, one `struct logger_entry` per `read`, and
+    then every new one. Pending writes, and writers not yet accepted, are
+    taken in first, so an entry is readable once its write has returned.
+    The pair's buffer is as large as the phone allows (`wmem_max`): each
+    queued entry also costs about 1 KiB of kernel overhead, and with room
+    for the bytes alone the newest entries of a full buffer were lost.
+  - The logger's ioctls are answered by the shim (`dev::log_ioctl`): the
+    buffer size, the unread bytes of a reader, the next entry's length,
+    and `LOGGER_FLUSH_LOG`, sent to the supervisor as a `\0nb-flush`
+    packet (`logcat -c`).
+- **`uniprocessor`** (in the ROM's manifest): the image is built for one
+  CPU, without memory barriers. The supervisor keeps every guest thread on
+  one CPU (`nb-supervisor/src/cpupin.rs`): one of the slowest cluster,
+  which Qualcomm's `core_ctl` never parks, and in the `background` cpuset
+  where possible (CPU 2 on the F3). A keeper thread pins threads again
+  after the kernel resets their affinity (a parked core, a cpuset change),
+  and `nb-run run` pins a joining command before it starts. On several
+  cores, Dalvik processes corrupted their heaps within a boot or two.
+
+The manifest for the image (`nb.py`, `GUEST_PROFILES["19"]`) also gives
+Dalvik its heap sizes as boot properties, which the emulator set through
+qemu-props: start 8m, growth limit 96m, size 256m. With Dalvik's default
+16 MB the Launcher ran out of memory.
+
+For the emulator image (`goldfish`) below API 21, nb-run binds its own
+`/system/etc/audio_policy.conf`: the image's lets apps record at 8 or
+16 kHz mono only. Nestbox's lists the usual rates in mono and stereo, and
+AudioFlinger opens the HAL at its 8 kHz mono and converts.
+
+Commands that join a running guest (`nb-run run` without `--boot`, on
+every version) get the variables the ROM's `init.rc` and
+`init.environ.rc` export, as adb's shell does: Dalvik needs
+`BOOTCLASSPATH` (`pm` failed without it). Nestbox's own variables and
+the ROM manifest's are not replaced.
+
+Still missing on 4.4: the framework sees no network (section 2.6.1).
+
+#### 2.6.1 The network
+
+Programs reach the internet (`ping`, sockets): the network is
+Nestbox's, as on every version (network.md). But Android 4.4's
+ConnectivityService knows only the networks its framework resources list,
+here Wi-Fi and mobile. The emulator's mobile data comes through the radio
+stack, which has no modem in a container, so the framework reports no
+active network, and apps that ask `getActiveNetworkInfo()` think they are
+offline. Android 5 and later get theirs from NestboxNet (a `NetworkAgent`,
+API 21). For 4.4 this is open (card E4).
+
 ## 3. ROM package
 
 Changed for card K5 (2026-11-26): one file instead of three, so that a

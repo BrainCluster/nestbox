@@ -111,6 +111,17 @@ mod os {
         pick_from(&cpus_of(0)?)
     }
 
+    /// The CPU a running guest is on (its first process, `init`), for a
+    /// command that joins it (`nb-run run`): it must be on the same one
+    /// from its first instruction, the keeper is not fast enough for a
+    /// process that starts binder threads at once (`pm`).
+    pub fn guest_cpu(init: i32) -> Option<usize> {
+        match cpus_of(init).as_deref() {
+            Some(&[c]) => Some(c),
+            _ => pick(),
+        }
+    }
+
     /// Pins the calling process (before it execs the guest's first program).
     pub fn pin_self(cpu: usize) -> bool {
         set_cpu(0, cpu)

@@ -345,3 +345,33 @@ register, and system_server runs (card E9). Android 7.1: `guest test m2`
 13/13 and the other suites unchanged. `--trace-binder` now also prints,
 for each transaction with objects, the offsets as copied and as delivered.
 
+
+## Addendum (E4, 2026-12-01): protocol 7
+
+Android 4.4 and older speak binder protocol 7, the 32-bit layout: pointers
+and sizes are 32 bits. Google's 4.4 images are 32-bit only, so with the
+`binder7` profile (every ROM below API 21, container-layout.md section
+2.6) a guest speaks nothing else.
+
+- **The shim** answers `BINDER_VERSION` with 7 and traps the protocol's
+  `BINDER_WRITE_READ` (`0xc0186201`, a 24-byte struct of `u32` sizes,
+  consumed counts and pointers). It widens the struct into the 64-bit one
+  and sends it the usual way (`OP_WR`), then narrows the consumed counts
+  back.
+- **The broker** sets `Binder::narrow`. A command buffer is widened to
+  protocol 8 before the driver reads it (`nb-binder/src/narrow.rs`):
+  `BC_TRANSACTION` and `BC_REPLY` carry a 40-byte `binder_transaction_data`
+  (64 in protocol 8), `BC_FREE_BUFFER` and `BC_DEAD_BINDER_DONE` a 4-byte
+  pointer, `BC_INCREFS_DONE`/`BC_ACQUIRE_DONE` two of them, and
+  `BC_REQUEST`/`BC_CLEAR_DEATH_NOTIFICATION` a handle and a 4-byte cookie.
+  What the driver writes back (`BR_*`) is narrowed the same way. The
+  consumed count is mapped back to the narrow buffer's offsets.
+- **Payloads are not converted.** Sender and receiver are both 32-bit, so
+  the driver reads their offsets as `u32` and their objects as 16 bytes
+  (`u32 type, u32 flags, u32 binder or handle, u32 cookie`) where they
+  are. The broker's descriptor scan (`scan_fds`) reads the same layout.
+- Protocol 7 has no `BC_TRANSACTION_SG` and no `PTR` or `FDA` objects; a
+  narrow guest has no `hwbinder` context either.
+
+Tests: two protocol-7 cases in `nb-binder/src/tests.rs`; on the phone,
+`guest test e4` (services registered by native and Java processes).

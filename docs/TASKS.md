@@ -105,8 +105,26 @@ boots to the Launcher and `BOOT_COMPLETED` in software and GPU mode
 - Suite `guest test e4 --boot 2 [--gpu]`: 19/19 in both modes. After
   the shim changes: 7.1 (own ROM: m2, m4, installtest, additionstest,
   m5), `e9` and `e5` pass, and no guest process is left.
-- Open: specs (binder-wire addendum, container-layout 2.6, syscalls),
-  the screen check, and Nestbox's own 4.4 ROM (an SMP build would not need the pin).
+- Later on 2026-12-01:
+  - Commands joining the guest (`nb-run run`) get the variables the
+    ROM's init scripts export (on every version): `pm` needs
+    `BOOTCLASSPATH` on Dalvik. They are also pinned to the guest's CPU
+    before they start: `pm` corrupted its heap before the keeper reached
+    it.
+  - The logger's ioctls are answered: `logcat -c` and `-g` work. A new
+    reader gets the whole buffer: its socket was too small for a full
+    one, so the newest entries were missing.
+  - Nestbox's own `audio_policy.conf` for 4.4: the image's allowed
+    recording at 8 or 16 kHz mono only.
+  - testapps/hello now targets API 19 and up.
+  - Phone (GPU mode): `installtest` 6/6, `audiotest` 11/11, and the
+    screen is checked: the Launcher draws and a tap reaches it. `e4`
+    19/19 in both modes; the 7.1, 9 and 5.1 suites pass.
+  - Specs: binder-wire.md addendum E4, container-layout.md 2.6,
+    syscalls.md 20.
+- Open: the framework sees no network on 4.4 (container-layout.md
+  2.6.1), and Nestbox's own 4.4 ROM (an SMP build would not need the
+  pin).
 
 ### M7 in progress (2026-11-30): Android 5.1 (E5 done)
 

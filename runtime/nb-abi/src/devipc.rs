@@ -109,6 +109,11 @@ pub const DEV_LOG_WRITE: &[u8] = b"logw:";
 /// `struct logger_entry` per `read`.
 pub const DEV_LOG_READ: &[u8] = b"logr:";
 pub const LOG_READER_MAGIC: u32 = 0x474c_424e;
+/// On a writer's connection: empty the buffer (`LOGGER_FLUSH_LOG`, what
+/// `logcat -c` does). No message starts with a zero byte and this text.
+pub const LOG_FLUSH: &[u8] = b"\0nb-flush";
+/// Each buffer's size (`LOGGER_GET_LOG_BUF_SIZE`), the same for all four.
+pub const LOG_BUF_SIZE: usize = 256 << 10;
 
 /// Socket in the container's `run` directory for the app's audio player
 /// (`SOCK_SEQPACKET`): the supervisor sends the guest's sound as packets of

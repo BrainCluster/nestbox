@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 pub const BUFFERS: [&str; 4] = ["main", "radio", "events", "system"];
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 /// The driver's sizes: 256 KiB for `main`, 64 KiB for the others.
-const SIZES: [usize; 4] = [256 << 10, 64 << 10, 256 << 10, 64 << 10];
+const SIZES: [usize; 4] = [nb_abi::devipc::LOG_BUF_SIZE; 4];
 /// `LOGGER_ENTRY_MAX_PAYLOAD`.
 pub const MAX_PAYLOAD: usize = 4076;
 /// `struct logger_entry` (version 1): `u16 len, u16 pad, i32 pid, i32 tid,
@@ -60,6 +60,12 @@ impl Ring {
             };
             self.bytes -= old.len();
         }
+    }
+
+    /// Drops every entry (`logcat -c`).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Vec<u8>> {
@@ -162,9 +168,13 @@ impl Logger {
         }
     }
 
-    /// A message `pid` wrote to buffer `buf`.
+    /// A message `pid` wrote to buffer `buf`, or the request to empty it.
     pub fn write(&mut self, buf: usize, pid: i32, payload: &[u8]) {
         if payload.is_empty() || buf >= self.bufs.len() {
+            return;
+        }
+        if payload == nb_abi::devipc::LOG_FLUSH {
+            self.bufs[buf].ring.clear();
             return;
         }
         let (sec, nsec) = now();
@@ -211,8 +221,13 @@ impl Logger {
         }
         // SAFETY: both were just created and are ours.
         let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
-        // Room for the whole buffer, so the backlog is there at once.
-        let size = (SIZES[buf] * 2) as libc::c_int;
+        // Room for the whole buffer, so the backlog is there at once. A
+        // queued packet costs its kernel overhead too (about 1 KiB on the
+        // phone, however short the entry), and a full 256 KiB buffer holds
+        // thousands of entries: with room for the bytes only, the newest
+        // ones were cut off. The kernel caps this at wmem_max (8 MiB on
+        // the F3) and doubles it; only what is queued is used.
+        let size: libc::c_int = 8 << 20;
         for fd in [&ours, &theirs] {
             // SAFETY: valid option buffer.
             unsafe {

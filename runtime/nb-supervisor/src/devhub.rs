@@ -294,6 +294,40 @@ impl DevHub {
     /// opened after a write sees it, as with the kernel's logger. (A
     /// writer's packets otherwise wait for its turn in the event loop.)
     fn drain_log_writers(&mut self) {
+        // Writers whose first packet has not been read yet, or that are
+        // still waiting to be accepted: a process that wrote and exited
+        // just before the reader opened (`log`, then `logcat -d`).
+        self.accept(self.dev_listener, false);
+        let fresh: Vec<RawFd> = self
+            .conns
+            .iter()
+            .filter_map(|(&fd, k)| matches!(k, Kind::DevNew).then_some(fd))
+            .collect();
+        let mut head = [0u8; 32];
+        for fd in fresh {
+            // SAFETY: valid buffer; a peek leaves other devices' first
+            // packet where it is.
+            let n = unsafe {
+                libc::recv(
+                    fd,
+                    head.as_mut_ptr().cast(),
+                    head.len(),
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            if n <= 0 {
+                continue;
+            }
+            let Some(buf) = head[..n as usize]
+                .strip_prefix(DEV_LOG_WRITE)
+                .and_then(crate::logger::buffer_index)
+            else {
+                continue;
+            };
+            // SAFETY: as above; this takes the first packet off.
+            unsafe { libc::recv(fd, head.as_mut_ptr().cast(), head.len(), libc::MSG_DONTWAIT) };
+            self.start_log_writer(fd, buf);
+        }
         let writers: Vec<(RawFd, usize, i32)> = self
             .conns
             .iter()
@@ -311,10 +345,30 @@ impl DevHub {
                     // A closed writer is noticed by the event loop.
                     break;
                 }
-                self.log
-                    .write(buf, sender.unwrap_or(pid), &packet[..r as usize]);
+                self.log.write(
+                    buf,
+                    sender.filter(|&p| p > 0).unwrap_or(pid),
+                    &packet[..r as usize],
+                );
             }
         }
+    }
+
+    /// `fd` becomes a writer of log buffer `buf`.
+    fn start_log_writer(&mut self, fd: RawFd, buf: usize) {
+        let pid = peer_pid(fd);
+        let on: libc::c_int = 1;
+        // SAFETY: valid option value.
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&on as *const libc::c_int).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        self.conns.insert(fd, Kind::LogWriter { buf, pid });
     }
 
     fn close(&mut self, fd: RawFd) {
@@ -410,19 +464,7 @@ impl DevHub {
                     } else if let Some(name) = packet.strip_prefix(DEV_LOG_WRITE)
                         && let Some(buf) = crate::logger::buffer_index(name)
                     {
-                        let pid = peer_pid(fd);
-                        let on: libc::c_int = 1;
-                        // SAFETY: valid option value.
-                        unsafe {
-                            libc::setsockopt(
-                                fd,
-                                libc::SOL_SOCKET,
-                                libc::SO_PASSCRED,
-                                (&on as *const libc::c_int).cast(),
-                                size_of::<libc::c_int>() as libc::socklen_t,
-                            )
-                        };
-                        self.conns.insert(fd, Kind::LogWriter { buf, pid });
+                        self.start_log_writer(fd, buf);
                     } else if let Some(name) = packet.strip_prefix(DEV_LOG_READ)
                         && let Some(buf) = crate::logger::buffer_index(name)
                     {
@@ -441,8 +483,11 @@ impl DevHub {
                 // feedback) is dropped.
                 Kind::Sink { .. } => {}
                 // The writer's pid, not the opener's (a packet queued
-                // before SO_PASSCRED was on has none).
-                Kind::LogWriter { buf, pid } => self.log.write(buf, sender.unwrap_or(pid), packet),
+                // before SO_PASSCRED was on has none, or pid 0).
+                Kind::LogWriter { buf, pid } => {
+                    self.log
+                        .write(buf, sender.filter(|&p| p > 0).unwrap_or(pid), packet)
+                }
                 // A burst from the host goes on as one packet.
                 Kind::Host => from_host.extend(decode(packet)),
             }

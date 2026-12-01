@@ -515,3 +515,43 @@ through unless it maps the binder device. Calls whose handlers assume the
 filter's selection (`prctl`, `kill`, `socket`) are not sent through the
 table.
 
+## 20. Android 4.4 (M7, card E4)
+
+Android 4.4's bionic still makes old arm32 calls that the phone's seccomp
+filter for apps refuses (32-bit bionic of Android 5 and later does not use
+them). Each is trapped and made as its modern equivalent:
+
+| Old call | Made as |
+|---|---|
+| `truncate`, `ftruncate` | `truncate64`, `ftruncate64` |
+| `accept` | `accept4` with no flags |
+| `send`, `recv` | `sendto`, `recvfrom` without an address |
+| `pipe` | `pipe2` with no flags |
+| `dup2` | `dup3`; equal descriptors return the descriptor if it is open (`dup3` refuses them) |
+| `epoll_create`, `epoll_wait` | `epoll_create1`, `epoll_pwait` without a mask |
+| `inotify_init` | `inotify_init1` |
+| `poll` | `ppoll` (the timeout in ms becomes a timespec) |
+| `sigprocmask`, `sigpending`, `sigsuspend` | the `rt_` calls on the old 32-bit mask; `SIG_SETMASK` keeps the upper 32 signals, and `SIGSYS` is never blocked |
+| `utimes` | `utimensat` (microseconds become nanoseconds) |
+| `ioprio_set`, `ioprio_get` | 0, and the best-effort class at priority 4 |
+
+**`vfork` runs as `fork`** on every version: arm32 `vfork`, and `clone`
+with `CLONE_VFORK` and no new stack (bionic's `vfork`, Android 9's
+`posix_spawn`). A vfork child shares its parent's memory until it execs,
+so the shim's handler running in it changed the parent's state: the
+handler stack it took was never given back. The copy costs more and is
+safe; such a child only execs or exits.
+
+**Handler stacks.** When every stack of the pool is in use, the handler
+maps a temporary one (noted once in the kernel log) instead of running on
+the guest's stack, which can be too small for path translation.
+
+**Fault reports.** With `--trace`, the shim reports `SIGSEGV`, `SIGBUS`,
+`SIGILL` and `SIGFPE` itself, before the guest's handler (debuggerd's,
+which a container cannot serve): pc, lr, sp, the mappings they fall in
+and a stack-scan backtrace, written to the guest's `/dev/kmsg`, that is
+`<container>/log/kmsg.log` (init's stderr is `/dev/null`). Unhandled
+calls are noted there too. Symbolize offsets with the NDK's `llvm-nm`.
+
+**One CPU.** Google's 4.4 images have no memory barriers, so the guest is
+kept on one CPU (container-layout.md section 2.6).

@@ -329,9 +329,49 @@ impl From<&crate::rompkg::Manifest> for Rom {
     }
 }
 
+/// The variables an init script `export`s (`export NAME VALUE` lines, as
+/// in Android 4.4's `init.rc` and later versions' `init.environ.rc`).
+/// Commands that join a running guest (`nb-run run` without `--boot`) get
+/// them, as adb's shell does from init: Dalvik needs `BOOTCLASSPATH`.
+pub fn init_exports(script: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in script.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() != Some("export") {
+            continue;
+        }
+        let (Some(k), Some(v), None) = (words.next(), words.next(), words.next()) else {
+            continue;
+        };
+        if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        // A later export wins, as in init.
+        out.retain(|(o, _)| o != k);
+        out.push((k.to_string(), v.to_string()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports() {
+        let rc = "on init\n    export PATH /sbin:/system/bin\n    export BOOTCLASSPATH /system/framework/core.jar:/system/framework/ext.jar\n    # export NOT this\n    export EXTERNAL_STORAGE /storage/emulated/legacy\n    export EXTERNAL_STORAGE /sdcard\n    export BAD-NAME x\n    export TWO words here\n";
+        assert_eq!(
+            init_exports(rc),
+            [
+                ("PATH".to_string(), "/sbin:/system/bin".to_string()),
+                (
+                    "BOOTCLASSPATH".to_string(),
+                    "/system/framework/core.jar:/system/framework/ext.jar".to_string()
+                ),
+                ("EXTERNAL_STORAGE".to_string(), "/sdcard".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn android_5_gets_its_compat() {

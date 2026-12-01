@@ -43,6 +43,83 @@ fn dev_addr() -> Option<(SockaddrUn, usize)> {
     Some((addr, n))
 }
 
+/// The logger's ioctls (`_IO(0xAE, n)`) on Android 4.4's `/dev/log/*`
+/// (card E4): the buffer's size, what a reader has not read yet, the next
+/// entry's length, and emptying the buffer.
+pub const LOGGER_IOCTLS: &[u32] = &[0xae01, 0xae02, 0xae03, 0xae04];
+const SO_TYPE: usize = 3;
+const FIONREAD: usize = 0x541b;
+const MSG_PEEK: usize = 2;
+const MSG_TRUNC: usize = 0x20;
+const MSG_DONTWAIT: usize = 0x40;
+
+/// A trapped ioctl with a logger request number.
+///
+/// # Safety
+/// `a` holds the guest's `ioctl` arguments.
+pub unsafe fn log_ioctl(a: &[usize; 6]) -> isize {
+    let fd = a[0];
+    let mut ty = 0i32;
+    let mut len = 4u32;
+    // SAFETY: valid output buffers; any descriptor may be asked.
+    let is_socket = unsafe {
+        sys!(
+            nr::GETSOCKOPT,
+            fd,
+            SOL_SOCKET,
+            SO_TYPE,
+            &mut ty as *mut i32,
+            &mut len as *mut u32
+        )
+    } == 0;
+    if sys::st().profile & nb_abi::PROFILE_LEGACY_LOGGER == 0 || !is_socket {
+        // SAFETY: the guest's own call, unchanged.
+        return unsafe { raw(nr::IOCTL as usize, a) };
+    }
+    match a[1] {
+        0xae01 => LOG_BUF_SIZE as isize,
+        // Unread bytes: a reader's socket holds exactly those (SIOCINQ).
+        0xae02 => {
+            let mut n = 0i32;
+            // SAFETY: valid output buffer.
+            let r = unsafe { sys!(nr::IOCTL, fd, FIONREAD, &mut n as *mut i32) };
+            if r < 0 { 0 } else { n as isize }
+        }
+        // The next entry's length, 0 if there is none.
+        0xae03 => {
+            // SAFETY: a zero-length peek writes nothing.
+            let r = unsafe {
+                sys!(
+                    nr::RECVFROM,
+                    fd,
+                    0,
+                    0,
+                    MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT,
+                    0,
+                    0
+                )
+            };
+            r.max(0)
+        }
+        // Empty the buffer: through the writer's connection.
+        _ => {
+            // SAFETY: valid buffer.
+            let r = unsafe {
+                sys!(
+                    nr::SENDTO,
+                    fd,
+                    LOG_FLUSH.as_ptr(),
+                    LOG_FLUSH.len(),
+                    MSG_NOSIGNAL,
+                    0,
+                    0
+                )
+            };
+            if r < 0 { r } else { 0 }
+        }
+    }
+}
+
 /// Connects to the device socket and sends the device name. `flags` are
 /// open flags; `O_CLOEXEC` and `O_NONBLOCK` carry over to the socket.
 fn connect(name: &[u8], flags: u32) -> isize {
