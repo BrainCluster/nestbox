@@ -34,15 +34,20 @@ pub const ANON_COPY: u32 = nb_abi::PROFILE_ANON_COPY;
 /// Log unhandled and failing traps: `nb-run run --trace`, not a ROM's.
 pub const TRACE: u32 = nb_abi::PROFILE_TRACE;
 pub const VOLD_STUB: u32 = nb_abi::PROFILE_VOLD_STUB;
+/// Binder protocol 7 (Android 4.4 and older): card E4.
+pub const BINDER7: u32 = nb_abi::PROFILE_BINDER7;
+/// The guest runs on one CPU: card E4.
+pub const UNIPROCESSOR: u32 = nb_abi::PROFILE_UNIPROCESSOR;
 
 /// Profile names, their bits, and whether this runtime implements them.
-const NAMES: [(&str, u32, bool); 6] = [
+const NAMES: [(&str, u32, bool); 7] = [
     ("goldfish", GOLDFISH, true),
     ("legacy-alarm", LEGACY_ALARM, false),
-    ("legacy-logger", LEGACY_LOGGER, false),
+    ("legacy-logger", LEGACY_LOGGER, true),
     ("hwbinder", HWBINDER, true),
     ("anon-copy", ANON_COPY, false),
     ("trace", TRACE, false),
+    ("uniprocessor", UNIPROCESSOR, true),
 ];
 
 /// The part of `rom.json` the boot uses.
@@ -97,6 +102,8 @@ pub struct Compat {
     /// in Android 5 (audio_hw_generic), 48 kHz in goldfish_legacy (7.1,
     /// 9). The supervisor converts it for the app's player.
     pub eac_rate: u32,
+    /// Binder protocol 7: the broker reads and writes 32-bit structures.
+    pub binder7: bool,
 }
 
 /// Init's `PATH` in Android 7.1.
@@ -148,6 +155,7 @@ impl Rom {
             } else {
                 48_000
             },
+            binder7: self.android_api < 21,
         }
     }
 
@@ -245,6 +253,15 @@ impl Rom {
         if self.android_api < 23 {
             bits |= VOLD_STUB;
         }
+        // Android 4.4's binder is protocol 7, its structures 32-bit
+        // (binder-wire.md addendum E4).
+        if self.android_api < 21 {
+            bits |= BINDER7;
+        }
+        // Before logd (Android 5), liblog writes to /dev/log/<buffer>.
+        if self.android_api < 21 {
+            bits |= LEGACY_LOGGER;
+        }
         // Init 7.1 sets ro.boot.X from androidboot.X, ro.hardware from
         // androidboot.hardware, and, with qemu=1, ro.kernel.X from X.
         let mut boot_words = Vec::new();
@@ -319,7 +336,8 @@ mod tests {
             rom.compat(),
             Compat {
                 legacy_addrinfo: false,
-                eac_rate: 48_000
+                eac_rate: 48_000,
+                binder7: false,
             }
         );
         rom.android_api = 22;
@@ -327,9 +345,18 @@ mod tests {
             rom.compat(),
             Compat {
                 legacy_addrinfo: true,
-                eac_rate: 44_100
+                eac_rate: 44_100,
+                binder7: false,
             }
         );
+        // Android 4.4: binder protocol 7, in the broker and the shim.
+        rom.android_api = 19;
+        assert!(rom.compat().binder7);
+        let o = Options::default();
+        assert_ne!(rom.boot(o).unwrap().bits & BINDER7, 0);
+        rom.android_api = 21;
+        assert!(!rom.compat().binder7);
+        assert_eq!(rom.boot(o).unwrap().bits & BINDER7, 0);
     }
 
     #[test]
@@ -455,7 +482,7 @@ mod tests {
             ("goldfish", true),
             ("hwbinder", true),
             ("legacy-alarm", false),
-            ("legacy-logger", false),
+            ("legacy-logger", true),
             ("anon-copy", false),
             ("trace", false),
         ] {

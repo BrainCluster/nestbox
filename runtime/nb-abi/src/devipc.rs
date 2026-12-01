@@ -100,6 +100,15 @@ pub const DEV_INPUT32: &[u8] = b"input0:32";
 /// First packet: this connection is the guest's `/dev/eac`, the emulator's
 /// sound device (docs/specs/audio.md).
 pub const DEV_EAC: &[u8] = b"eac";
+/// `/dev/log/<buffer>` of Android 4.4 and older (card E4): the name is
+/// this prefix and the buffer's (`main`, `radio`, `events`, `system`). A
+/// writer's connection carries one message per packet.
+pub const DEV_LOG_WRITE: &[u8] = b"logw:";
+/// A reader of `/dev/log/<buffer>`: the answer is [`LOG_READER_MAGIC`] with
+/// the reader's descriptor attached, a socket that gives one
+/// `struct logger_entry` per `read`.
+pub const DEV_LOG_READ: &[u8] = b"logr:";
+pub const LOG_READER_MAGIC: u32 = 0x474c_424e;
 
 /// Socket in the container's `run` directory for the app's audio player
 /// (`SOCK_SEQPACKET`): the supervisor sends the guest's sound as packets of

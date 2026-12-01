@@ -314,9 +314,25 @@ fn send_resp(fd: RawFd, status: i32, write_consumed: u64, fix: &[u32], data: &[u
 
 /// Descriptor numbers named by `BINDER_TYPE_FD` objects in the transactions
 /// of a write buffer. The broker has to ask the sender for them before the
-/// state machine can run.
-fn scan_fds(pid: i32, w: &[u8]) -> Vec<u32> {
+/// state machine can run. `narrow`: protocol 7 (card E4), whose commands
+/// are read widened and whose offsets are `u32` values.
+fn scan_fds(pid: i32, w: &[u8], narrow: bool) -> Vec<u32> {
     let u64at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let wide;
+    let w = if narrow {
+        wide = nb_binder::narrow::widen(w).0;
+        &wide[..]
+    } else {
+        w
+    };
+    let entry = if narrow { 4 } else { 8 };
+    let off_at = |b: &[u8]| {
+        if narrow {
+            u32::from_le_bytes(b[..4].try_into().unwrap()) as u64
+        } else {
+            u64at(b, 0)
+        }
+    };
     let mut need = Vec::new();
     let mut pos = 0;
     while pos + 4 <= w.len() {
@@ -334,22 +350,22 @@ fn scan_fds(pid: i32, w: &[u8]) -> Vec<u32> {
         if cmd != BC_TRANSACTION && cmd != BC_REPLY {
             continue;
         }
-        let n = (u64at(arg, TR_OFFSETS_SIZE) / 8) as usize;
+        let n = (u64at(arg, TR_OFFSETS_SIZE) / entry as u64) as usize;
         if n == 0 || n > MAX_MAP / 8 {
             continue;
         }
-        let mut offs = vec![0u8; n * 8];
+        let mut offs = vec![0u8; n * entry];
         if !read_mem(pid, u64at(arg, TR_OFFSETS_PTR), &mut offs) {
             continue;
         }
         let data = u64at(arg, TR_DATA_PTR);
         // The first 16 bytes of every object: type, flags, handle.
         let mut heads = vec![0u8; n * 16];
-        for (chunk, head) in offs.chunks(8 * 512).zip(heads.chunks_mut(16 * 512)) {
+        for (chunk, head) in offs.chunks(entry * 512).zip(heads.chunks_mut(16 * 512)) {
             let remote: Vec<libc::iovec> = chunk
-                .chunks(8)
+                .chunks(entry)
                 .map(|o| libc::iovec {
-                    iov_base: data.wrapping_add(u64at(o, 0)) as usize as *mut libc::c_void,
+                    iov_base: data.wrapping_add(off_at(o)) as usize as *mut libc::c_void,
                     iov_len: 16,
                 })
                 .collect();
@@ -676,7 +692,7 @@ impl Broker {
                     send_resp(fd, -libc::EFAULT, a[2], &[], &[], &[]);
                     return;
                 }
-                let need = scan_fds(pid, &wdata);
+                let need = scan_fds(pid, &wdata, self.core.narrow);
                 if self.core.trace && !need.is_empty() {
                     eprintln!("binder:   {pid}:{tid} needs fds {need:?}");
                 }
@@ -967,6 +983,7 @@ pub fn supervise(
                 threads: HashMap::new(),
             };
             b.core.trace = trace_binder;
+            b.core.narrow = compat.binder7;
             b.watch(listener);
             b
         })
@@ -984,6 +1001,7 @@ pub fn supervise(
         ep,
         display,
         compat.eac_rate,
+        Some(&dir.join("log")),
     )?;
     // Threads only now, in the parent: the guest's process was forked
     // from a single-threaded one.

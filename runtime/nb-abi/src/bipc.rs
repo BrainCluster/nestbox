@@ -19,9 +19,14 @@ pub const BINDER_VERSION: u32 = 0xc004_6209;
 /// `flat_binder_object` whose flags the driver keeps for the node. Handled
 /// as `BINDER_SET_CONTEXT_MGR`.
 pub const BINDER_SET_CONTEXT_MGR_EXT: u32 = 0x4018_620d;
+/// Protocol 7 (Android 4.4 and older, card E4): `struct binder_write_read`
+/// of six 32-bit fields. The other requests are the same in both.
+pub const PROTOCOL_VERSION_7: i32 = 7;
+pub const BINDER_WRITE_READ_32: u32 = 0xc018_6201;
 /// Every request number above: the shim traps exactly these.
 pub const BINDER_IOCTLS: &[u32] = &[
     BINDER_WRITE_READ,
+    BINDER_WRITE_READ_32,
     BINDER_SET_IDLE_TIMEOUT,
     BINDER_SET_MAX_THREADS,
     BINDER_SET_IDLE_PRIORITY,

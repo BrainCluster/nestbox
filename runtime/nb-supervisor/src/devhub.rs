@@ -22,6 +22,11 @@ enum Kind {
     Sink {
         wide: bool,
     },
+    /// A writer of `/dev/log/<buffer>` (card E4), opened by `pid`.
+    LogWriter {
+        buf: usize,
+        pid: i32,
+    },
     Host,
 }
 
@@ -33,6 +38,7 @@ pub struct DevHub {
     conns: HashMap<RawFd, Kind>,
     audio: crate::audio::Audio,
     display: Display,
+    log: crate::logger::Logger,
 }
 
 fn fb_info(d: &Display) -> FbInfo {
@@ -69,6 +75,52 @@ fn send_fb(sock: RawFd, fd: RawFd, d: &Display) {
         libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
         libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT);
     }
+}
+
+/// Sends `data` with descriptor `fd` attached.
+fn send_fd(sock: RawFd, data: &[u8], fd: RawFd) {
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: CMSG_SPACE is a pure computation.
+    let space = unsafe { libc::CMSG_SPACE(4) } as usize;
+    let mut ctl = [0u64; 4];
+    // SAFETY: as in send_fb.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctl.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+        libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
+        libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT);
+    }
+}
+
+/// The process at the other end of a connection.
+fn peer_pid(fd: RawFd) -> i32 {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: valid output buffer.
+    unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    cred.pid
 }
 
 /// Events per packet to a guest reader.
@@ -122,6 +174,7 @@ impl DevHub {
         ep: RawFd,
         display: Display,
         eac_rate: u32,
+        log_dir: Option<&std::path::Path>,
     ) -> Result<DevHub, String> {
         // SAFETY: plain syscalls; results are checked.
         let fb = unsafe {
@@ -157,6 +210,7 @@ impl DevHub {
             conns: HashMap::new(),
             audio: crate::audio::Audio::new(audio_listener, mic_listener, eac_rate),
             display,
+            log: crate::logger::Logger::new(log_dir),
         };
         h.watch(dev_listener);
         h.watch(host_listener);
@@ -249,7 +303,8 @@ impl DevHub {
         if !self.conns.contains_key(&fd) {
             return false;
         }
-        let mut buf = [0u8; 4096];
+        // A log message is up to 4 KiB.
+        let mut buf = [0u8; 8192];
         let mut from_host = Vec::new();
         loop {
             // SAFETY: valid buffer.
@@ -286,6 +341,19 @@ impl DevHub {
                     } else if packet == DEV_INPUT64 || packet == DEV_INPUT32 {
                         let wide = packet == DEV_INPUT64;
                         self.conns.insert(fd, Kind::Sink { wide });
+                    } else if let Some(name) = packet.strip_prefix(DEV_LOG_WRITE)
+                        && let Some(buf) = crate::logger::buffer_index(name)
+                    {
+                        let pid = peer_pid(fd);
+                        self.conns.insert(fd, Kind::LogWriter { buf, pid });
+                    } else if let Some(name) = packet.strip_prefix(DEV_LOG_READ)
+                        && let Some(buf) = crate::logger::buffer_index(name)
+                    {
+                        if let Some(r) = self.log.reader(buf) {
+                            send_fd(fd, &LOG_READER_MAGIC.to_le_bytes(), r.as_raw_fd());
+                        }
+                        self.close(fd);
+                        break;
                     } else {
                         self.close(fd);
                         break;
@@ -294,6 +362,7 @@ impl DevHub {
                 // What the guest writes to its input device (LEDs, force
                 // feedback) is dropped.
                 Kind::Sink { .. } => {}
+                Kind::LogWriter { buf, pid } => self.log.write(buf, pid, packet),
                 // A burst from the host goes on as one packet.
                 Kind::Host => from_host.extend(decode(packet)),
             }

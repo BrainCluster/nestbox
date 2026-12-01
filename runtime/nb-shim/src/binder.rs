@@ -560,8 +560,13 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             if a[2] == 0 {
                 return -(EFAULT as isize);
             }
+            let v = if st().profile & nb_abi::PROFILE_BINDER7 != 0 {
+                PROTOCOL_VERSION_7
+            } else {
+                PROTOCOL_VERSION
+            };
             // SAFETY: the guest passed a `struct binder_version *`.
-            unsafe { (a[2] as *mut i32).write_unaligned(PROTOCOL_VERSION) };
+            unsafe { (a[2] as *mut i32).write_unaligned(v) };
             return 0;
         }
         BINDER_SET_IDLE_TIMEOUT | BINDER_SET_IDLE_PRIORITY => return 0,
@@ -583,6 +588,25 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
     match cmd {
         // SAFETY: the guest passed a `struct binder_write_read *`.
         BINDER_WRITE_READ => unsafe { write_read(c, sock, req, a[2] as *mut u64) },
+        // Protocol 7: the same fields, 32 bits each. The broker reads and
+        // writes the commands in protocol 7 too (its `narrow` mode).
+        BINDER_WRITE_READ_32 => {
+            let p = a[2] as *mut u32;
+            if p.is_null() {
+                return -(EFAULT as isize);
+            }
+            // SAFETY: the guest passed a `struct binder_write_read *` of
+            // six u32 values.
+            let mut wide: [u64; 6] = core::array::from_fn(|i| unsafe { p.add(i).read_unaligned() } as u64);
+            // SAFETY: `wide` is a binder_write_read of six u64 values.
+            let r = unsafe { write_read(c, sock, req, wide.as_mut_ptr()) };
+            // SAFETY: as above.
+            unsafe {
+                p.add(1).write_unaligned(wide[1] as u32);
+                p.add(4).write_unaligned(wide[4] as u32);
+            }
+            r
+        }
         BINDER_SET_MAX_THREADS => {
             if a[2] == 0 {
                 return -(EFAULT as isize);

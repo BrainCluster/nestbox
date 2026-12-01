@@ -819,3 +819,108 @@ fn a_dead_reply_comes_after_the_deferred_complete() {
     );
     assert!(w.wr(c, 21, &[]).is_empty(), "nothing left over");
 }
+
+/// Protocol 7 (card E4): a narrow `binder_transaction_data`.
+fn txn7(cmd: u32, handle: u32, code: u32, flags: u32, size: (usize, usize), ptrs: (u64, u64)) -> Vec<u8> {
+    let mut w = cmd.to_le_bytes().to_vec();
+    for v in [handle, 0, code, flags, 0, 0, size.0 as u32, size.1 as u32, ptrs.0 as u32, ptrs.1 as u32] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w
+}
+
+/// The narrow read commands in `d`: code and argument.
+fn cmds7(d: &[u8]) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= d.len() {
+        let cmd = u32le(d, i);
+        let sz = ((cmd >> 16) & 0x3fff) as usize;
+        out.push((cmd, d[i + 4..i + 4 + sz].to_vec()));
+        i += 4 + sz;
+    }
+    out
+}
+
+#[test]
+fn protocol_7_carries_32_bit_structures() {
+    const BC_TRANSACTION7: u32 = 0x4028_6300;
+    const BC_REPLY7: u32 = 0x4028_6301;
+    const BC_FREE_BUFFER7: u32 = 0x4004_6303;
+    const BR_TRANSACTION7: u32 = 0x8028_7202;
+    const BR_REPLY7: u32 = 0x8028_7203;
+    const BR_INCREFS7: u32 = 0x8008_7207;
+    let mut w = World::new();
+    w.b.narrow = true;
+    let sm = with_manager(&mut w);
+    let cl = w.proc(20);
+
+    // The client hands the manager a local object: 4 bytes, then a
+    // 16-byte flat_binder_object, its offset a u32.
+    let mut data = 7u32.to_le_bytes().to_vec();
+    for v in [TYPE_BINDER, 0, 0x1234, 0x5678] {
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    let d = w.put(20, &data);
+    let o = w.put(20, &4u32.to_le_bytes());
+    let call = txn7(BC_TRANSACTION7, 0, 3, 0, (data.len(), 4), (d, o));
+    w.b.write_read(&mut w.h, cl, 20, 1020, &call, 0, 256, 0);
+    let done = w.b.take_completions();
+    // A thread's first ioctl returns at once (NEED_RETURN): the whole
+    // narrow command was consumed.
+    let first = done.iter().find(|c| c.proc == cl).expect("the client's first call returns");
+    assert_eq!(first.write_consumed, call.len() as u64);
+    let mut client_read = cmds7(&first.data);
+    let to_sm = done.iter().find(|c| c.proc == sm).expect("the manager wakes up");
+    let (_, tr) = cmds7(&to_sm.data)
+        .into_iter()
+        .find(|(c, _)| *c == BR_TRANSACTION7)
+        .expect("a protocol 7 transaction");
+    assert_eq!(tr.len(), 40);
+    let f = |i: usize| u32le(&tr, i);
+    assert_eq!((f(8), f(16), f(24), f(28)), (3, 20, 20, 4), "code, pid, sizes");
+    let (buf, offs) = ((f(32) as u64 - BASE) as usize, (f(36) as u64 - BASE) as usize);
+    let mem = &w.h.bufs[&sm];
+    assert_eq!(u32le(mem, offs), 4);
+    assert_eq!(u32le(mem, buf + 4), TYPE_HANDLE, "the object became a handle");
+    assert_ne!(u32le(mem, buf + 12), 0);
+    assert_eq!(u32le(mem, buf + 16), 0, "no cookie for a handle");
+
+    // The manager frees the buffer and replies; the client learns of its
+    // object's new reference in protocol 7 too.
+    let mut reply = cmd32(BC_FREE_BUFFER7, f(32));
+    reply.extend(txn7(BC_REPLY7, 0, 0, 0, (0, 0), (0, 0)));
+    w.b.write_read(&mut w.h, sm, 10, 1010, &reply, 0, 256, 0);
+    let mut done = w.b.take_completions();
+    w.b.write_read(&mut w.h, cl, 20, 1020, &[], 0, 256, 0);
+    done.extend(w.b.take_completions());
+    let to_cl = done.iter().find(|c| c.proc == cl).expect("the client gets its reply");
+    assert_eq!(to_cl.status, 0);
+    client_read.extend(cmds7(&to_cl.data));
+    let cmds = client_read;
+    assert!(cmds.iter().any(|(c, _)| *c == BR_REPLY7), "{cmds:x?}");
+    let incref = cmds.iter().find(|(c, _)| *c == BR_INCREFS7).expect("BR_INCREFS");
+    assert_eq!((u32le(&incref.1, 0), u32le(&incref.1, 4)), (0x1234, 0x5678));
+    let to_sm = done.iter().find(|c| c.proc == sm).expect("the manager's write completes");
+    assert_eq!(to_sm.write_consumed, reply.len() as u64);
+}
+
+#[test]
+fn protocol_7_widening_maps_consumed_bytes_back() {
+    let w = [
+        cmd32(0x4004_6304, 1),                  // BC_INCREFS
+        0x630cu32.to_le_bytes().to_vec(),       // BC_ENTER_LOOPER
+        cmd32(0x4004_6310, 0xabcd),             // BC_DEAD_BINDER_DONE
+    ]
+    .concat();
+    let (wide, marks) = narrow::widen(&w);
+    assert_eq!(wide.len(), 8 + 4 + 12);
+    assert_eq!(u32le(&wide, 12), 0x4008_6310);
+    assert_eq!(u64le(&wide, 16), 0xabcd);
+    assert_eq!(narrow::consumed(&marks, 12), 12);
+    assert_eq!(narrow::consumed(&marks, wide.len()), w.len());
+    // An unknown command is left for the driver to refuse.
+    let (wide, marks) = narrow::widen(&[cmd32(0x4004_6304, 1), cmd32(0x4004_63ff, 0)].concat());
+    assert_eq!(wide.len(), 16);
+    assert_eq!(narrow::consumed(&marks, 8), 8);
+}

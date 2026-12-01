@@ -10,6 +10,7 @@ pub mod clip;
 pub mod clipproto;
 #[cfg(target_os = "android")]
 pub mod devhub;
+pub mod logger;
 #[cfg(target_os = "android")]
 pub mod gfpipe;
 #[cfg(target_os = "android")]

@@ -1292,6 +1292,9 @@ mod android {
         let mut env_p: Vec<*const libc::c_char> =
             env.iter().chain(&rom_env).map(|a| a.as_ptr()).collect();
         env_p.push(std::ptr::null());
+        if prof.bits & nb_abi::PROFILE_UNIPROCESSOR != 0 {
+            crate::pin_to_one_cpu();
+        }
         // SAFETY: valid NUL-terminated arrays.
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
         Err(format!(
@@ -1305,3 +1308,38 @@ mod android {
     #[allow(dead_code)]
     fn _assert_read<T: Read>(_: &T) {}
 }
+
+/// A ROM built for one CPU (the `uniprocessor` profile, card E4) runs on
+/// one: this process and everything it starts. Its code lacks the memory
+/// barriers a second core needs. The fastest core the app may use is
+/// taken (`cpu_capacity`, the highest number on a tie).
+#[cfg(target_os = "android")]
+fn pin_to_one_cpu() {
+    // SAFETY: cpu_set_t is plain data; the calls get valid pointers.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) != 0 {
+            return;
+        }
+        let capacity = |cpu: usize| {
+            std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/cpu_capacity"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let best = (0..libc::CPU_SETSIZE as usize)
+            .filter(|&c| libc::CPU_ISSET(c, &set))
+            .max_by_key(|&c| (capacity(c), c));
+        let Some(cpu) = best else {
+            return;
+        };
+        let mut one: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(cpu, &mut one);
+        if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &one) == 0 {
+            eprintln!("nb-run: the guest runs on CPU {cpu} (uniprocessor ROM)");
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn pin_to_one_cpu() {}

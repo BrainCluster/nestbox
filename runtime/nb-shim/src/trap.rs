@@ -211,6 +211,8 @@ const TRAPS_A32: &[u32] = &[
     a32::GETSOCKNAME,
     a32::GETPEERNAME,
     a32::CONNECT,
+    // Android 4.4's vfork (card E4): run as fork, see vfork_as_fork.
+    a32::VFORK,
 ];
 
 // PR_CAPBSET_DROP needs CAP_SETPCAP; zygote drops the bounding set before
@@ -245,6 +247,10 @@ const SO_BUFFORCE: &[u32] = &[32, 33];
 const ALARM_CLOCKS: &[u32] = &[8, 9];
 // mmap with exactly PROT_READ: how a process maps its binder receive buffer.
 const MMAP_READ_ONLY: &[u32] = &[1];
+const CLONE_VM: usize = 0x100;
+const CLONE_VFORK: usize = 0x4000;
+#[cfg(target_arch = "arm")]
+const SIGCHLD_NR: usize = 17;
 
 const CONDS_A64: &[Cond] = &[
     Cond::ArgIn {
@@ -325,6 +331,13 @@ const CONDS_A64: &[Cond] = &[
         arg: 1,
         mask: 0xff00,
         value: 0x4500,
+    },
+    // vfork (bionic: clone with CLONE_VFORK, no new stack): see vfork_as_fork.
+    Cond::ArgMaskEq {
+        nr: a64::CLONE,
+        arg: 0,
+        mask: CLONE_VFORK as u32,
+        value: CLONE_VFORK as u32,
     },
     // Making memory executable: execmod fallback (syscalls.md section 9).
     Cond::ArgMaskEq {
@@ -427,6 +440,12 @@ const CONDS_A32: &[Cond] = &[
         arg: 1,
         mask: 0xff00,
         value: 0x4500,
+    },
+    Cond::ArgMaskEq {
+        nr: a32::CLONE,
+        arg: 0,
+        mask: CLONE_VFORK as u32,
+        value: CLONE_VFORK as u32,
     },
     Cond::ArgMaskEq {
         nr: a32::MPROTECT,
@@ -598,6 +617,42 @@ fn release_slot(i: usize) {
     POOL_USED.fetch_and(!(1 << i), Ordering::Release);
 }
 
+static POOL_EMPTY_NOTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Runs `call` on a stack of the pool or, with none left, on one mapped for
+/// it: never on the guest's, which may be too small for path translation.
+///
+/// # Safety
+/// As `run_call`.
+unsafe fn run_on_pool(call: &mut Call) {
+    // SAFETY: caller contract; the stacks are ours.
+    unsafe {
+        if let Some(i) = claim_slot() {
+            let top = POOL_BASE.load(Ordering::Relaxed) + (i + 1) * SLOT_SIZE;
+            nb_on_stack(run_call, call, top);
+            release_slot(i);
+            return;
+        }
+        if !POOL_EMPTY_NOTED.swap(true, Ordering::Relaxed) {
+            trace_kmsg(b"nb: handler stacks all in use; mapping more, pid ", sys!(nr::GETPID) as usize);
+        }
+        let p = mmap(
+            0,
+            SLOT_SIZE,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+            -1,
+            0,
+        );
+        if is_err(p) {
+            run_call(call);
+            return;
+        }
+        nb_on_stack(run_call, call, p as usize + SLOT_SIZE);
+        sys!(nr::MUNMAP, p, SLOT_SIZE);
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".globl nb_on_stack",
@@ -697,14 +752,7 @@ pub unsafe extern "C" fn entry_syscall(n: usize, args: *const [usize; 6]) -> isi
     };
     // SAFETY: as in on_sigsys.
     unsafe {
-        match claim_slot() {
-            Some(i) => {
-                let top = POOL_BASE.load(Ordering::Relaxed) + (i + 1) * SLOT_SIZE;
-                nb_on_stack(run_call, &mut call, top);
-                release_slot(i);
-            }
-            None => run_call(&mut call),
-        }
+        run_on_pool(&mut call);
     }
     call.ret
 }
@@ -731,15 +779,260 @@ unsafe extern "C" fn on_sigsys(_sig: i32, info: *mut i32, uc: *mut u8) {
             uc,
             ret: 0,
         };
-        match claim_slot() {
-            Some(i) => {
-                let top = POOL_BASE.load(Ordering::Relaxed) + (i + 1) * SLOT_SIZE;
-                nb_on_stack(run_call, &mut call, top);
-                release_slot(i);
-            }
-            None => run_call(&mut call),
-        }
+        run_on_pool(&mut call);
         *regs = call.ret as usize;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fault reports (card E4): with --trace, a crash prints where it happened,
+// with the mappings around its pc and lr. The guest's own handlers for these
+// signals are not installed then.
+// ---------------------------------------------------------------------------
+
+const FAULT_SIGNALS: [usize; 4] = [4, 7, 8, 11]; // SIGILL, SIGBUS, SIGFPE, SIGSEGV
+const SA_RESETHAND: usize = 0x8000_0000;
+#[cfg(target_arch = "aarch64")]
+const SI_ADDR: usize = 16;
+#[cfg(target_arch = "arm")]
+const SI_ADDR: usize = 12;
+/// Indices of lr, sp and pc among the general registers.
+#[cfg(target_arch = "aarch64")]
+const REG_LR_SP_PC: [usize; 3] = [30, 31, 32];
+#[cfg(target_arch = "arm")]
+const REG_LR_SP_PC: [usize; 3] = [14, 13, 15];
+
+static mut MAPS: [u8; 128 * 1024] = [0; 128 * 1024];
+/// The report, written at the end to stderr and to the guest's kernel log
+/// (init sends its stderr to /dev/null).
+static mut REPORT: [u8; 16384] = [0; 16384];
+static REPORT_LEN: AtomicUsize = AtomicUsize::new(0);
+
+fn out(b: &[u8]) {
+    let n = REPORT_LEN.load(Ordering::Relaxed);
+    // SAFETY: only the dying thread writes the report.
+    let r = unsafe { &mut *core::ptr::addr_of_mut!(REPORT) };
+    let k = b.len().min(r.len() - n);
+    r[n..n + k].copy_from_slice(&b[..k]);
+    REPORT_LEN.store(n + k, Ordering::Relaxed);
+}
+
+fn hex(v: usize) {
+    let digits = core::mem::size_of::<usize>() * 2;
+    let mut b = [0u8; 18];
+    b[0] = b'0';
+    b[1] = b'x';
+    for i in 0..digits {
+        let d = (v >> ((digits - 1 - i) * 4)) & 0xf;
+        b[2 + i] = if d < 10 { b'0' + d as u8 } else { b'a' + d as u8 - 10 };
+    }
+    out(&b[..2 + digits]);
+}
+
+fn dec(v: usize) {
+    let mut b = [0u8; 20];
+    out(sys::fmt_dec(v as u64, &mut b));
+}
+
+#[repr(C)]
+struct Iov {
+    base: usize,
+    len: usize,
+}
+
+fn sp_iov(base: usize, len: usize) -> Iov {
+    Iov { base, len }
+}
+
+fn parse_hex(b: &[u8]) -> usize {
+    b.iter().fold(0usize, |v, &c| {
+        let d = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => 0,
+        };
+        v.wrapping_shl(4) | d as usize
+    })
+}
+
+/// Appends the report to the host file the guest's `/dev/kmsg` is bound to.
+fn report_to_kmsg(report: &[u8]) {
+    let st = st();
+    for i in 0..(st.n_bindings as usize).min(st.bindings.len()) {
+        if st.bindings[i].guest.as_bytes() != b"/dev/kmsg" {
+            continue;
+        }
+        let host = st.bindings[i].host.as_bytes();
+        let mut path = [0u8; 256];
+        if host.len() >= path.len() {
+            return;
+        }
+        path[..host.len()].copy_from_slice(host);
+        const O_WRONLY_APPEND: usize = 0o2001;
+        // SAFETY: valid NUL-terminated path and buffer.
+        unsafe {
+            let fd = sys!(nr::OPENAT, AT_FDCWD, path.as_ptr(), O_WRONLY_APPEND, 0);
+            if fd >= 0 {
+                sys!(nr::WRITE, fd, report.as_ptr(), report.len());
+                sys!(nr::CLOSE, fd);
+            }
+        }
+        return;
+    }
+}
+
+extern "C" fn on_fault(sig: i32, info: *const u8, uc: *const u8) {
+    // SAFETY: the kernel passed a siginfo and a ucontext.
+    let (addr, lr, sp, pc) = unsafe {
+        let regs = uc.add(UC_REGS) as *const usize;
+        #[cfg(target_arch = "aarch64")]
+        let r = |i: usize| regs.add(i).read_unaligned();
+        #[cfg(target_arch = "arm")]
+        let r = |i: usize| (regs as *const u32).add(i).read_unaligned() as usize;
+        (
+            (info.add(SI_ADDR) as *const usize).read_unaligned(),
+            r(REG_LR_SP_PC[0]),
+            r(REG_LR_SP_PC[1]),
+            r(REG_LR_SP_PC[2]),
+        )
+    };
+    // SAFETY: no preconditions.
+    let pid = unsafe { sys!(nr::GETPID) } as usize;
+    out(b"nb: fault: pid ");
+    dec(pid);
+    out(b" signal ");
+    dec(sig as usize);
+    for (name, v) in [(&b"  addr "[..], addr), (b"  pc ", pc), (b"  lr ", lr), (b"  sp ", sp)] {
+        out(name);
+        hex(v);
+    }
+    out(b"\n");
+    // The mappings that hold pc, lr and the address.
+    // SAFETY: plain syscalls; MAPS is only used here, on the way to dying.
+    unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, c"/proc/self/maps".as_ptr(), 0, 0);
+        if fd >= 0 {
+            let buf = &mut *core::ptr::addr_of_mut!(MAPS);
+            let mut n = 0;
+            while n < buf.len() {
+                let r = sys!(nr::READ, fd, buf.as_mut_ptr().add(n), buf.len() - n);
+                if r <= 0 {
+                    break;
+                }
+                n += r as usize;
+            }
+            sys!(nr::CLOSE, fd);
+            for line in buf[..n].split(|&c| c == b'\n') {
+                let Some(dash) = line.iter().position(|&c| c == b'-') else {
+                    continue;
+                };
+                let end = line[dash + 1..]
+                    .iter()
+                    .position(|&c| c == b' ')
+                    .map_or(line.len(), |e| dash + 1 + e);
+                let (lo, hi) = (parse_hex(&line[..dash]), parse_hex(&line[dash + 1..end]));
+                if (lo..hi).contains(&pc) || (lo..hi).contains(&lr) || (lo..hi).contains(&addr) {
+                    out(b"nb:   ");
+                    out(line);
+                    out(b"\n");
+                }
+            }
+            // A crude backtrace: the words on the stack that point into
+            // executable mappings, as file and offset. Read with
+            // process_vm_readv, which fails instead of faulting.
+            const WORDS: usize = 2048;
+            let mut stack = [0usize; WORDS];
+            let local = [sp_iov(stack.as_mut_ptr() as usize, WORDS * core::mem::size_of::<usize>())];
+            let remote = [sp_iov(sp, WORDS * core::mem::size_of::<usize>())];
+            let got = sys!(
+                nr::PROCESS_VM_READV,
+                pid,
+                local.as_ptr(),
+                1,
+                remote.as_ptr(),
+                1,
+                0
+            );
+            let words = if got > 0 { got as usize / core::mem::size_of::<usize>() } else { 0 };
+            let mut shown = 0;
+            for (k, &w) in stack[..words].iter().enumerate() {
+                if shown >= 48 {
+                    break;
+                }
+                for line in buf[..n].split(|&c| c == b'\n') {
+                    let Some(dash) = line.iter().position(|&c| c == b'-') else {
+                        continue;
+                    };
+                    let end = line[dash + 1..]
+                        .iter()
+                        .position(|&c| c == b' ')
+                        .map_or(line.len(), |e| dash + 1 + e);
+                    let (lo, hi) = (parse_hex(&line[..dash]), parse_hex(&line[dash + 1..end]));
+                    if !(lo..hi).contains(&w) || line.get(end + 3) != Some(&b'x') {
+                        continue;
+                    }
+                    // "lo-hi perms offset dev inode   path"
+                    let fields: [&[u8]; 6] = {
+                        let mut f: [&[u8]; 6] = [&[]; 6];
+                        let mut i = 0;
+                        for part in line.split(|&c| c == b' ').filter(|p| !p.is_empty()) {
+                            if i < 6 {
+                                f[i] = part;
+                                i += 1;
+                            }
+                        }
+                        f
+                    };
+                    let file_off = parse_hex(fields[2]);
+                    out(b"nb:   sp+");
+                    dec(k * core::mem::size_of::<usize>());
+                    out(b" ");
+                    hex(w - lo + file_off);
+                    out(b" ");
+                    let path = fields[5];
+                    let tail = path.rsplit(|&c| c == b'/').next().unwrap_or(path);
+                    out(tail);
+                    out(b"\n");
+                    shown += 1;
+                    break;
+                }
+            }
+        }
+    }
+    let n = REPORT_LEN.load(Ordering::Relaxed);
+    // SAFETY: the report is complete.
+    let report: &[u8] = unsafe { &(&*core::ptr::addr_of!(REPORT))[..n] };
+    sys::eprint(report);
+    report_to_kmsg(report);
+    // SA_RESETHAND: returning faults again, now with the default action.
+}
+
+/// A trace line for the guest's kernel log too: init's stderr is /dev/null.
+fn trace_kmsg(msg: &[u8], n: usize) {
+    let mut line = [0u8; 128];
+    let mut d = [0u8; 20];
+    let num = sys::fmt_dec(n as u64, &mut d);
+    let (m, k) = (msg.len().min(100), num.len());
+    line[..m].copy_from_slice(&msg[..m]);
+    line[m..m + k].copy_from_slice(num);
+    line[m + k] = b'\n';
+    report_to_kmsg(&line[..m + k + 1]);
+}
+
+/// With --trace, reports faults (above).
+pub fn install_fault_reporter() {
+    if st().profile & PROFILE_TRACE == 0 {
+        return;
+    }
+    let act = KSigaction {
+        handler: on_fault as *const () as usize,
+        flags: SA_SIGINFO | SA_RESETHAND,
+        restorer: 0,
+        mask: [0; 8 / core::mem::size_of::<usize>()],
+    };
+    for s in FAULT_SIGNALS {
+        // SAFETY: valid sigaction struct.
+        unsafe { sys!(nr::RT_SIGACTION, s, &act as *const KSigaction, 0, 8) };
     }
 }
 
@@ -859,6 +1152,108 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             }
             nr::TRUNCATE64 => return flat(fs::pass_path(n, a, 0, None)),
             nr::STATFS64 => return flat(fs::statfs(n, a)),
+            // Android 4.4's bionic (card E4) uses the calls with a 32-bit
+            // length, which the phone refuses: the 64-bit ones take it as a
+            // register pair (after a pad register, EABI).
+            nr::TRUNCATE | nr::FTRUNCATE => {
+                let len = a[1] as u32 as i32 as i64;
+                let b = [a[0], 0, len as u32 as usize, (len >> 32) as u32 as usize, 0, 0];
+                return if n == nr::TRUNCATE {
+                    flat(fs::pass_path(nr::TRUNCATE64, &b, 0, None))
+                } else {
+                    raw(nr::FTRUNCATE64 as usize, &b)
+                };
+            }
+            // More of Android 4.4's older calls, which the phone refuses,
+            // as the newer ones that replaced them.
+            nr::ACCEPT => return raw(nr::ACCEPT4 as usize, &[a[0], a[1], a[2], 0, 0, 0]),
+            nr::SEND => return raw(nr::SENDTO as usize, &[a[0], a[1], a[2], a[3], 0, 0]),
+            nr::RECV => return raw(nr::RECVFROM as usize, &[a[0], a[1], a[2], a[3], 0, 0]),
+            nr::PIPE => return raw(nr::PIPE2 as usize, &[a[0], 0, 0, 0, 0, 0]),
+            nr::DUP2 => {
+                if a[0] == a[1] {
+                    // dup3 refuses equal descriptors; dup2 checks the one.
+                    let r = raw(nr::FCNTL64 as usize, &[a[0], 1, 0, 0, 0, 0]);
+                    return if r < 0 { r } else { a[1] as isize };
+                }
+                return raw(nr::DUP3 as usize, &[a[0], a[1], 0, 0, 0, 0]);
+            }
+            nr::EPOLL_CREATE => {
+                if (a[0] as i32) <= 0 {
+                    return -(EINVAL as isize);
+                }
+                return raw(nr::EPOLL_CREATE1 as usize, &[0; 6]);
+            }
+            nr::EPOLL_WAIT => {
+                return raw(nr::EPOLL_PWAIT as usize, &[a[0], a[1], a[2], a[3], 0, 8]);
+            }
+            nr::INOTIFY_INIT => return raw(nr::INOTIFY_INIT1 as usize, &[0; 6]),
+            nr::POLL => {
+                let ms = a[2] as i32;
+                let ts = [(ms / 1000) as isize, ((ms % 1000) * 1_000_000) as isize];
+                let tp = if ms < 0 { 0 } else { ts.as_ptr() as usize };
+                return raw(nr::PPOLL as usize, &[a[0], a[1], tp, 0, 8, 0]);
+            }
+            // The old calls take 32-bit signal sets.
+            nr::SIGPROCMASK => {
+                let mut set = (a[1] != 0).then(|| (a[1] as *const u32).read_unaligned() as u64);
+                // SIG_SETMASK replaces only the 32 signals the old set has:
+                // the others stay as they are.
+                if a[0] == 2
+                    && let Some(s) = set.as_mut()
+                {
+                    let mut cur = 0u64;
+                    rt_sigprocmask(&[0, 0, &mut cur as *mut u64 as usize, 8, 0, 0], uc);
+                    *s |= cur & !0xffff_ffff;
+                }
+                let mut old = 0u64;
+                let b = [
+                    a[0],
+                    set.as_ref().map_or(0, |s| s as *const u64 as usize),
+                    if a[2] != 0 { &mut old as *mut u64 as usize } else { 0 },
+                    8,
+                    0,
+                    0,
+                ];
+                let r = rt_sigprocmask(&b, uc);
+                if r == 0 && a[2] != 0 {
+                    (a[2] as *mut u32).write_unaligned(old as u32);
+                }
+                return r;
+            }
+            // utimes(path, timeval[2]) as utimensat.
+            nr::UTIMES => {
+                let tv = a[1] as *const i32;
+                let ts: [isize; 4] = if tv.is_null() {
+                    [0; 4]
+                } else {
+                    [
+                        tv.read_unaligned() as isize,
+                        tv.add(1).read_unaligned() as isize * 1000,
+                        tv.add(2).read_unaligned() as isize,
+                        tv.add(3).read_unaligned() as isize * 1000,
+                    ]
+                };
+                let tp = if tv.is_null() { 0 } else { ts.as_ptr() as usize };
+                return flat(fs::utimensat(&[AT_FDCWD as usize, a[0], tp, 0, 0, 0]));
+            }
+            // I/O priorities (Android 4.4's installd and dalvik): accepted
+            // and ignored, like the scheduling the guest cannot change.
+            nr::IOPRIO_SET => return 0,
+            nr::IOPRIO_GET => return 0x4004, // best effort, level 4
+            // sigsuspend(0, 0, mask): never with SIGSYS blocked.
+            nr::SIGSUSPEND => {
+                let mask = (a[2] as u32 as u64) & !(1u64 << (SIGSYS - 1));
+                return raw(nr::RT_SIGSUSPEND as usize, &[&mask as *const u64 as usize, 8, 0, 0, 0, 0]);
+            }
+            nr::SIGPENDING => {
+                let mut set = 0u64;
+                let r = raw(nr::RT_SIGPENDING as usize, &[&mut set as *mut u64 as usize, 8, 0, 0, 0, 0]);
+                if r == 0 {
+                    (a[0] as *mut u32).write_unaligned(set as u32);
+                }
+                return r;
+            }
             _ => {}
         }
 
@@ -928,6 +1323,21 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
 
             nr::CAPGET => capget(a[0] as *mut u32, a[1] as *mut u32),
             nr::CAPSET => capset(a[0] as *const u32, a[1] as *const u32),
+
+            // vfork as fork (card E4): a vfork child shares this memory
+            // until it execs, so the shim's handler running in it would
+            // change the parent's state: the handler stack it takes is never
+            // given back, and once all are gone the handler runs on guest
+            // stacks, too small for it. A copy costs more and is safe; the
+            // child only execs or exits. Only without a new stack: the child
+            // returns here, on the handler's stack.
+            nr::CLONE if a[0] & CLONE_VFORK != 0 && a[1] == 0 => {
+                let mut b = *a;
+                b[0] &= !(CLONE_VM | CLONE_VFORK);
+                raw(nr::CLONE as usize, &b)
+            }
+            #[cfg(target_arch = "arm")]
+            nr::VFORK => raw(nr::CLONE as usize, &[SIGCHLD_NR, 0, 0, 0, 0, 0]),
 
             nr::RT_SIGACTION => rt_sigaction(a),
             #[cfg(target_arch = "arm")]
@@ -1007,6 +1417,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                 (*st_mut()).counters[COUNTER_UNHANDLED] += 1;
                 if st().profile & PROFILE_TRACE != 0 {
                     sys::eprint_num(b"unhandled trapped syscall ", n as i64);
+                    trace_kmsg(b"nb: unhandled trapped syscall ", n as usize);
                 }
                 -(ENOSYS as isize)
             }
@@ -1274,6 +1685,10 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         }
         if act.is_null() {
             return raw(nr::RT_SIGACTION as usize, a);
+        }
+        // With --trace the fault reporter keeps its signals.
+        if st().profile & PROFILE_TRACE != 0 && FAULT_SIGNALS.contains(&a[0]) {
+            return 0;
         }
         // Remove SIGSYS from the mask applied while the guest's handler runs.
         let mut copy = act.read_unaligned();

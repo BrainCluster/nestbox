@@ -408,6 +408,27 @@ def cmd_guest_setup(args) -> int:
 # What `guest setup` gives `main` for images that are not Android 7.1: the
 # profile part of a ROM manifest (container-layout.md section 2.1).
 GUEST_PROFILES = {
+    # Android 4.4 (card E4): the emulator's older goldfish board. Binder
+    # protocol 7 and /dev/log come from the version, not the profile. The
+    # image is built for one CPU (no memory barriers): "uniprocessor".
+    "19": {
+        "android_api": 19,
+        "profile": ["goldfish", "uniprocessor"],
+        "env": {},
+        # The emulator gave Dalvik its heap sizes at boot (qemu-props); the
+        # image has none, and Dalvik's 16 MiB default is too small for the
+        # launcher. These are AOSP's phone-xhdpi values.
+        "boot_props": {
+            "ro.kernel.qemu": "1",
+            "ro.hardware": "goldfish",
+            "dalvik.vm.heapstartsize": "8m",
+            "dalvik.vm.heapgrowthlimit": "96m",
+            "dalvik.vm.heapsize": "256m",
+            "dalvik.vm.heaptargetutilization": "0.75",
+            "dalvik.vm.heapminfree": "512k",
+            "dalvik.vm.heapmaxfree": "8m",
+        },
+    },
     # Android 5.1 (card E5): the emulator's ranchu board, like 7.1.
     "22": {
         "android_api": 22,
@@ -1244,6 +1265,8 @@ def cmd_test(args) -> int:
 # Android SDK licence: usable locally for development, not redistributable.
 SYS_IMG_URL = "https://dl.google.com/android/repository/sys-img/android/{name}.zip"
 SYS_IMAGES = {
+    # Android 4.4 (card E4): 32-bit only, goldfish board.
+    "19": ("armeabi-v7a-19_r05", "armeabi-v7a"),
     # Android 5.1 (card E5).
     "22": ("arm64-v8a-22_r02", "arm64-v8a"),
     "25": ("arm64-v8a-25_r02", "arm64-v8a"),

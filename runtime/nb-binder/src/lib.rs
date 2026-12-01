@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+pub mod narrow;
 pub mod wire;
 use wire::*;
 
@@ -204,6 +205,8 @@ pub struct Binder<F> {
     out: Vec<Completion<F>>,
     /// Print one line per transaction to stderr.
     pub trace: bool,
+    /// Protocol 7, 32-bit structures (card E4, [`narrow`]).
+    pub narrow: bool,
 }
 
 fn align8(n: usize) -> usize {
@@ -239,6 +242,35 @@ impl<F> Binder<F> {
             touched: BTreeSet::new(),
             out: Vec::new(),
             trace: false,
+            narrow: false,
+        }
+    }
+
+    /// Size of an entry of a transaction's offsets array.
+    fn off_entry(&self) -> usize {
+        if self.narrow { 4 } else { 8 }
+    }
+
+    /// Entry `i` of the offsets array at `at`.
+    fn off_at(&self, mem: &[u8], at: usize, i: usize) -> usize {
+        if self.narrow {
+            u32le(mem, at + i * 4) as usize
+        } else {
+            u64le(mem, at + i * 8) as usize
+        }
+    }
+
+    /// The size of a `flat_binder_object`.
+    fn obj_size(&self) -> usize {
+        if self.narrow { narrow::OBJ_SIZE } else { OBJ_SIZE }
+    }
+
+    /// A `flat_binder_object`'s `binder` or `handle`, and `cookie`.
+    fn obj_vals(&self, mem: &[u8], at: usize) -> (u64, u64) {
+        if self.narrow {
+            (u32le(mem, at + 8) as u64, u32le(mem, at + 12) as u64)
+        } else {
+            (u64le(mem, at + 8), u64le(mem, at + 16))
         }
     }
 
@@ -410,7 +442,13 @@ impl<F> Binder<F> {
             self.out.push(done(-EINVAL, wconsumed));
             return;
         }
-        let (used, status) = self.thread_write(host, p, tid, euid, wdata);
+        let (used, status) = if self.narrow {
+            let (wide, marks) = narrow::widen(wdata);
+            let (used, status) = self.thread_write(host, p, tid, euid, &wide);
+            (narrow::consumed(&marks, used), status)
+        } else {
+            self.thread_write(host, p, tid, euid, wdata)
+        };
         let wc = wconsumed + used as u64;
         let avail = rsize.saturating_sub(rconsumed).min(MAX_READ);
         if status != 0 || avail == 0 {
@@ -474,7 +512,13 @@ impl<F> Binder<F> {
     }
 
     pub fn take_completions(&mut self) -> Vec<Completion<F>> {
-        std::mem::take(&mut self.out)
+        let mut out = std::mem::take(&mut self.out);
+        if self.narrow {
+            for c in &mut out {
+                c.data = narrow::narrow(&c.data);
+            }
+        }
+        out
     }
 
     /// Processes for which [`Binder::poll_ready`] may have changed.
@@ -872,20 +916,21 @@ impl<F> Binder<F> {
         let Some(b) = self.procs.get(&p).and_then(|x| x.bufs.get(&off)) else {
             return;
         };
-        let (data_size, n, target) = (b.data_size, b.offsets_size / 8, b.target_node);
+        let (data_size, n, target) = (b.data_size, b.offsets_size / self.off_entry(), b.target_node);
+        let obj = self.obj_size();
         if let Some(t) = target {
             self.dec_node(t, true, false);
         }
         let offs = off + align8(data_size);
         for i in 0..n.min(upto.unwrap_or(usize::MAX)) {
             let mem = host.buf(p);
-            let o = u64le(mem, offs + i * 8) as usize;
+            let o = self.off_at(mem, offs, i);
             // PTR and FDA objects hold no references; FDA descriptors are
             // the receiving shim's to close.
-            if o > data_size.saturating_sub(OBJ_SIZE) || data_size < OBJ_SIZE {
+            if o > data_size.saturating_sub(obj) || data_size < obj {
                 continue;
             }
-            let (ty, val) = (u32le(mem, off + o), u64le(mem, off + o + 8));
+            let (ty, val) = (u32le(mem, off + o), self.obj_vals(mem, off + o).0);
             match ty {
                 TYPE_BINDER | TYPE_WEAK_BINDER => {
                     if let Some(&node) = self.procs.get(&p).and_then(|x| x.nodes.get(&val)) {
@@ -1046,7 +1091,7 @@ impl<F> Binder<F> {
                     code,
                     flags,
                     data_size,
-                    offsets_size / 8,
+                    offsets_size / self.off_entry() as u64,
                     if reply { " (reply)" } else { "" },
                 );
             }
@@ -1096,7 +1141,7 @@ impl<F> Binder<F> {
                 let offs = off + align8(dsz);
                 if !host.copy_in(sender_pid, data_ptr, tp, off, dsz)
                     || !host.copy_in(sender_pid, offsets_ptr, tp, offs, osz)
-                    || !osz.is_multiple_of(8)
+                    || !osz.is_multiple_of(self.off_entry())
                 {
                     {
                         why = line!();
@@ -1105,7 +1150,8 @@ impl<F> Binder<F> {
                 }
                 if self.trace && osz > 0 {
                     let mem = host.buf(tp);
-                    let v: Vec<u64> = (0..osz / 8).map(|i| u64le(mem, offs + i * 8)).collect();
+                    let v: Vec<usize> =
+                        (0..osz / self.off_entry()).map(|i| self.off_at(mem, offs, i)).collect();
                     eprintln!(
                         "binder:   to {} buf {off:#x} data {data_ptr:#x} offsets {offsets_ptr:#x} extra {esz} -> {v:?}",
                         self.procs[&tp].pid
@@ -1125,18 +1171,19 @@ impl<F> Binder<F> {
                     (None, Some(n)) => self.nodes[&n].accept_fds,
                     _ => false,
                 };
-                for i in 0..osz / 8 {
-                    let o = u64le(host.buf(tp), offs + i * 8) as usize;
+                for i in 0..osz / self.off_entry() {
+                    let o = self.off_at(host.buf(tp), offs, i);
                     if dsz < 4 || o > dsz - 4 || o < min || !o.is_multiple_of(4) {
                         {
                             why = line!();
                             break 'o Err(BR_FAILED_REPLY);
                         };
                     }
+                    // Protocol 7 has neither PTR nor FDA objects.
                     let size = match u32le(host.buf(tp), off + o) {
-                        TYPE_PTR => PTR_SIZE,
-                        TYPE_FDA => FDA_SIZE,
-                        _ => OBJ_SIZE,
+                        TYPE_PTR if !self.narrow => PTR_SIZE,
+                        TYPE_FDA if !self.narrow => FDA_SIZE,
+                        _ => self.obj_size(),
                     };
                     if o + size > dsz {
                         {
@@ -1148,7 +1195,7 @@ impl<F> Binder<F> {
                     let at = off + o;
                     let mem = host.buf(tp);
                     let (ty, oflags) = (u32le(mem, at), u32le(mem, at + 4));
-                    let (val, cookie) = (u64le(mem, at + 8), u64le(mem, at + 16));
+                    let (val, cookie) = self.obj_vals(mem, at);
                     // The buffer of the PTR object a PTR or FDA names as its
                     // parent: its offset in the receive mapping and length.
                     let parent = |mem: &[u8], idx: u64| -> Option<(usize, usize)> {
@@ -1159,7 +1206,7 @@ impl<F> Binder<F> {
                         let addr = u64le(mem, po + 8).checked_sub(tbase)? as usize;
                         Some((addr, u64le(mem, po + 16) as usize))
                     };
-                    if ty == TYPE_PTR {
+                    if ty == TYPE_PTR && !self.narrow {
                         let (buffer, length) = (val, cookie as usize);
                         let (pidx, poff) = (u64le(mem, at + 24), u64le(mem, at + 32) as usize);
                         if length > sg_end - sg || !host.copy_in(sender_pid, buffer, tp, sg, length)
@@ -1192,7 +1239,7 @@ impl<F> Binder<F> {
                         done += 1;
                         continue;
                     }
-                    if ty == TYPE_FDA {
+                    if ty == TYPE_FDA && !self.narrow {
                         let (num, pidx, poff) =
                             (val as usize, cookie, u64le(mem, at + 24) as usize);
                         let Some((pb, plen)) = parent(mem, pidx) else {
@@ -1313,10 +1360,17 @@ impl<F> Binder<F> {
                             break 'o Err(BR_FAILED_REPLY);
                         }
                     }
+                    let narrow = self.narrow;
                     let mem = host.buf(tp);
-                    mem[at..at + 4].copy_from_slice(&nty.to_le_bytes());
-                    mem[at + 8..at + 16].copy_from_slice(&nval.to_le_bytes());
-                    mem[at + 16..at + 24].copy_from_slice(&ncookie.to_le_bytes());
+                    if narrow {
+                        mem[at..at + 4].copy_from_slice(&nty.to_le_bytes());
+                        mem[at + 8..at + 12].copy_from_slice(&(nval as u32).to_le_bytes());
+                        mem[at + 12..at + 16].copy_from_slice(&(ncookie as u32).to_le_bytes());
+                    } else {
+                        mem[at..at + 4].copy_from_slice(&nty.to_le_bytes());
+                        mem[at + 8..at + 16].copy_from_slice(&nval.to_le_bytes());
+                        mem[at + 16..at + 24].copy_from_slice(&ncookie.to_le_bytes());
+                    }
                     done += 1;
                 }
                 Ok(())

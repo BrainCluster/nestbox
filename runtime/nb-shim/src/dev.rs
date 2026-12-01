@@ -162,6 +162,87 @@ pub fn fetch_fb(flags: u32) -> isize {
     ctl.fd as isize
 }
 
+/// `open("/dev/log/<name>")` (card E4): a writer's descriptor is a
+/// connection to the supervisor, one message per `writev`; a reader's is a
+/// socket the supervisor fills with `struct logger_entry` packets.
+pub fn open_log(name: &[u8], flags: u32) -> isize {
+    let mut dev = [0u8; 32];
+    let reading = flags & 3 == 0;
+    let prefix = if reading { DEV_LOG_READ } else { DEV_LOG_WRITE };
+    let n = prefix.len() + name.len();
+    if n > dev.len() {
+        return -(ENOENT as isize);
+    }
+    dev[..prefix.len()].copy_from_slice(prefix);
+    dev[prefix.len()..n].copy_from_slice(name);
+    if !reading {
+        return connect(&dev[..n], flags);
+    }
+    let sock = connect(&dev[..n], O_CLOEXEC);
+    if sock < 0 {
+        return sock;
+    }
+    let mut magic = 0u32;
+    let iov = Iovec {
+        base: &mut magic as *mut u32 as usize,
+        len: 4,
+    };
+    let mut ctl = OneFd {
+        len: 0,
+        level: 0,
+        ty: 0,
+        fd: -1,
+        pad: 0,
+    };
+    let mut msg = MsgHdr {
+        name: 0,
+        namelen: 0,
+        iov: &iov as *const Iovec as usize,
+        iovlen: 1,
+        control: &mut ctl as *mut OneFd as usize,
+        controllen: core::mem::size_of::<OneFd>(),
+        flags: 0,
+    };
+    let cloexec = if flags & O_CLOEXEC != 0 {
+        MSG_CMSG_CLOEXEC
+    } else {
+        0
+    };
+    let mut r;
+    loop {
+        // SAFETY: valid msghdr pointing at live buffers.
+        r = unsafe { sys!(nr::RECVMSG, sock, &mut msg as *mut MsgHdr, cloexec) };
+        if r != -(EINTR as isize) {
+            break;
+        }
+    }
+    // SAFETY: closing our own socket.
+    unsafe { sys!(nr::CLOSE, sock) };
+    let got_fd = msg.controllen >= core::mem::size_of::<usize>() + 12
+        && ctl.level == SOL_SOCKET
+        && ctl.ty == SCM_RIGHTS
+        && ctl.fd >= 0;
+    if r != 4 || magic != LOG_READER_MAGIC || !got_fd {
+        if got_fd {
+            // SAFETY: closing a descriptor we just received.
+            unsafe { sys!(nr::CLOSE, ctl.fd) };
+        }
+        return -(ENOENT as isize);
+    }
+    if flags & O_NONBLOCK != 0 {
+        const F_GETFL: usize = 3;
+        const F_SETFL: usize = 4;
+        // SAFETY: plain fcntl on the descriptor we received.
+        unsafe {
+            let fl = sys!(nr::FCNTL64, ctl.fd, F_GETFL);
+            if fl >= 0 {
+                sys!(nr::FCNTL64, ctl.fd, F_SETFL, fl as usize | O_NONBLOCK as usize);
+            }
+        }
+    }
+    ctl.fd as isize
+}
+
 /// True for the guest path of the virtual input device.
 pub fn is_input(guest: &[u8]) -> bool {
     guest == b"/dev/input/event0"

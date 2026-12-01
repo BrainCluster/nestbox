@@ -680,6 +680,12 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if g.bytes() == b"/dev/nbpcm" {
         return Ok(crate::dev::open_pcm(flags));
     }
+    // Android 4.4's log devices (card E4), served by the supervisor.
+    if st().profile & nb_abi::PROFILE_LEGACY_LOGGER != 0
+        && let Some(name) = g.bytes().strip_prefix(b"/dev/log/")
+    {
+        return Ok(crate::dev::open_log(name, flags));
+    }
     if crate::dev::is_input(g.bytes()) {
         return Ok(crate::dev::open_input(flags));
     }

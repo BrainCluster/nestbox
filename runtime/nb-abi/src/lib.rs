@@ -204,6 +204,13 @@ pub const PROFILE_TRACE: u32 = 1 << 5;
 /// (`/dev/socket/vold`) with a mounted SD card (container-layout.md
 /// section 2.5). Set from the ROM's Android version, not by name.
 pub const PROFILE_VOLD_STUB: u32 = 1 << 6;
+/// Android 4.4 and older: binder protocol 7, its 32-bit structures (card
+/// E4, binder-wire.md addendum E4). Set from the ROM's Android version.
+pub const PROFILE_BINDER7: u32 = 1 << 7;
+/// A ROM built for one CPU (`ANDROID_SMP=0`, like Google's Android 4.4
+/// emulator images): its code has no memory barriers, so every guest
+/// process runs on one core (card E4). `nb-run` pins the first process.
+pub const PROFILE_UNIPROCESSOR: u32 = 1 << 8;
 
 pub const COUNTER_TRAPS: usize = 0;
 pub const COUNTER_UNHANDLED: usize = 1;
