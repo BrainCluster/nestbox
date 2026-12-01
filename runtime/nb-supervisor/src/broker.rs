@@ -771,7 +771,7 @@ fn alive(pid: i32) -> bool {
 }
 
 /// The container root recorded in the state area of guest process `pid`.
-fn guest_root_of(pid: i32) -> Option<Vec<u8>> {
+pub(crate) fn guest_root_of(pid: i32) -> Option<Vec<u8>> {
     let off = (STATE_OFFSET + std::mem::offset_of!(ProcState, root)) as u64;
     let mut raw = [0u8; size_of::<ShortPath>()];
     for base in [ZONE_BASE_ARM64, ZONE_BASE_ARM] {
@@ -942,6 +942,12 @@ pub fn supervise(
             return Err("the parent process is already gone".into());
         }
 
+        // A uniprocessor ROM runs on one CPU (card E4, cpupin).
+        let cpu = if compat.uniprocessor {
+            crate::cpupin::pick()
+        } else {
+            None
+        };
         let child = libc::fork();
         if child < 0 {
             return Err(os_err("fork"));
@@ -963,7 +969,14 @@ pub fn supervise(
             net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            if let Some(c) = cpu {
+                crate::cpupin::pin_self(c);
+            }
             return Ok(());
+        }
+        if let Some(c) = cpu {
+            eprintln!("nb-run: the guest runs on CPU {c} (uniprocessor ROM)");
+            crate::cpupin::keep(child, dir.join("root"), c);
         }
         (sfd, child)
     };

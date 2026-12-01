@@ -1177,11 +1177,20 @@ mod android {
                 )?;
             }
         }
-        let graphics = devroot.join("graphics");
-        if fs::symlink_metadata(&graphics).is_err() {
-            ctx(fs::create_dir_all(&graphics), "mkdir", &graphics)?;
+        let legacy_logger = prof.bits & nb_abi::PROFILE_LEGACY_LOGGER != 0;
+        let mut dirs = vec!["graphics"];
+        // Android 4.4's logcat looks for the buffers before opening them.
+        if legacy_logger {
+            dirs.push("log");
+        }
+        for d in dirs {
+            let p = devroot.join(d);
+            if fs::symlink_metadata(&p).is_ok() {
+                continue;
+            }
+            ctx(fs::create_dir_all(&p), "mkdir", &p)?;
             set_meta(
-                &graphics,
+                &p,
                 &Meta {
                     mode: 0o755,
                     ..Meta::default()
@@ -1198,12 +1207,20 @@ mod android {
             ("goldfish_pipe", 10 << 8 | 62),
             ("eac", 10 << 8 | 63),
             ("input/event0", 13 << 8 | 64),
+            // Android 4.4's logger (card E4): the shim opens them.
+            ("log/main", 10 << 8 | 36),
+            ("log/events", 10 << 8 | 37),
+            ("log/radio", 10 << 8 | 38),
+            ("log/system", 10 << 8 | 39),
         ] {
             // The emulator's devices exist only for its images (card E0).
             if !goldfish && matches!(name, "goldfish_pipe" | "eac") {
                 continue;
             }
             if prof.bits & PROFILE_HWBINDER == 0 && matches!(name, "hwbinder" | "vndbinder") {
+                continue;
+            }
+            if !legacy_logger && name.starts_with("log/") {
                 continue;
             }
             let node = devroot.join(name);
@@ -1292,9 +1309,6 @@ mod android {
         let mut env_p: Vec<*const libc::c_char> =
             env.iter().chain(&rom_env).map(|a| a.as_ptr()).collect();
         env_p.push(std::ptr::null());
-        if prof.bits & nb_abi::PROFILE_UNIPROCESSOR != 0 {
-            crate::pin_to_one_cpu();
-        }
         // SAFETY: valid NUL-terminated arrays.
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
         Err(format!(
@@ -1308,38 +1322,3 @@ mod android {
     #[allow(dead_code)]
     fn _assert_read<T: Read>(_: &T) {}
 }
-
-/// A ROM built for one CPU (the `uniprocessor` profile, card E4) runs on
-/// one: this process and everything it starts. Its code lacks the memory
-/// barriers a second core needs. The fastest core the app may use is
-/// taken (`cpu_capacity`, the highest number on a tie).
-#[cfg(target_os = "android")]
-fn pin_to_one_cpu() {
-    // SAFETY: cpu_set_t is plain data; the calls get valid pointers.
-    unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) != 0 {
-            return;
-        }
-        let capacity = |cpu: usize| {
-            std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/cpu_capacity"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(0)
-        };
-        let best = (0..libc::CPU_SETSIZE as usize)
-            .filter(|&c| libc::CPU_ISSET(c, &set))
-            .max_by_key(|&c| (capacity(c), c));
-        let Some(cpu) = best else {
-            return;
-        };
-        let mut one: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(cpu, &mut one);
-        if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &one) == 0 {
-            eprintln!("nb-run: the guest runs on CPU {cpu} (uniprocessor ROM)");
-        }
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn pin_to_one_cpu() {}

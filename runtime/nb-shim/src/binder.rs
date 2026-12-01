@@ -597,7 +597,8 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             }
             // SAFETY: the guest passed a `struct binder_write_read *` of
             // six u32 values.
-            let mut wide: [u64; 6] = core::array::from_fn(|i| unsafe { p.add(i).read_unaligned() } as u64);
+            let mut wide: [u64; 6] =
+                core::array::from_fn(|i| unsafe { p.add(i).read_unaligned() } as u64);
             // SAFETY: `wide` is a binder_write_read of six u64 values.
             let r = unsafe { write_read(c, sock, req, wide.as_mut_ptr()) };
             // SAFETY: as above.

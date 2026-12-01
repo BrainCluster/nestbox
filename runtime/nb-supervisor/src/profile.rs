@@ -104,6 +104,9 @@ pub struct Compat {
     pub eac_rate: u32,
     /// Binder protocol 7: the broker reads and writes 32-bit structures.
     pub binder7: bool,
+    /// The ROM was built for one CPU: the supervisor keeps the guest on one
+    /// (`uniprocessor`, card E4).
+    pub uniprocessor: bool,
 }
 
 /// Init's `PATH` in Android 7.1.
@@ -156,6 +159,7 @@ impl Rom {
                 48_000
             },
             binder7: self.android_api < 21,
+            uniprocessor: self.profile.iter().any(|p| p == "uniprocessor"),
         }
     }
 
@@ -338,6 +342,7 @@ mod tests {
                 legacy_addrinfo: false,
                 eac_rate: 48_000,
                 binder7: false,
+                uniprocessor: false,
             }
         );
         rom.android_api = 22;
@@ -347,6 +352,7 @@ mod tests {
                 legacy_addrinfo: true,
                 eac_rate: 44_100,
                 binder7: false,
+                uniprocessor: false,
             }
         );
         // Android 4.4: binder protocol 7, in the broker and the shim.

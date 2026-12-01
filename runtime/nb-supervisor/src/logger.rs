@@ -290,7 +290,10 @@ mod tests {
         assert_eq!(i32::from_le_bytes(e[8..12].try_into().unwrap()), 43);
         assert_eq!(&e[HEADER..], b"Tag hello ");
         // A payload is capped at the driver's maximum.
-        assert_eq!(encode(1, 1, 0, 0, &[b'x'; 9000]).len(), HEADER + MAX_PAYLOAD);
+        assert_eq!(
+            encode(1, 1, 0, 0, &[b'x'; 9000]).len(),
+            HEADER + MAX_PAYLOAD
+        );
     }
 
     #[test]
@@ -313,8 +316,14 @@ mod tests {
     #[test]
     fn text_lines() {
         assert_eq!(
-            text_line(7, 100, 5_000_000, b"ActivityManager Start proc
- ").unwrap(),
+            text_line(
+                7,
+                100,
+                5_000_000,
+                b"ActivityManager Start proc
+ "
+            )
+            .unwrap(),
             "100.005     7 W/ActivityManager: Start proc
 "
         );

@@ -123,6 +123,46 @@ fn peer_pid(fd: RawFd) -> i32 {
     cred.pid
 }
 
+/// Receives one packet, with the sending process's pid when the socket has
+/// `SO_PASSCRED` on (log writers: the descriptor is shared by every
+/// process forked from the one that opened it, zygote's children above all).
+fn recv_from(fd: RawFd, buf: &mut [u8]) -> (isize, Option<i32>) {
+    // SAFETY: plain data; the buffers outlive the call; cmsg access goes
+    // through the libc macros within `control`.
+    unsafe {
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        let mut control = [0u64; 8];
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = size_of_val(&control) as _;
+        let r = libc::recvmsg(fd, &mut msg, libc::MSG_CMSG_CLOEXEC);
+        if r < 0 {
+            return (r as isize, None);
+        }
+        let mut pid = None;
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_CREDENTIALS {
+                let cred = libc::CMSG_DATA(c).cast::<libc::ucred>().read_unaligned();
+                pid = Some(cred.pid);
+            } else if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                // Nobody sends descriptors here: close any.
+                let n = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
+                for i in 0..n {
+                    libc::close(libc::CMSG_DATA(c).cast::<i32>().add(i).read_unaligned());
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+        (r as isize, pid)
+    }
+}
+
 /// Events per packet to a guest reader.
 const MAX_EVENTS_PER_PACKET: usize = 64;
 /// How long a full queue may hold up the supervisor before the reader is
@@ -250,6 +290,33 @@ impl DevHub {
         }
     }
 
+    /// Takes in what every log writer has sent so far, so that a reader
+    /// opened after a write sees it, as with the kernel's logger. (A
+    /// writer's packets otherwise wait for its turn in the event loop.)
+    fn drain_log_writers(&mut self) {
+        let writers: Vec<(RawFd, usize, i32)> = self
+            .conns
+            .iter()
+            .filter_map(|(&fd, k)| match *k {
+                Kind::LogWriter { buf, pid } => Some((fd, buf, pid)),
+                _ => None,
+            })
+            .collect();
+        let mut packet = [0u8; 8192];
+        for (fd, buf, pid) in writers {
+            loop {
+                // Never blocks: writer sockets are non-blocking.
+                let (r, sender) = recv_from(fd, &mut packet);
+                if r <= 0 {
+                    // A closed writer is noticed by the event loop.
+                    break;
+                }
+                self.log
+                    .write(buf, sender.unwrap_or(pid), &packet[..r as usize]);
+            }
+        }
+    }
+
     fn close(&mut self, fd: RawFd) {
         self.conns.remove(&fd);
         // SAFETY: closing a descriptor the hub owns; this also removes it
@@ -307,8 +374,7 @@ impl DevHub {
         let mut buf = [0u8; 8192];
         let mut from_host = Vec::new();
         loop {
-            // SAFETY: valid buffer.
-            let r = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            let (r, sender) = recv_from(fd, &mut buf);
             if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
                 break;
             }
@@ -345,10 +411,22 @@ impl DevHub {
                         && let Some(buf) = crate::logger::buffer_index(name)
                     {
                         let pid = peer_pid(fd);
+                        let on: libc::c_int = 1;
+                        // SAFETY: valid option value.
+                        unsafe {
+                            libc::setsockopt(
+                                fd,
+                                libc::SOL_SOCKET,
+                                libc::SO_PASSCRED,
+                                (&on as *const libc::c_int).cast(),
+                                size_of::<libc::c_int>() as libc::socklen_t,
+                            )
+                        };
                         self.conns.insert(fd, Kind::LogWriter { buf, pid });
                     } else if let Some(name) = packet.strip_prefix(DEV_LOG_READ)
                         && let Some(buf) = crate::logger::buffer_index(name)
                     {
+                        self.drain_log_writers();
                         if let Some(r) = self.log.reader(buf) {
                             send_fd(fd, &LOG_READER_MAGIC.to_le_bytes(), r.as_raw_fd());
                         }
@@ -362,7 +440,9 @@ impl DevHub {
                 // What the guest writes to its input device (LEDs, force
                 // feedback) is dropped.
                 Kind::Sink { .. } => {}
-                Kind::LogWriter { buf, pid } => self.log.write(buf, pid, packet),
+                // The writer's pid, not the opener's (a packet queued
+                // before SO_PASSCRED was on has none).
+                Kind::LogWriter { buf, pid } => self.log.write(buf, sender.unwrap_or(pid), packet),
                 // A burst from the host goes on as one packet.
                 Kind::Host => from_host.extend(decode(packet)),
             }

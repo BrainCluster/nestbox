@@ -65,6 +65,49 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M7 in progress (2026-12-01): Android 4.4 (E4 started)
+
+**E4, Android 4.4 (Google's emulator image, `armeabi-v7a-19_r05`):**
+boots to the Launcher and `BOOT_COMPLETED` in software and GPU mode
+(`rootfs fetch 19`, `guest setup --rootfs 19`). The image is 32-bit only.
+- Binder protocol 7 (closes B11's open part): `nb-binder/src/narrow.rs`
+  widens 32-bit commands and narrows what goes back. The broker scans
+  descriptors in the narrow layout; the shim answers `BINDER_VERSION` 7.
+- `/dev/log/*` is emulated by the supervisor (`logger.rs`). Each boot's
+  log is also `log/logcat.txt` in the container (the previous boot is
+  `.1`).
+- The phone refuses about a dozen old arm32 syscalls that 4.4's bionic
+  uses, such as `ftruncate`, `accept`, `poll`, `sigsuspend` and `utimes`.
+  The shim translates each to its modern call. `vfork` now runs as `fork`
+  on every version: a vfork child shares the parent's memory, so the
+  shim's work in it could change the parent's state.
+- Dalvik gets heap sizes as boot properties: the emulator gave them
+  through qemu-props.
+- **One CPU (`uniprocessor` profile).** Google's 4.4 images are built
+  non-SMP: no memory barriers in bionic, libcutils, libbinder or Dalvik.
+  On several cores, Dalvik processes corrupted their heaps in most boots.
+  Pinning the first process was not enough. The phone's kernel resets a
+  task's affinity whenever Qualcomm's `core_ctl` parks a big core, and
+  parked cores refuse pins (`EINVAL`). The supervisor now picks a CPU of
+  the slowest cluster (never parked) that is also in the `background`
+  cpuset (CPU 2 on the F3). A keeper thread (`cpupin.rs`) pins every
+  guest thread to it again within 10 ms of a reset. Result: 8 of 8
+  boots clean (5 software, 3 GPU), against crashes in almost every boot
+  before.
+- Log entries carry the writing process's pid (`SO_PASSCRED`), not the
+  pid of the process that opened the device: zygote's children share
+  its descriptor.
+- With `--trace`, the shim writes faults (pc, lr, maps, a stack-scan
+  backtrace) and unhandled syscalls to `log/kmsg.log`.
+- `/dev/log/{main,events,radio,system}` exist as nodes (4.4's logcat
+  checks them before opening). A reader takes in all pending writes
+  first, so an entry is readable once its write returns.
+- Suite `guest test e4 --boot 2 [--gpu]`: 19/19 in both modes. After
+  the shim changes: 7.1 (own ROM: m2, m4, installtest, additionstest,
+  m5), `e9` and `e5` pass, and no guest process is left.
+- Open: specs (binder-wire addendum, container-layout 2.6, syscalls),
+  the screen check, and Nestbox's own 4.4 ROM (an SMP build would not need the pin).
+
 ### M7 in progress (2026-11-30): Android 5.1 (E5 done)
 
 **E5, Android 5.1 (Google's emulator image, `arm64-v8a-22_r02`, 5.1.1,
@@ -1143,7 +1186,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E5 — Android 5.1** `[L]` — *2026-11-30: Google's image and Nestbox's own 5.1 ROM (`nbox-5-1-arm64`) boot with network, storage, sound and app installs (see the M7 entry at the top); done* — `/dev/alarm`; older `init`; ART first generation; 64-bit and 32-bit zygotes.
 
-**E4 — Android 4.4** `[L]` — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
+**E4 — Android 4.4** `[L]` — *2026-12-01: Google's image boots to the Launcher, stable on one CPU; see the M7 entry at the top* — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 
 **E11 — Android 11–13** `[L]` — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
 

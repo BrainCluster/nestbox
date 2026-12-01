@@ -617,7 +617,8 @@ fn release_slot(i: usize) {
     POOL_USED.fetch_and(!(1 << i), Ordering::Release);
 }
 
-static POOL_EMPTY_NOTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static POOL_EMPTY_NOTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Runs `call` on a stack of the pool or, with none left, on one mapped for
 /// it: never on the guest's, which may be too small for path translation.
@@ -634,7 +635,10 @@ unsafe fn run_on_pool(call: &mut Call) {
             return;
         }
         if !POOL_EMPTY_NOTED.swap(true, Ordering::Relaxed) {
-            trace_kmsg(b"nb: handler stacks all in use; mapping more, pid ", sys!(nr::GETPID) as usize);
+            trace_kmsg(
+                b"nb: handler stacks all in use; mapping more, pid ",
+                sys!(nr::GETPID) as usize,
+            );
         }
         let p = mmap(
             0,
@@ -824,7 +828,11 @@ fn hex(v: usize) {
     b[1] = b'x';
     for i in 0..digits {
         let d = (v >> ((digits - 1 - i) * 4)) & 0xf;
-        b[2 + i] = if d < 10 { b'0' + d as u8 } else { b'a' + d as u8 - 10 };
+        b[2 + i] = if d < 10 {
+            b'0' + d as u8
+        } else {
+            b'a' + d as u8 - 10
+        };
     }
     out(&b[..2 + digits]);
 }
@@ -902,7 +910,12 @@ extern "C" fn on_fault(sig: i32, info: *const u8, uc: *const u8) {
     dec(pid);
     out(b" signal ");
     dec(sig as usize);
-    for (name, v) in [(&b"  addr "[..], addr), (b"  pc ", pc), (b"  lr ", lr), (b"  sp ", sp)] {
+    for (name, v) in [
+        (&b"  addr "[..], addr),
+        (b"  pc ", pc),
+        (b"  lr ", lr),
+        (b"  sp ", sp),
+    ] {
         out(name);
         hex(v);
     }
@@ -942,7 +955,10 @@ extern "C" fn on_fault(sig: i32, info: *const u8, uc: *const u8) {
             // process_vm_readv, which fails instead of faulting.
             const WORDS: usize = 2048;
             let mut stack = [0usize; WORDS];
-            let local = [sp_iov(stack.as_mut_ptr() as usize, WORDS * core::mem::size_of::<usize>())];
+            let local = [sp_iov(
+                stack.as_mut_ptr() as usize,
+                WORDS * core::mem::size_of::<usize>(),
+            )];
             let remote = [sp_iov(sp, WORDS * core::mem::size_of::<usize>())];
             let got = sys!(
                 nr::PROCESS_VM_READV,
@@ -953,7 +969,11 @@ extern "C" fn on_fault(sig: i32, info: *const u8, uc: *const u8) {
                 1,
                 0
             );
-            let words = if got > 0 { got as usize / core::mem::size_of::<usize>() } else { 0 };
+            let words = if got > 0 {
+                got as usize / core::mem::size_of::<usize>()
+            } else {
+                0
+            };
             let mut shown = 0;
             for (k, &w) in stack[..words].iter().enumerate() {
                 if shown >= 48 {
@@ -1157,7 +1177,14 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             // register pair (after a pad register, EABI).
             nr::TRUNCATE | nr::FTRUNCATE => {
                 let len = a[1] as u32 as i32 as i64;
-                let b = [a[0], 0, len as u32 as usize, (len >> 32) as u32 as usize, 0, 0];
+                let b = [
+                    a[0],
+                    0,
+                    len as u32 as usize,
+                    (len >> 32) as u32 as usize,
+                    0,
+                    0,
+                ];
                 return if n == nr::TRUNCATE {
                     flat(fs::pass_path(nr::TRUNCATE64, &b, 0, None))
                 } else {
@@ -1210,7 +1237,11 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                 let b = [
                     a[0],
                     set.as_ref().map_or(0, |s| s as *const u64 as usize),
-                    if a[2] != 0 { &mut old as *mut u64 as usize } else { 0 },
+                    if a[2] != 0 {
+                        &mut old as *mut u64 as usize
+                    } else {
+                        0
+                    },
                     8,
                     0,
                     0,
@@ -1234,7 +1265,11 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                         tv.add(3).read_unaligned() as isize * 1000,
                     ]
                 };
-                let tp = if tv.is_null() { 0 } else { ts.as_ptr() as usize };
+                let tp = if tv.is_null() {
+                    0
+                } else {
+                    ts.as_ptr() as usize
+                };
                 return flat(fs::utimensat(&[AT_FDCWD as usize, a[0], tp, 0, 0, 0]));
             }
             // I/O priorities (Android 4.4's installd and dalvik): accepted
@@ -1244,11 +1279,17 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             // sigsuspend(0, 0, mask): never with SIGSYS blocked.
             nr::SIGSUSPEND => {
                 let mask = (a[2] as u32 as u64) & !(1u64 << (SIGSYS - 1));
-                return raw(nr::RT_SIGSUSPEND as usize, &[&mask as *const u64 as usize, 8, 0, 0, 0, 0]);
+                return raw(
+                    nr::RT_SIGSUSPEND as usize,
+                    &[&mask as *const u64 as usize, 8, 0, 0, 0, 0],
+                );
             }
             nr::SIGPENDING => {
                 let mut set = 0u64;
-                let r = raw(nr::RT_SIGPENDING as usize, &[&mut set as *mut u64 as usize, 8, 0, 0, 0, 0]);
+                let r = raw(
+                    nr::RT_SIGPENDING as usize,
+                    &[&mut set as *mut u64 as usize, 8, 0, 0, 0, 0],
+                );
                 if r == 0 {
                     (a[0] as *mut u32).write_unaligned(set as u32);
                 }

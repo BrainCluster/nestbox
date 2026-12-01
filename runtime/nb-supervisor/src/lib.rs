@@ -8,14 +8,15 @@ pub mod broker;
 #[cfg(target_os = "android")]
 pub mod clip;
 pub mod clipproto;
+pub mod cpupin;
 #[cfg(target_os = "android")]
 pub mod devhub;
-pub mod logger;
 #[cfg(target_os = "android")]
 pub mod gfpipe;
 #[cfg(target_os = "android")]
 pub mod hostcli;
 pub mod inputenc;
+pub mod logger;
 pub mod netproto;
 #[cfg(target_os = "android")]
 pub mod netsvc;

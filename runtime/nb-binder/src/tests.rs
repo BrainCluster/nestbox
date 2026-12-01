@@ -821,9 +821,27 @@ fn a_dead_reply_comes_after_the_deferred_complete() {
 }
 
 /// Protocol 7 (card E4): a narrow `binder_transaction_data`.
-fn txn7(cmd: u32, handle: u32, code: u32, flags: u32, size: (usize, usize), ptrs: (u64, u64)) -> Vec<u8> {
+fn txn7(
+    cmd: u32,
+    handle: u32,
+    code: u32,
+    flags: u32,
+    size: (usize, usize),
+    ptrs: (u64, u64),
+) -> Vec<u8> {
     let mut w = cmd.to_le_bytes().to_vec();
-    for v in [handle, 0, code, flags, 0, 0, size.0 as u32, size.1 as u32, ptrs.0 as u32, ptrs.1 as u32] {
+    for v in [
+        handle,
+        0,
+        code,
+        flags,
+        0,
+        0,
+        size.0 as u32,
+        size.1 as u32,
+        ptrs.0 as u32,
+        ptrs.1 as u32,
+    ] {
         w.extend_from_slice(&v.to_le_bytes());
     }
     w
@@ -868,21 +886,38 @@ fn protocol_7_carries_32_bit_structures() {
     let done = w.b.take_completions();
     // A thread's first ioctl returns at once (NEED_RETURN): the whole
     // narrow command was consumed.
-    let first = done.iter().find(|c| c.proc == cl).expect("the client's first call returns");
+    let first = done
+        .iter()
+        .find(|c| c.proc == cl)
+        .expect("the client's first call returns");
     assert_eq!(first.write_consumed, call.len() as u64);
     let mut client_read = cmds7(&first.data);
-    let to_sm = done.iter().find(|c| c.proc == sm).expect("the manager wakes up");
+    let to_sm = done
+        .iter()
+        .find(|c| c.proc == sm)
+        .expect("the manager wakes up");
     let (_, tr) = cmds7(&to_sm.data)
         .into_iter()
         .find(|(c, _)| *c == BR_TRANSACTION7)
         .expect("a protocol 7 transaction");
     assert_eq!(tr.len(), 40);
     let f = |i: usize| u32le(&tr, i);
-    assert_eq!((f(8), f(16), f(24), f(28)), (3, 20, 20, 4), "code, pid, sizes");
-    let (buf, offs) = ((f(32) as u64 - BASE) as usize, (f(36) as u64 - BASE) as usize);
+    assert_eq!(
+        (f(8), f(16), f(24), f(28)),
+        (3, 20, 20, 4),
+        "code, pid, sizes"
+    );
+    let (buf, offs) = (
+        (f(32) as u64 - BASE) as usize,
+        (f(36) as u64 - BASE) as usize,
+    );
     let mem = &w.h.bufs[&sm];
     assert_eq!(u32le(mem, offs), 4);
-    assert_eq!(u32le(mem, buf + 4), TYPE_HANDLE, "the object became a handle");
+    assert_eq!(
+        u32le(mem, buf + 4),
+        TYPE_HANDLE,
+        "the object became a handle"
+    );
     assert_ne!(u32le(mem, buf + 12), 0);
     assert_eq!(u32le(mem, buf + 16), 0, "no cookie for a handle");
 
@@ -894,23 +929,32 @@ fn protocol_7_carries_32_bit_structures() {
     let mut done = w.b.take_completions();
     w.b.write_read(&mut w.h, cl, 20, 1020, &[], 0, 256, 0);
     done.extend(w.b.take_completions());
-    let to_cl = done.iter().find(|c| c.proc == cl).expect("the client gets its reply");
+    let to_cl = done
+        .iter()
+        .find(|c| c.proc == cl)
+        .expect("the client gets its reply");
     assert_eq!(to_cl.status, 0);
     client_read.extend(cmds7(&to_cl.data));
     let cmds = client_read;
     assert!(cmds.iter().any(|(c, _)| *c == BR_REPLY7), "{cmds:x?}");
-    let incref = cmds.iter().find(|(c, _)| *c == BR_INCREFS7).expect("BR_INCREFS");
+    let incref = cmds
+        .iter()
+        .find(|(c, _)| *c == BR_INCREFS7)
+        .expect("BR_INCREFS");
     assert_eq!((u32le(&incref.1, 0), u32le(&incref.1, 4)), (0x1234, 0x5678));
-    let to_sm = done.iter().find(|c| c.proc == sm).expect("the manager's write completes");
+    let to_sm = done
+        .iter()
+        .find(|c| c.proc == sm)
+        .expect("the manager's write completes");
     assert_eq!(to_sm.write_consumed, reply.len() as u64);
 }
 
 #[test]
 fn protocol_7_widening_maps_consumed_bytes_back() {
     let w = [
-        cmd32(0x4004_6304, 1),                  // BC_INCREFS
-        0x630cu32.to_le_bytes().to_vec(),       // BC_ENTER_LOOPER
-        cmd32(0x4004_6310, 0xabcd),             // BC_DEAD_BINDER_DONE
+        cmd32(0x4004_6304, 1),            // BC_INCREFS
+        0x630cu32.to_le_bytes().to_vec(), // BC_ENTER_LOOPER
+        cmd32(0x4004_6310, 0xabcd),       // BC_DEAD_BINDER_DONE
     ]
     .concat();
     let (wide, marks) = narrow::widen(&w);

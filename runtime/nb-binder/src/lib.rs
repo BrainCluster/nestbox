@@ -262,7 +262,11 @@ impl<F> Binder<F> {
 
     /// The size of a `flat_binder_object`.
     fn obj_size(&self) -> usize {
-        if self.narrow { narrow::OBJ_SIZE } else { OBJ_SIZE }
+        if self.narrow {
+            narrow::OBJ_SIZE
+        } else {
+            OBJ_SIZE
+        }
     }
 
     /// A `flat_binder_object`'s `binder` or `handle`, and `cookie`.
@@ -916,7 +920,11 @@ impl<F> Binder<F> {
         let Some(b) = self.procs.get(&p).and_then(|x| x.bufs.get(&off)) else {
             return;
         };
-        let (data_size, n, target) = (b.data_size, b.offsets_size / self.off_entry(), b.target_node);
+        let (data_size, n, target) = (
+            b.data_size,
+            b.offsets_size / self.off_entry(),
+            b.target_node,
+        );
         let obj = self.obj_size();
         if let Some(t) = target {
             self.dec_node(t, true, false);
@@ -1150,8 +1158,9 @@ impl<F> Binder<F> {
                 }
                 if self.trace && osz > 0 {
                     let mem = host.buf(tp);
-                    let v: Vec<usize> =
-                        (0..osz / self.off_entry()).map(|i| self.off_at(mem, offs, i)).collect();
+                    let v: Vec<usize> = (0..osz / self.off_entry())
+                        .map(|i| self.off_at(mem, offs, i))
+                        .collect();
                     eprintln!(
                         "binder:   to {} buf {off:#x} data {data_ptr:#x} offsets {offsets_ptr:#x} extra {esz} -> {v:?}",
                         self.procs[&tp].pid

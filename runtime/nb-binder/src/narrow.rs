@@ -20,15 +20,15 @@ const SIZE_MASK: u32 = 0x3fff << 16;
 /// `'c'`), by number: protocol 7, protocol 8. `None`: not in protocol 7.
 fn bc_sizes(nr: u32) -> Option<(usize, usize)> {
     Some(match nr {
-        0 | 1 => (TR_SIZE, 64),       // TRANSACTION, REPLY
-        2 => (4, 4),                  // ACQUIRE_RESULT
-        3 => (4, 8),                  // FREE_BUFFER
-        4..=7 => (4, 4),              // INCREFS, ACQUIRE, RELEASE, DECREFS
-        8 | 9 => (8, 16),             // INCREFS_DONE, ACQUIRE_DONE
-        10 => (8, 8),                 // ATTEMPT_ACQUIRE
-        11..=13 => (0, 0),            // REGISTER, ENTER, EXIT_LOOPER
-        14 | 15 => (8, 12),           // REQUEST, CLEAR_DEATH_NOTIFICATION
-        16 => (4, 8),                 // DEAD_BINDER_DONE
+        0 | 1 => (TR_SIZE, 64), // TRANSACTION, REPLY
+        2 => (4, 4),            // ACQUIRE_RESULT
+        3 => (4, 8),            // FREE_BUFFER
+        4..=7 => (4, 4),        // INCREFS, ACQUIRE, RELEASE, DECREFS
+        8 | 9 => (8, 16),       // INCREFS_DONE, ACQUIRE_DONE
+        10 => (8, 8),           // ATTEMPT_ACQUIRE
+        11..=13 => (0, 0),      // REGISTER, ENTER, EXIT_LOOPER
+        14 | 15 => (8, 12),     // REQUEST, CLEAR_DEATH_NOTIFICATION
+        16 => (4, 8),           // DEAD_BINDER_DONE
         _ => return None,
     })
 }
@@ -36,12 +36,12 @@ fn bc_sizes(nr: u32) -> Option<(usize, usize)> {
 /// The same for what the driver writes (`BR_*`, type `'r'`).
 fn br_sizes(nr: u32) -> Option<(usize, usize)> {
     Some(match nr {
-        0 | 4 => (4, 4),              // ERROR, ACQUIRE_RESULT
+        0 | 4 => (4, 4), // ERROR, ACQUIRE_RESULT
         1 | 5 | 6 | 12 | 13 | 14 | 17 => (0, 0),
-        2 | 3 => (TR_SIZE, 64),       // TRANSACTION, REPLY
-        7..=10 => (8, 16),            // INCREFS .. DECREFS
-        11 => (12, 24),               // ATTEMPT_ACQUIRE
-        15 | 16 => (4, 8),            // DEAD_BINDER, CLEAR_DEATH_NOTIFICATION_DONE
+        2 | 3 => (TR_SIZE, 64), // TRANSACTION, REPLY
+        7..=10 => (8, 16),      // INCREFS .. DECREFS
+        11 => (12, 24),         // ATTEMPT_ACQUIRE
+        15 | 16 => (4, 8),      // DEAD_BINDER, CLEAR_DEATH_NOTIFICATION_DONE
         _ => return None,
     })
 }

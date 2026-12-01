@@ -236,7 +236,12 @@ pub fn open_log(name: &[u8], flags: u32) -> isize {
         unsafe {
             let fl = sys!(nr::FCNTL64, ctl.fd, F_GETFL);
             if fl >= 0 {
-                sys!(nr::FCNTL64, ctl.fd, F_SETFL, fl as usize | O_NONBLOCK as usize);
+                sys!(
+                    nr::FCNTL64,
+                    ctl.fd,
+                    F_SETFL,
+                    fl as usize | O_NONBLOCK as usize
+                );
             }
         }
     }
