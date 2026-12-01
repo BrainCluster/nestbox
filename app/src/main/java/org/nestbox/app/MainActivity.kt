@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -191,6 +192,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // Which cards have a last screen: again whenever a guest
+                    // starts or stops (the picture is kept as it stops).
+                    val lastScreens by produceState(emptySet<String>(), state.containers, status.state) {
+                        value = withContext(Dispatchers.IO) {
+                            state.containers.filter { LastScreen.file(this@MainActivity, it.id).exists() }.map { it.id }.toSet()
+                        }
+                    }
                     HomeScreen(
                         state.copy(
                             status = status,
@@ -202,10 +210,12 @@ class MainActivity : ComponentActivity() {
                             host32Bit = Vm.host32Bit,
                             updateChecking = updateChecking,
                             update = update,
+                            lastScreens = lastScreens,
                         ),
                         actions,
                         Modifier.safeDrawingPadding(),
                         preview = { GuestPreview(status, onOpen = actions::open) },
+                        lastScreen = { id -> LastScreenImage(id, refresh = status.state) },
                     )
                 }
             }

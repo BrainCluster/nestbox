@@ -16,6 +16,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,11 +27,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
@@ -53,6 +62,8 @@ data class HomeState(
     val update: Updates.Result? = null,
     /** This phone runs 32-bit code ([Library.Rom.needs32Bit] needs it). */
     val host32Bit: Boolean = true,
+    /** Containers with a last screen to show ([LastScreen]). */
+    val lastScreens: Set<String> = emptySet(),
 )
 
 /** What the home screen asks for; the activity does it. */
@@ -78,6 +89,20 @@ interface HomeActions {
     fun openPage(url: String)
 }
 
+/** A downward chevron, for showing and hiding a card's screen. */
+private val Chevron: ImageVector = ImageVector.Builder("Chevron", 24.dp, 24.dp, 24f, 24f).apply {
+    path(
+        stroke = SolidColor(androidx.compose.ui.graphics.Color.Black),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ) {
+        moveTo(6f, 9f)
+        lineTo(12f, 15f)
+        lineTo(18f, 9f)
+    }
+}.build()
+
 fun formatBytes(b: Long): String = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
     b >= 1L shl 20 -> "%d MB".format(b shr 20)
@@ -85,8 +110,9 @@ fun formatBytes(b: Long): String = when {
 }
 
 /**
- * [preview]: the running guest's screen on its card (GuestPreview; the
- * activity gives it, tests leave it out).
+ * [preview]: the running guest's screen on its card (GuestPreview);
+ * [lastScreen]: a stopped one's screen when last seen, by container id
+ * (LastScreenImage). The activity gives them; tests leave them out.
  */
 @Composable
 fun HomeScreen(
@@ -94,6 +120,7 @@ fun HomeScreen(
     actions: HomeActions,
     modifier: Modifier = Modifier,
     preview: @Composable () -> Unit = {},
+    lastScreen: @Composable (String) -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Library.Container?>(null) }
@@ -101,6 +128,18 @@ fun HomeScreen(
     var askingUrl by remember { mutableStateOf(false) }
     val busy = state.job.state == VmJobs.RUNNING
     val s = state.status
+    // The running one first.
+    val running = s.containerId.takeIf { s.state != VmState.STOPPED }
+    // Cards whose screen the user opened or closed, by id: otherwise a
+    // running guest's is open and a stopped one's closed. A guest that
+    // starts or stops goes back to that, so stopping one closes its card.
+    val screenOpen = remember { mutableStateMapOf<String, Boolean>() }
+    var lastRunning by remember { mutableStateOf(running) }
+    if (running != lastRunning) {
+        lastRunning?.let { screenOpen.remove(it) }
+        running?.let { screenOpen.remove(it) }
+        lastRunning = running
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -129,31 +168,54 @@ fun HomeScreen(
                 )
             }
         }
-        items(state.containers, key = { it.id }) { c ->
+        val containers = state.containers.sortedByDescending { it.id == running }
+        items(containers, key = { it.id }) { c ->
             val mine = s.containerId == c.id && s.state != VmState.STOPPED
             val other = s.state != VmState.STOPPED && !mine
             Card(modifier = Modifier.fillMaxWidth().testTag("container-${c.id}")) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (mine && s.state == VmState.RUNNING) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { preview() }
+                    val live = mine && s.state == VmState.RUNNING
+                    val hasScreen = live || (!mine && c.id in state.lastScreens)
+                    val open = hasScreen && (screenOpen[c.id] ?: live)
+                    if (open) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            if (live) preview() else lastScreen(c.id)
+                        }
                     }
-                    Text(c.name, style = MaterialTheme.typography.titleMedium)
-                    val rom = state.roms.firstOrNull { it.id == c.romId }?.name ?: c.romId
-                    val size = state.sizes[c.id]?.let { formatBytes(it) }
-                    Text(
-                        listOfNotNull(
-                            when {
-                                !mine -> "Stopped"
-                                s.state == VmState.STARTING -> "Starting…"
-                                s.state == VmState.RUNNING -> "Running"
-                                else -> "Stopping…"
-                            },
-                            rom,
-                            "${c.screen.width} × ${c.screen.height}",
-                            size,
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AndroidBadge(c.androidApi)
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.titleMedium)
+                            val rom = state.roms.firstOrNull { it.id == c.romId }?.name ?: c.romId
+                            val size = state.sizes[c.id]?.let { formatBytes(it) }
+                            Text(
+                                listOfNotNull(
+                                    when {
+                                        !mine -> "Stopped"
+                                        s.state == VmState.STARTING -> "Starting…"
+                                        s.state == VmState.RUNNING -> "Running"
+                                        else -> "Stopping…"
+                                    },
+                                    rom,
+                                    "${c.screen.width} × ${c.screen.height}",
+                                    size,
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        if (hasScreen) {
+                            IconButton(
+                                onClick = { screenOpen[c.id] = !open },
+                                modifier = Modifier.testTag("screen-toggle-${c.id}"),
+                            ) {
+                                Icon(
+                                    Chevron,
+                                    contentDescription = if (open) "Hide its screen" else "Show its screen",
+                                    modifier = Modifier.rotate(if (open) 180f else 0f),
+                                )
+                            }
+                        }
+                    }
                     val cannotRun = c.needs32Bit && !state.host32Bit
                     if (cannotRun) {
                         Text(
@@ -191,12 +253,15 @@ fun HomeScreen(
             Row(
                 modifier = Modifier.fillMaxWidth().testTag("rom-${r.id}"),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                AndroidBadge(r.androidApi)
                 Column(Modifier.weight(1f)) {
                     Text(r.name)
                     Text(
-                        listOf(
-                            "Android API ${r.androidApi}",
+                        listOfNotNull(
+                            Library.androidVersion(r.androidApi)?.let { "Android $it" },
+                            "API ${r.androidApi}",
                             if (r.verified) "verified" else "unverified",
                             formatBytes(r.bytes),
                         ).joinToString(" · "),

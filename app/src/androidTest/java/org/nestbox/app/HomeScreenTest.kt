@@ -4,6 +4,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -82,7 +84,7 @@ class HomeScreenTest {
         rule.onNodeWithText("Main").assertExists()
         rule.onNodeWithText("Stopped · Android 7.1 · 1080 × 1920 · 634 MB").assertExists()
         scrollTo("Custom build")
-        rule.onNodeWithText("Android API 25 · unverified · 300 MB").assertExists()
+        rule.onNodeWithText("Android 7.1 · API 25 · unverified · 300 MB").assertExists()
     }
 
     @Test
@@ -130,6 +132,42 @@ class HomeScreenTest {
         rule.onNode(hasText("Install app…") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
         rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
         assertEquals(listOf("open", "installApp", "stop"), calls)
+    }
+
+    @Test
+    fun cardScreensCollapseAndCloseWhenTheGuestStops() {
+        val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
+        val stopped = VmStateMachine.Status(VmState.STOPPED, "work", true, null, 720, 1280)
+        var state by mutableStateOf(HomeState(containers, emptyMap(), roms, status = running, lastScreens = setOf("work")))
+        rule.setContent {
+            MaterialTheme {
+                HomeScreen(
+                    state, actions,
+                    preview = { androidx.compose.foundation.layout.Box(Modifier.testTag("preview")) },
+                    lastScreen = { id -> androidx.compose.foundation.layout.Box(Modifier.testTag("last-$id")) },
+                )
+            }
+        }
+        // Running: the preview is open, and can be closed and opened again.
+        rule.onNodeWithTag("preview").assertExists()
+        rule.onNodeWithTag("screen-toggle-work").performClick()
+        rule.onNodeWithTag("preview").assertDoesNotExist()
+        rule.onNodeWithTag("screen-toggle-work").performClick()
+        rule.onNodeWithTag("preview").assertExists()
+        // Stopping closes it; the last screen opens on request.
+        state = state.copy(status = stopped)
+        rule.onNodeWithTag("preview").assertDoesNotExist()
+        rule.onNodeWithTag("last-work").assertDoesNotExist()
+        rule.onNodeWithTag("screen-toggle-work").performClick()
+        rule.onNodeWithTag("last-work").assertExists()
+        // Started again it is open; stopped again, closed, though it was
+        // open before it started.
+        state = state.copy(status = running)
+        rule.onNodeWithTag("preview").assertExists()
+        state = state.copy(status = stopped)
+        rule.onNodeWithTag("last-work").assertDoesNotExist()
+        // Nothing to show, no toggle.
+        rule.onNodeWithTag("screen-toggle-main").assertDoesNotExist()
     }
 
     @Test

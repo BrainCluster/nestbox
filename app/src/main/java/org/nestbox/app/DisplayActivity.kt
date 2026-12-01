@@ -433,6 +433,9 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipChanged)
+        // The surface is the guest's frame, sized to it: keep what it shows
+        // for the card (display-input.md section 12).
+        shown?.containerId?.let { LastScreen.copy(this, it, surface, android.graphics.Rect(0, 0, surface.width, surface.height)) }
         super.onPause()
     }
 

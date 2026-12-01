@@ -70,7 +70,10 @@ fun LicencesScreen(components: List<Licences.Component>, onOpen: (Licences.Compo
         item {
             Text(
                 "Nestbox is free software under the GNU General Public License, version 3 or later. " +
-                    "It contains the components below. The guest systems (ROMs) carry their own licences.",
+                    "It contains the components below. The guest systems (ROMs) carry their own licences.\n\n" +
+                    "The Android robot is reproduced or modified from work created and shared by Google and " +
+                    "used according to terms described in the Creative Commons 3.0 Attribution License. " +
+                    "Android is a trademark of Google LLC.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(bottom = 12.dp),
             )

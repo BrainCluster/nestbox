@@ -66,7 +66,46 @@ object Library {
         val screen: Screen = Screen.DEFAULT,
         /** Its ROM has 32-bit code ([Rom.needs32Bit]). */
         val needs32Bit: Boolean = false,
+        /** Its system's Android API level; 0 if unknown. */
+        val androidApi: Int = 0,
     )
+
+    /** The API level of a container's system: its `rom.json`, else its build.prop. */
+    fun containerApi(dir: File): Int {
+        try {
+            JSONObject(File(dir, "rom.json").readText()).optInt("android_api").takeIf { it > 0 }?.let { return it }
+        } catch (_: Exception) {
+        }
+        return try {
+            File(dir, "root/system/build.prop").useLines { lines ->
+                lines.firstOrNull { it.startsWith("ro.build.version.sdk=") }
+                    ?.substringAfter('=')?.trim()?.toIntOrNull() ?: 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /** The Android version an API level is: "5.1" for 22; null if unknown. */
+    fun androidVersion(api: Int): String? = when (api) {
+        14, 15 -> "4.0"
+        16 -> "4.1"
+        17 -> "4.2"
+        18 -> "4.3"
+        19, 20 -> "4.4"
+        21 -> "5.0"
+        22 -> "5.1"
+        23 -> "6.0"
+        24 -> "7.0"
+        25 -> "7.1"
+        26 -> "8.0"
+        27 -> "8.1"
+        28 -> "9"
+        32 -> "12L"
+        in 29..31 -> (api - 19).toString()
+        in 33..40 -> (api - 20).toString()
+        else -> null
+    }
 
     /**
      * The virtual phone's screen (card K8): `display` in `container.json`,
@@ -185,6 +224,7 @@ object Library {
                     settings = parseSettings(j),
                     screen = parseScreen(j),
                     needs32Bit = needs32Bit(containerAbis(dir)),
+                    androidApi = containerApi(dir),
                 )
             }
             .sortedBy { it.created }

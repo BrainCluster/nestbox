@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,11 +17,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -100,7 +106,7 @@ fun GuestPreview(
                 }
             }
             AndroidView(
-                factory = { ctx -> TextureView(ctx).apply { surfaceTextureListener = preview } },
+                factory = { ctx -> TextureView(ctx).apply { surfaceTextureListener = preview; preview.view = this } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -112,6 +118,30 @@ fun GuestPreview(
                 .semantics { contentDescription = "Open the virtual phone" },
         )
     }
+}
+
+/**
+ * A stopped virtual phone's screen when last seen ([LastScreen]), dimmed;
+ * nothing if it has never been shown. Read again when [refresh] changes.
+ */
+@Composable
+fun LastScreenImage(id: String, refresh: Any?, height: Dp = 140.dp) {
+    val context = LocalContext.current
+    val image by produceState<ImageBitmap?>(null, id, refresh) {
+        value = withContext(Dispatchers.IO) { LastScreen.load(context, id)?.asImageBitmap() }
+    }
+    val i = image ?: return
+    Image(
+        i,
+        contentDescription = "Its screen when last seen",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .height(height)
+            .aspectRatio(i.width.toFloat() / i.height)
+            .clip(RoundedCornerShape(8.dp))
+            .alpha(0.5f)
+            .testTag("last-screen"),
+    )
 }
 
 /** Shows the guest on a [TextureView]'s surface while it exists. */
@@ -128,10 +158,36 @@ private class PreviewSurface(
     private var texture: SurfaceTexture? = null
     private var size = 0 to 0
     private var paused = false
+    /** The view, for [keep]. */
+    var view: TextureView? = null
+    /** A guest frame has been drawn since the last [keep]. */
+    private var drawn = false
+    /**
+     * The view's picture every [GRAB_MS], for [keep] when the guest has
+     * gone blank by then (it is shutting down).
+     */
+    private var latest: android.graphics.Bitmap? = null
+    private var lastGrab = 0L
 
     fun pause() {
+        keep()
         paused = true
         hide()
+    }
+
+    /** Keeps what the view shows as the guest's last screen. */
+    private fun keep() {
+        val v = view ?: return
+        if (!drawn || !v.isAvailable) return
+        drawn = false
+        val now = v.bitmap
+        val b = if (now != null && !LastScreen.isBlank(now)) {
+            now
+        } else {
+            now?.recycle()
+            latest?.let { it.copy(it.config ?: android.graphics.Bitmap.Config.ARGB_8888, false) }
+        }
+        b?.let { LastScreen.save(context, id, it) }
     }
 
     fun resume() {
@@ -185,10 +241,25 @@ private class PreviewSurface(
         show(texture, width, height)
 
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        keep()
         hide()
         this.texture = null
         return true
     }
 
-    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+        if (paused) return
+        drawn = true
+        val t = android.os.SystemClock.uptimeMillis()
+        if (t - lastGrab < GRAB_MS) return
+        lastGrab = t
+        val v = view ?: return
+        val b = latest?.takeIf { it.width == v.width && it.height == v.height }
+        val grabbed = if (b != null) v.getBitmap(b) else v.bitmap
+        if (grabbed != null && !LastScreen.isBlank(grabbed)) latest = grabbed
+    }
+
+    private companion object {
+        const val GRAB_MS = 2000L
+    }
 }

@@ -442,5 +442,17 @@ otherwise have left the display blank. The preview lets go when the home
 screen stops and attaches again when it starts (a `TextureView` keeps its
 surface while hidden).
 
+A stopped virtual phone's card shows its screen as last seen, dimmed,
+140 dp high (`LastScreen.kt`): `last-screen.jpg` in its container, at most
+640 pixels on the long side. The preview keeps what its `TextureView`
+shows when it lets go (the home screen stops, or the guest stops); the
+display keeps what its surface shows when it pauses (`PixelCopy`). It
+stays in the app's own storage and is deleted with the container.
+
+A chevron on the card shows or hides its screen (`screen-toggle-<id>`;
+none when there is nothing to show). A running guest's is shown and a
+stopped one's hidden unless the user chose otherwise; a guest starting or
+stopping drops that choice, so stopping a guest closes its card.
+
 Measured on the reference phone: the preview runs live in GPU mode
 (278×495 surface), hands over to the display and back.

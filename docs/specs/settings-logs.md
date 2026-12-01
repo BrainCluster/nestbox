@@ -86,3 +86,10 @@ window does not flash the other color while it opens. The phone check's
 two status colors (passed, warning) have a lighter variant on dark
 (`StatusColors`). The guest's display is always dark: its background is
 black.
+
+Each ROM and each virtual phone's card shows the Android robot's head
+with the version its system is (`AndroidBadge.kt`; "5.1" for API 22,
+`Library.androidVersion`). A card's version comes from the container's
+`rom.json`, else its `build.prop`. The robot is drawn in code and
+credited (CC BY 3.0) on the Licences screen. The running virtual phone's
+card comes first.
