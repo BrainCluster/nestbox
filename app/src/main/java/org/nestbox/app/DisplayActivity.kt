@@ -72,6 +72,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private val main = Handler(Looper.getMainLooper())
     private val pollRotation = object : Runnable {
         override fun run() {
+            if (link?.isClosed() == true) relink()
             readGuestRotation()
             main.postDelayed(this, ROTATION_POLL_MS)
         }
@@ -204,6 +205,33 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         unpresent()
+    }
+
+    /**
+     * The guest this activity showed has ended. Once the virtual phone runs
+     * again (a restart while the display stayed open), show the new guest;
+     * until then the last picture stays. Called every [ROTATION_POLL_MS].
+     */
+    private fun relink() {
+        val s = VmClient.refresh()
+        val id = s.containerId ?: return
+        if (s.state != VmState.STARTING && s.state != VmState.RUNNING) return
+        val l = try {
+            GuestLink.connect(Vm.hostSocket(this, id))
+        } catch (_: IOException) {
+            return // not up yet: next time
+        }
+        Log.i(Vm.TAG, "display: the guest restarted; showing the new one")
+        unpresent()
+        link?.close()
+        held.clear()
+        link = l
+        shown = s
+        rotation = 0
+        requested = -1
+        if (s.width <= s.height) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        window.decorView.requestLayout()
+        present()
     }
 
     /** Starts showing guest frames if there is a guest and a surface. */

@@ -117,13 +117,16 @@ later: `minSdk` 21; NetworkAgent and the calls by reflection are the same
 there)
 (`org.nestbox.guest.net`, `guest-net/`), copied by the host app into
 `/system/priv-app/NestboxNet/` before every boot (`GuestFiles.kt`). Nestbox's
-own ROM builds it in (card R7, rom-build.md section 7) and says so with
-`ro.nestbox.guest_net=rom` in its `build.prop`; the host app then leaves the
-ROM's copy alone. At start it registers a `NetworkAgent`:
+own ROMs build it in (card R7, rom-build.md section 7) and say so with
+`ro.nestbox.guest_net=rom` in their `build.prop`. Since 2026-11-30 the host
+app's copy replaces the ROM's there too (and the ROM's precompiled `oat/`
+for it is removed): a newer NestboxNet then needs no new ROM build. Its
+privileged permissions come from `/system/priv-app`, not from the
+signature. At start it registers a `NetworkAgent`:
 
 | | |
 |---|---|
-| Type | Ethernet (`TYPE_ETHERNET`, `TRANSPORT_ETHERNET`) |
+| Type | Wi-Fi (`TYPE_WIFI`, `TRANSPORT_WIFI`; Ethernet until 2026-11-30: apps and their libraries often take anything but Wi-Fi or mobile data for "offline", as an ad library in Cut the Rope did) |
 | Capabilities | internet, not restricted, trusted, not VPN, not metered |
 | Interface | `eth0`, 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
 | Score | 70 |
@@ -157,3 +160,28 @@ lets apps send ICMP echo through datagram sockets.
   shows one.
 - The guest `netd` still runs, does its failing firewall setup at boot
   (about a second of CPU), and is never used.
+
+## 10. Network interfaces (2026-11-30)
+
+The phone's sandbox hides its interfaces from an app: `/sys/class/net`,
+`/proc/net/if_inet6`, route netlink dumps ("Cannot send dump request:
+Permission denied") and the interface `ioctl`s are refused. Java's
+`NetworkInterface.getNetworkInterfaces()` threw (Android 5: a null list
+from `/sys/class/net`; Android 7 and later: `getifaddrs` failed), and so
+did native code and Chromium's address tracker. The guest now sees a
+fixed `lo` (127.0.0.1/8, ::1) and `eth0` (10.0.2.15/24, MAC
+52:54:00:12:34:56, the addresses NestboxNet announces), from one table
+(`nb_abi::netif`):
+
+| What the guest asks | Answered by |
+|---|---|
+| `socket(AF_NETLINK, NETLINK_ROUTE)`: `getifaddrs`, Java from Android 7, `ip` | the shim connects a packet socket to the supervisor's `run/rtnl`; `nb-supervisor/src/rtnl.rs` answers `RTM_GETLINK` and `RTM_GETADDR` dumps, an empty dump for other dumps, and success to other requests that ask for an acknowledgement (netd's route changes). A packet socket keeps netlink's message boundaries and ignores the netlink address of `sendto`/`sendmsg` |
+| `ioctl` `SIOCGIFFLAGS`, `ADDR`, `BRDADDR`, `NETMASK`, `MTU`, `HWADDR`, `INDEX` for `lo` or `eth0`: Android 5's Java, `if_nametoindex` | the shim (`net::ifreq_ioctl`); other names go to the kernel |
+| `/sys/class/net/<if>/{ifindex,address,mtu,flags,type,operstate,carrier}`, `/proc/net/if_inet6`: Android 5's Java | files nb-run writes in the container (`sysnet/`, `if_inet6`) and binds there |
+
+Measured on the reference phone with the test app's `NetActivity`
+(testapps/hello): Java lists `lo` and `eth0` with their addresses, index
+and MAC on Android 5.1 and 7.1, and the active network is `WIFI`,
+connected. `ip addr` gets the answers but rejects them ("Wrong address
+length 2"): iproute2 checks that the sender address is a netlink one,
+and a packet socket's is not. Apps do not check it.

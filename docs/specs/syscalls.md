@@ -244,7 +244,8 @@ Simplified for now, to be completed by the named cards:
 | `mount` and friends, `unshare`, `setns`, `sethostname`, … | return 0; no virtual mount table | C4 |
 | `reboot` | exits the calling process | C4 |
 | `brk` | returns a constant, so growth fails and callers fall back to `mmap` | new card C7 |
-| Zone protection for `mmap`/`munmap`/`mremap`/`mprotect`, `execmod` fallback | not trapped | new card C8 |
+| Zone protection for `mmap`/`munmap`/`mremap`, the zone check of `mprotect` without `PROT_EXEC` | not trapped | new card C8 |
+| `mprotect` with `PROT_EXEC`, `execmod` fallback | done 2026-11-30 (`trap.rs` `mprotect_exec`): the range is copied into a fresh anonymous mapping, which `mremap` puts in its place, then protected as asked. Needed by libraries with text relocations, which the guest's linker patches and makes executable again (old games' native code: Angry Birds on the 7.1 ROM, "can't protect segments ... Permission denied") | |
 | `ioctl` devices, `mmap` on binder fds (section 7) | not trapped | D1, D2, B7 |
 | Unix socket addresses (SP3 section 8), `AF_NETLINK` | not trapped | new card V8 |
 | xattr name rules (SP4 section 7) | path is translated, names pass through | C3 |

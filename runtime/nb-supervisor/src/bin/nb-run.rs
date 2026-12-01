@@ -931,9 +931,50 @@ mod android {
                 }
             }
         }
+        // The guest's network interfaces (network.md section 10), as the
+        // shim's ioctls and the supervisor's route netlink show them:
+        // Android 5's Java lists /sys/class/net and reads IPv6 addresses
+        // from /proc/net/if_inet6, both of which the phone refuses an app.
+        let sysnet = dir.join("sysnet");
+        for i in &nb_abi::netif::IFACES {
+            let d = sysnet.join(std::str::from_utf8(i.name).unwrap_or("?"));
+            ctx(fs::create_dir_all(&d), "create", &d)?;
+            let mac = i
+                .hwaddr
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            for (file, value) in [
+                ("ifindex", i.index.to_string()),
+                ("address", mac),
+                ("mtu", i.mtu.to_string()),
+                ("flags", format!("{:#x}", i.flags & 0xffff)),
+                ("type", i.arp_type.to_string()),
+                ("operstate", "up".to_string()),
+                ("carrier", "1".to_string()),
+            ] {
+                ctx(
+                    fs::write(d.join(file), format!("{value}\n")),
+                    "write",
+                    &d.join(file),
+                )?;
+            }
+        }
+        let if_inet6 = dir.join("if_inet6");
+        ctx(
+            fs::write(
+                &if_inet6,
+                "00000000000000000000000000000001 01 80 10 80       lo\n",
+            ),
+            "write",
+            &if_inet6,
+        )?;
         let hw = &prof.hardware;
         let mut bound: Vec<(String, PathBuf)> = vec![
             ("/sys/class/power_supply".into(), power.clone()),
+            ("/sys/class/net".into(), sysnet.clone()),
+            ("/proc/net/if_inet6".into(), if_inet6.clone()),
             ("/d/wakeup_sources".into(), wakeup.clone()),
             ("/sys/kernel/debug/wakeup_sources".into(), wakeup.clone()),
             // The guest's adbd would listen on TCP 5555 of the phone and hand a

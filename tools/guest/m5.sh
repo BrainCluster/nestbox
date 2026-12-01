@@ -39,7 +39,8 @@ conn=$(dumpsys connectivity)
 echo "# validated after about $waited s"
 check "NestboxNet is running" '[ -n "$(pidof org.nestbox.guest.net)" ]'
 check "there is a default network" 'echo "$conn" | grep -q "^Active default network: [0-9]"'
-check "it is Ethernet and connected" 'echo "$conn" | grep -q "type: ETHERNET\[\], state: CONNECTED/CONNECTED"'
+# Wi-Fi to apps (network.md section 6).
+check "it is Wi-Fi and connected" 'echo "$conn" | grep -q "type: WIFI\[\], state: CONNECTED/CONNECTED"'
 check "the framework validated it (internet works from Java)" 'echo "$conn" | grep -q "everValidated{true}"'
 
 # The netd stub served system_server's commands.

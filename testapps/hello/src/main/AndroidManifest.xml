@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- RecordActivity (audio tests); a test grants it with pm grant. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- NetActivity (network tests). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="Nestbox Hello"
         android:icon="@android:drawable/sym_def_app_icon"
@@ -24,5 +27,8 @@
             android:name=".TextActivity"
             android:exported="true"
             android:windowSoftInputMode="stateAlwaysHidden" />
+        <activity
+            android:name=".NetActivity"
+            android:exported="true" />
     </application>
 </manifest>

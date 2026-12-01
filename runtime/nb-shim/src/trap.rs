@@ -313,12 +313,25 @@ const CONDS_A64: &[Cond] = &[
         arg: 1,
         values: fbdev::IOCTLS,
     },
+    // The interface getters (network.md section 10).
+    Cond::ArgIn {
+        nr: a64::IOCTL,
+        arg: 1,
+        values: net::IFREQ_IOCTLS,
+    },
     // Every ioctl of type 'E' (evdev): sizes and numbers vary too much to list.
     Cond::ArgMaskEq {
         nr: a64::IOCTL,
         arg: 1,
         mask: 0xff00,
         value: 0x4500,
+    },
+    // Making memory executable: execmod fallback (syscalls.md section 9).
+    Cond::ArgMaskEq {
+        nr: a64::MPROTECT,
+        arg: 2,
+        mask: 4,
+        value: 4,
     },
     Cond::ArgIn {
         nr: a64::MMAP2,
@@ -402,12 +415,24 @@ const CONDS_A32: &[Cond] = &[
         arg: 1,
         values: fbdev::IOCTLS,
     },
+    // The interface getters (network.md section 10).
+    Cond::ArgIn {
+        nr: a32::IOCTL,
+        arg: 1,
+        values: net::IFREQ_IOCTLS,
+    },
     // Every ioctl of type 'E' (evdev): sizes and numbers vary too much to list.
     Cond::ArgMaskEq {
         nr: a32::IOCTL,
         arg: 1,
         mask: 0xff00,
         value: 0x4500,
+    },
+    Cond::ArgMaskEq {
+        nr: a32::MPROTECT,
+        arg: 2,
+        mask: 4,
+        value: 4,
     },
     Cond::ArgIn {
         nr: a32::MMAP2,
@@ -909,6 +934,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::SIGACTION => old_sigaction(a),
             nr::RT_SIGPROCMASK => rt_sigprocmask(a, uc),
             nr::SIGALTSTACK => sigaltstack(a),
+            nr::MPROTECT => mprotect_exec(a),
             nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, true),
             nr::PPOLL => with_clean_mask(n, a, 3, true),
             nr::PSELECT6 => pselect6(a),
@@ -934,6 +960,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x46 => fbdev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x45 => crate::dev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x62 => binder::ioctl(a),
+            nr::IOCTL if (a[1] >> 8) & 0xff == 0x89 => net::ifreq_ioctl(a),
             // Any other request: only through the entry table (card R4),
             // which sends every ioctl here.
             nr::IOCTL => raw(nr::IOCTL as usize, a),
@@ -1390,6 +1417,72 @@ unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
         unsafe { old.write_unaligned(report) };
     }
     0
+}
+
+// ---------------------------------------------------------------------------
+// Executable memory (syscalls.md section 9, card E5 follow-up)
+// ---------------------------------------------------------------------------
+
+const MREMAP_MAYMOVE: usize = 1;
+const MREMAP_FIXED: usize = 2;
+
+/// `mprotect` with `PROT_EXEC`. The phone refuses (`EACCES`, SELinux
+/// `execmod`) to make a private file mapping executable once it has been
+/// written to: what the guest's linker does for a library with text
+/// relocations (patch it writable, then back to read and execute), which
+/// many old games' native libraries have ("can't protect segments ...
+/// Permission denied" on the 7.1 ROM: Angry Birds). Such a range is
+/// replaced with an anonymous copy of its bytes, which may be executable,
+/// and then protected as asked.
+///
+/// # Safety
+/// Arguments follow the `mprotect` contract.
+unsafe fn mprotect_exec(a: &[usize; 6]) -> isize {
+    let (addr, len, prot) = (a[0], a[1], a[2]);
+    let zone = nb_abi::ZONE_BASE..nb_abi::ZONE_BASE + ZONE_SIZE as usize;
+    let end = addr.saturating_add(len);
+    if addr < zone.end && end > zone.start {
+        return -(ENOMEM as isize);
+    }
+    // SAFETY: forwarded unchanged.
+    let r = unsafe { raw(nr::MPROTECT as usize, a) };
+    if r != -(EACCES as isize) || addr & 4095 != 0 || len == 0 {
+        return r;
+    }
+    let len = (len + 4095) & !4095;
+    // SAFETY: plain syscalls; the copy reads the guest's own range, made
+    // readable first, into a fresh anonymous mapping of the same size.
+    unsafe {
+        if is_err(sys!(nr::MPROTECT, addr, len, PROT_READ)) {
+            return r;
+        }
+        let tmp = mmap(
+            0,
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if is_err(tmp) {
+            return r;
+        }
+        core::ptr::copy_nonoverlapping(addr as *const u8, tmp as usize as *mut u8, len);
+        // The copy takes the range's place in one step.
+        let m = sys!(
+            nr::MREMAP,
+            tmp as usize,
+            len,
+            len,
+            MREMAP_MAYMOVE | MREMAP_FIXED,
+            addr
+        );
+        if is_err(m) {
+            sys!(nr::MUNMAP, tmp as usize, len);
+            return r;
+        }
+        sys!(nr::MPROTECT, addr, len, prot)
+    }
 }
 
 /// The kernel's `struct old_sigaction` (arm32): a one-word signal mask.

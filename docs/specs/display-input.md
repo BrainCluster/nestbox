@@ -408,6 +408,13 @@ clockwise (60 to 120 degrees), 1 counterclockwise (240 to 300). Upside
 down is left out, as on most phones. With auto-rotate off it asks
 nothing and the guest keeps its rotation.
 
+A guest that restarts while the display stays open (stopped and started
+again, or restarted by a test) used to leave the display on its last
+picture: the activity connects in `onStart`. Its 250 ms tick now also
+checks the connection to the supervisor (`GuestLink.isClosed`: the
+supervisor sends nothing after its greeting, so a hang-up means its guest
+ended) and connects to the running guest again, retrying while it boots.
+
 Not handled: a guest whose natural screen is landscape (`width > height`,
 section 10) is shown as before; a phone whose natural orientation is
 landscape (tablets) would turn the wrong way.

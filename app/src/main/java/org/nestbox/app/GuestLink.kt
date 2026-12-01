@@ -2,6 +2,9 @@ package org.nestbox.app
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -81,6 +84,22 @@ class GuestLink private constructor(
                 Log.w(Vm.TAG, "input not sent: $e")
             }
         }
+    }
+
+    /**
+     * True once the supervisor has closed the connection: its guest has
+     * ended (stopped, or restarted with a new supervisor). The supervisor
+     * sends nothing after its greeting, so any event but none means that.
+     */
+    fun isClosed(): Boolean = try {
+        val p = StructPollfd().apply {
+            fd = socket.fileDescriptor
+            events = OsConstants.POLLIN.toShort()
+        }
+        Os.poll(arrayOf(p), 0) > 0 && p.revents.toInt() and
+            (OsConstants.POLLHUP or OsConstants.POLLERR or OsConstants.POLLIN) != 0
+    } catch (_: Exception) {
+        true
     }
 
     override fun close() {

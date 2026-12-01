@@ -164,6 +164,21 @@ After E5 (2026-11-30, the user's test with Angry Birds):
   The load time did not change: the game paces it by its frames. No
   native comparison (the reference phone has a newer Cut the Rope
   installed, which an old version cannot replace).
+- Four app problems found with the games, fixed (2026-11-30):
+  - Libraries with text relocations (old games' native code) failed on
+    the 7.1 and 9 ROMs: the phone refuses to make a patched file mapping
+    executable. The shim now traps `mprotect` with `PROT_EXEC` and, on
+    `EACCES`, puts an anonymous copy in the range's place (syscalls.md
+    section 12; it was designed as card C8's execmod fallback). Angry
+    Birds runs on the 7.1 ROM.
+  - Network interfaces: the sandbox hides them, so Java's
+    `NetworkInterface` threw. The guest now sees `lo` and `eth0` through
+    route netlink (a supervisor service), the interface `ioctl`s and
+    files in `/sys/class/net` (network.md section 10).
+  - The network is Wi-Fi to apps, not Ethernet (network.md section 6), and
+    the app's NestboxNet replaces the copy in Nestbox's own ROMs.
+  - The display reconnects when its guest restarts under it
+    (display-input.md section 11).
 - On the 7.1 ROM it fails earlier: its library has text relocations, and
   the phone refuses to make the code writable ("can't protect segments").
 

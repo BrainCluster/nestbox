@@ -324,6 +324,8 @@ const AF_NETLINK: u16 = 16;
 const SOCK_DGRAM: usize = 2;
 const SOL_SOCKET: usize = 1;
 const SO_DOMAIN: usize = 39;
+const NETLINK_ROUTE: usize = 0;
+const SOCK_SEQPACKET: usize = 5;
 const NETLINK_SELINUX: usize = 7;
 const NETLINK_AUDIT: usize = 9;
 const NETLINK_KOBJECT_UEVENT: usize = 15;
@@ -338,6 +340,16 @@ pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
     // SAFETY: plain syscalls.
     unsafe {
         match a[2] {
+            // Route netlink: the supervisor's (rtnl): the phone refuses
+            // an app the dumps that list interfaces and addresses.
+            NETLINK_ROUTE => {
+                let fd = route_socket(a[1] & !0xf);
+                if fd >= 0 {
+                    fd
+                } else {
+                    raw(nr::SOCKET as usize, a)
+                }
+            }
             NETLINK_KOBJECT_UEVENT | NETLINK_SELINUX | NETLINK_AUDIT => {
                 // Keep the guest's SOCK_CLOEXEC / SOCK_NONBLOCK flags.
                 sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
@@ -356,6 +368,40 @@ pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
                 }
             }
         }
+    }
+}
+
+/// A packet socket connected to the supervisor's route netlink service
+/// (network.md section 10), with the guest's `SOCK_CLOEXEC` and
+/// `SOCK_NONBLOCK`; negative without a supervisor. Packets keep netlink's
+/// message boundaries, and a packet socket ignores the netlink address a
+/// guest's `sendto` or `sendmsg` names.
+fn route_socket(flags: usize) -> isize {
+    let dir = st().sock_dir.as_bytes();
+    let name = nb_abi::netif::RTNL_SOCK;
+    let mut addr = SockaddrUn {
+        family: AF_UNIX as u16,
+        path: [0; 108],
+    };
+    let n = dir.len() + 1 + name.len();
+    if dir.is_empty() || n >= addr.path.len() {
+        return -(ENAMETOOLONG as isize);
+    }
+    addr.path[..dir.len()].copy_from_slice(dir);
+    addr.path[dir.len()] = b'/';
+    addr.path[dir.len() + 1..n].copy_from_slice(name);
+    // SAFETY: plain syscalls on local data.
+    unsafe {
+        let fd = sys!(nr::SOCKET, AF_UNIX, SOCK_SEQPACKET | flags, 0);
+        if fd < 0 {
+            return fd;
+        }
+        let r = sys!(nr::CONNECT, fd, &addr as *const SockaddrUn, 2 + n + 1);
+        if r < 0 {
+            sys!(nr::CLOSE, fd);
+            return r;
+        }
+        fd
     }
 }
 
@@ -569,4 +615,78 @@ pub unsafe fn getsockopt(a: &[usize; 6]) -> isize {
         }
     }
     r
+}
+
+// ---------------------------------------------------------------------------
+// Interface ioctls (network.md section 10)
+// ---------------------------------------------------------------------------
+
+const SIOCGIFFLAGS: u32 = 0x8913;
+const SIOCGIFADDR: u32 = 0x8915;
+const SIOCGIFBRDADDR: u32 = 0x8919;
+const SIOCGIFNETMASK: u32 = 0x891b;
+const SIOCGIFMTU: u32 = 0x8921;
+const SIOCGIFHWADDR: u32 = 0x8927;
+const SIOCGIFINDEX: u32 = 0x8933;
+
+/// The interface getters the shim answers: Android 5's Java
+/// `NetworkInterface` asks them for each interface, and the phone refuses
+/// an app.
+pub const IFREQ_IOCTLS: &[u32] = &[
+    SIOCGIFFLAGS,
+    SIOCGIFADDR,
+    SIOCGIFBRDADDR,
+    SIOCGIFNETMASK,
+    SIOCGIFMTU,
+    SIOCGIFHWADDR,
+    SIOCGIFINDEX,
+];
+
+/// A `struct sockaddr_in` with `ip`, in an ifreq's union.
+fn put_inet(out: *mut u8, ip: [u8; 4]) {
+    let mut sa = [0u8; 16];
+    sa[..2].copy_from_slice(&2u16.to_ne_bytes()); // AF_INET
+    sa[4..8].copy_from_slice(&ip);
+    // SAFETY: the caller's ifreq has 16 bytes of union at `out`.
+    unsafe { core::ptr::copy_nonoverlapping(sa.as_ptr(), out, 16) };
+}
+
+/// `ioctl(fd, SIOCGIF*, struct ifreq *)`: answered from `nb_abi::netif` for
+/// the guest's own interfaces (`lo`, `eth0`); other names go to the kernel.
+///
+/// # Safety
+/// `a[2]` must point to a guest `struct ifreq` (16-byte name, then the
+/// union).
+pub unsafe fn ifreq_ioctl(a: &[usize; 6]) -> isize {
+    let req = a[2] as *mut u8;
+    if req.is_null() {
+        return -(EFAULT as isize);
+    }
+    let mut name = [0u8; 16];
+    // SAFETY: an ifreq starts with a 16-byte name.
+    unsafe { core::ptr::copy_nonoverlapping(req, name.as_mut_ptr(), 16) };
+    let len = name.iter().position(|&b| b == 0).unwrap_or(16);
+    let Some(i) = nb_abi::netif::by_name(&name[..len]) else {
+        // SAFETY: forwarded unchanged.
+        return unsafe { raw(nr::IOCTL as usize, a) };
+    };
+    // SAFETY: the union follows the name.
+    let u = unsafe { req.add(16) };
+    // SAFETY: writes stay within the ifreq's 16-byte union.
+    unsafe {
+        match a[1] as u32 {
+            SIOCGIFFLAGS => u.cast::<u16>().write_unaligned(i.flags as u16),
+            SIOCGIFADDR => put_inet(u, i.ipv4),
+            SIOCGIFBRDADDR => put_inet(u, i.broadcast),
+            SIOCGIFNETMASK => put_inet(u, nb_abi::netif::netmask(i.prefix)),
+            SIOCGIFMTU => u.cast::<i32>().write_unaligned(i.mtu as i32),
+            SIOCGIFINDEX => u.cast::<i32>().write_unaligned(i.index as i32),
+            SIOCGIFHWADDR => {
+                u.cast::<u16>().write_unaligned(i.arp_type);
+                core::ptr::copy_nonoverlapping(i.hwaddr.as_ptr(), u.add(2), 6);
+            }
+            _ => return raw(nr::IOCTL as usize, a),
+        }
+    }
+    0
 }

@@ -6,6 +6,7 @@
 
 pub mod bipc;
 pub mod devipc;
+pub mod netif;
 pub mod nr_arm;
 pub mod nr_arm64;
 

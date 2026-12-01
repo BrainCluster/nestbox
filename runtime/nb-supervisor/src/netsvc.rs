@@ -28,6 +28,8 @@ use crate::netproto::*;
 
 pub struct Listeners {
     dnsproxyd: RawFd,
+    /// Route netlink for the guest (rtnl, `nb_abi::netif::RTNL_SOCK`).
+    rtnl: RawFd,
     fwmarkd: RawFd,
     /// Where the netd stub listens once the guest's own netd is ready.
     netd_path: PathBuf,
@@ -52,11 +54,16 @@ fn listening(path: &Path) -> bool {
 
 /// A listening, blocking unix stream socket at `path`.
 fn listen_stream(path: &Path) -> Result<RawFd, String> {
+    listen_kind(path, libc::SOCK_STREAM)
+}
+
+/// A listening, blocking unix socket of type `kind` at `path`.
+fn listen_kind(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
     let _ = std::fs::remove_file(path);
     let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: plain syscalls with valid arguments; results are checked.
     unsafe {
-        let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        let s = libc::socket(libc::AF_UNIX, kind | libc::SOCK_CLOEXEC, 0);
         if s < 0 {
             return Err(format!("socket: {}", std::io::Error::last_os_error()));
         }
@@ -108,6 +115,10 @@ impl Listeners {
         let _ = std::fs::remove_file(&log);
         Ok(Listeners {
             dnsproxyd: listen_stream(&run.join("dnsproxyd"))?,
+            rtnl: listen_kind(
+                &run.join(std::ffi::OsStr::from_bytes(nb_abi::netif::RTNL_SOCK)),
+                libc::SOCK_SEQPACKET,
+            )?,
             fwmarkd: listen_stream(&run.join("fwmarkd"))?,
             netd_path,
             guest_netd: guest_root.join("dev/socket/netd"),
@@ -127,7 +138,10 @@ impl Listeners {
     /// Closes the listeners (in the guest's first process after fork).
     pub fn close(&self) {
         let vold = self.vold.as_ref().map(|v| v.0);
-        for fd in [self.dnsproxyd, self.fwmarkd].into_iter().chain(vold) {
+        for fd in [self.dnsproxyd, self.fwmarkd, self.rtnl]
+            .into_iter()
+            .chain(vold)
+        {
             // SAFETY: closing descriptors this struct owns.
             unsafe { libc::close(fd) };
         }
@@ -140,6 +154,7 @@ impl Listeners {
         let log = self.log.clone();
         spawn_acceptor(self.dnsproxyd, "nb-dnsproxyd", dnsproxy_conn);
         spawn_acceptor(self.fwmarkd, "nb-fwmarkd", fwmark_conn);
+        spawn_acceptor(self.rtnl, "nb-rtnl", rtnl_conn);
         if let Some((fd, sdcard)) = self.vold.clone() {
             spawn_acceptor(fd, "nb-vold", move |c| vold_conn(c, &sdcard));
         }
@@ -490,6 +505,32 @@ fn dnsproxy_conn(conn: OwnedFd) {
         }
         if !send_all(&conn, &answer) {
             break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Route netlink (rtnl)
+// ---------------------------------------------------------------------------
+
+/// One guest route netlink socket: each packet is a batch of requests.
+fn rtnl_conn(conn: OwnedFd) {
+    let mut buf = vec![0u8; 16384];
+    loop {
+        // SAFETY: valid buffer; a packet socket gives one packet per recv.
+        let n = unsafe { libc::recv(raw(&conn), buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n <= 0 {
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        for packet in crate::rtnl::answer(&buf[..n as usize]) {
+            // SAFETY: valid buffer.
+            let r = unsafe { libc::send(raw(&conn), packet.as_ptr().cast(), packet.len(), 0) };
+            if r < 0 {
+                return;
+            }
         }
     }
 }

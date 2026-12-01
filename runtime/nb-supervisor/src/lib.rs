@@ -22,5 +22,6 @@ pub mod profile;
 pub mod resample;
 pub mod rmtree;
 pub mod rompkg;
+pub mod rtnl;
 pub mod vintf;
 pub mod voldproto;

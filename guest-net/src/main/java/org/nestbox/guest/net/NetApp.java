@@ -23,7 +23,7 @@ import java.net.InetAddress;
  * supervisor. What is missing without this class is the framework's view:
  * no default network, so apps believe they are offline.
  *
- * The network is presented as Ethernet on "eth0". Its addresses are
+ * The network is presented as Wi-Fi on "eth0". Its addresses are
  * placeholders in the emulator's range; nothing routes by them.
  *
  * Most of the API used here is hidden in the SDK and reached by
@@ -33,8 +33,11 @@ public class NetApp extends Application {
     static final String TAG = "NestboxNet";
 
     private static final String IFACE = "eth0";
-    private static final int TYPE_ETHERNET = 9;      // ConnectivityManager.TYPE_ETHERNET
-    private static final int TRANSPORT_ETHERNET = 3;  // NetworkCapabilities
+    // Wi-Fi, not Ethernet: apps and their libraries often look for Wi-Fi or
+    // mobile data and treat anything else as offline (an ad library in Cut
+    // the Rope: "WiFi Connectivity not available"). network.md section 6.
+    private static final int TYPE_WIFI = 1;       // ConnectivityManager.TYPE_WIFI
+    private static final int TRANSPORT_WIFI = 1;  // NetworkCapabilities
     private static final int CAP_NOT_METERED = 11;
     private static final int CAP_INTERNET = 12;
     private static final int CAP_NOT_RESTRICTED = 13;
@@ -85,7 +88,7 @@ public class NetApp extends Application {
     private static NetworkInfo newInfo() throws Exception {
         Constructor<NetworkInfo> c = NetworkInfo.class.getConstructor(
                 int.class, int.class, String.class, String.class);
-        NetworkInfo info = c.newInstance(TYPE_ETHERNET, 0, "ETHERNET", "");
+        NetworkInfo info = c.newInstance(TYPE_WIFI, 0, "WIFI", "");
         call(info, "setIsAvailable", new Class<?>[] {boolean.class}, true);
         call(info, "setDetailedState",
                 new Class<?>[] {NetworkInfo.DetailedState.class, String.class, String.class},
@@ -95,7 +98,7 @@ public class NetApp extends Application {
 
     private static NetworkCapabilities capabilities() throws Exception {
         NetworkCapabilities nc = NetworkCapabilities.class.getConstructor().newInstance();
-        call(nc, "addTransportType", new Class<?>[] {int.class}, TRANSPORT_ETHERNET);
+        call(nc, "addTransportType", new Class<?>[] {int.class}, TRANSPORT_WIFI);
         for (int cap : new int[] {CAP_INTERNET, CAP_NOT_RESTRICTED, CAP_TRUSTED, CAP_NOT_VPN,
                 CAP_NOT_METERED}) {
             call(nc, "addCapability", new Class<?>[] {int.class}, cap);

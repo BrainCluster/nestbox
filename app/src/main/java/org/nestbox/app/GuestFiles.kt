@@ -9,9 +9,10 @@ import java.io.File
  *
  * NestboxNet (guest-net/, card W3) goes to /system/priv-app, where the
  * guest's package manager finds it at boot and grants it its privileged
- * permissions. It comes from the app's assets. Nestbox's own ROM has it
- * built in (card R7; `ro.nestbox.guest_net=rom` in its build.prop), and its
- * copy is left alone.
+ * permissions. It comes from the app's assets. Nestbox's own ROMs have it
+ * built in (card R7; `ro.nestbox.guest_net=rom` in its build.prop); the
+ * app's copy replaces it there too, so that a ROM needs no new build for a
+ * newer NestboxNet (network.md section 6).
  *
  * NestboxDisplay (guest-display/, display rotation, display-input.md
  * section 11) goes to /system/priv-app as well, for every ROM: no ROM
@@ -78,7 +79,13 @@ object GuestFiles {
         linkShared(context, id)
         val root = File(Vm.containerDir(context, id), "root/system/priv-app")
         if (!root.isDirectory) return // no guest system installed
-        if (!romHasNet(context, id)) copyApk(context, NET_ASSET, File(Vm.containerDir(context, id), NET_DIR))
+        // Also over the copy built into Nestbox's own ROMs (card R7): the
+        // app's is newer (it presents the network as Wi-Fi), and its
+        // privileged permissions come from /system/priv-app, not from the
+        // signature. The ROM's precompiled code belongs to the ROM's copy.
+        val netDir = File(Vm.containerDir(context, id), NET_DIR)
+        if (romHasNet(context, id)) File(netDir, "oat").deleteRecursively()
+        copyApk(context, NET_ASSET, netDir)
         copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
     }
 
