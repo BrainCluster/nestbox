@@ -94,8 +94,8 @@ interface IVmService {
     void removeCallback(IVmCallback callback);
     // GPU mode: show the guest on `surface` (`width` x `height` pixels).
     // False without a GPU-rendered guest.
-    boolean attachSurface(in Surface surface, int width, int height, int rotation);
-    void detachSurface();
+    int attachSurface(in Surface surface, int width, int height, int rotation); // a token; 0: none
+    void detachSurface(int token); // only if that attachment is still current
     // The phone's clipboard text, for the guest (clipboard-keyboard.md).
     void offerClipboard(String text);
 }

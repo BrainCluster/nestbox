@@ -42,7 +42,7 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_CONTAINER) ?: Vm.DEFAULT_CONTAINER
         setContent {
-            MaterialTheme {
+            NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     state?.let { SettingsScreen(it, actions, Modifier.safeDrawingPadding()) }
                 }

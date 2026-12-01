@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         }
         VmClient.bind(this)
         setContent {
-            MaterialTheme {
+            NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val status by VmClient.status.collectAsState()
                     val job by VmClient.job.collectAsState()
@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
                         ),
                         actions,
                         Modifier.safeDrawingPadding(),
+                        preview = { GuestPreview(status, onOpen = actions::open) },
                     )
                 }
             }

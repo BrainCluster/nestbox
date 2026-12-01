@@ -69,13 +69,13 @@ class IpcRoundTripTest {
         val tex = SurfaceTexture(false)
         val surface = Surface(tex)
         try {
-            assertTrue(s.attachSurface(surface, 640, 480, 0))
+            assertTrue(s.attachSurface(surface, 640, 480, 0) != 0)
             assertEquals("surface 640x480 valid=true", next().error)
         } finally {
             surface.release()
             tex.release()
         }
-        s.detachSurface()
+        s.detachSurface(1)
         assertEquals("detached", next().error)
 
         s.offerClipboard("héllo ✓")

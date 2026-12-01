@@ -107,7 +107,7 @@ class LicencesActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val components = Licences.load(this)
         setContent {
-            MaterialTheme {
+            NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var open by remember { mutableStateOf<Licences.Component?>(null) }
                     val shown = open

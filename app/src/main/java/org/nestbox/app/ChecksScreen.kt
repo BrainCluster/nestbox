@@ -92,8 +92,8 @@ fun ChecksScreen(state: ChecksState, actions: ChecksActions, modifier: Modifier 
 @Composable
 private fun CheckCard(c: DeviceChecks.Check, state: ChecksState, actions: ChecksActions) {
     val color = when (c.state) {
-        DeviceChecks.State.PASS -> Color(0xFF2E7D32)
-        DeviceChecks.State.WARN, DeviceChecks.State.UNKNOWN -> Color(0xFFB26A00)
+        DeviceChecks.State.PASS -> StatusColors.ok()
+        DeviceChecks.State.WARN, DeviceChecks.State.UNKNOWN -> StatusColors.warn()
         DeviceChecks.State.FAIL -> MaterialTheme.colorScheme.error
     }
     Card(modifier = Modifier.fillMaxWidth().testTag("check-${c.id.name}")) {

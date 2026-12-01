@@ -74,3 +74,15 @@ ROMs are not part of the APK and carry their own licences.
   boots `main` if needed, exports, and checks the zip holds the
   supervisor's log, the guest kernel log, the guest's logcat (with
   `SystemServer` lines) and the app's log.
+
+## 6. Look (2026-12-01)
+
+The app follows the phone's dark-mode setting (`NestboxTheme`,
+`Theme.kt`): Material 3 in the phone's own colors from Android 12
+(dynamic color), Material's default light or dark scheme before. The
+window themes (`Theme.Nestbox`, light in `values/`, dark in
+`values-night/`, with dark bar icons in the light one) match it, so a
+window does not flash the other color while it opens. The phone check's
+two status colors (passed, warning) have a lighter variant on dark
+(`StatusColors`). The guest's display is always dark: its background is
+black.

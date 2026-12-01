@@ -107,6 +107,10 @@ class VmService : Service() {
     }
 
     private val binder = object : IVmService.Stub() {
+        /** The display surface's owner (attachSurface's token); 0: none. */
+        private var surfaceToken = 0
+        private val surfaceLock = Any()
+
         override fun apiVersion() = IVmService.API_VERSION
 
         override fun status(): VmStatus = synchronized(lock) { toParcel(machine.status) }
@@ -145,14 +149,22 @@ class VmService : Service() {
             callbacks.unregister(callback)
         }
 
-        override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Boolean {
+        override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int {
             val s = synchronized(lock) { machine.status }
-            if (!s.gpu || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return false
-            return Renderer.setSurface(surface, width, height, s.width, s.height, rotation)
+            if (!s.gpu || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return 0
+            synchronized(surfaceLock) {
+                if (!Renderer.setSurface(surface, width, height, s.width, s.height, rotation)) return 0
+                surfaceToken += 1
+                return surfaceToken
+            }
         }
 
-        override fun detachSurface() {
-            Renderer.setSurface(null, 0, 0, 0, 0, 0)
+        override fun detachSurface(token: Int) {
+            synchronized(surfaceLock) {
+                if (token != surfaceToken) return
+                Renderer.setSurface(null, 0, 0, 0, 0, 0)
+                surfaceToken += 1
+            }
         }
 
         override fun offerClipboard(text: String) {

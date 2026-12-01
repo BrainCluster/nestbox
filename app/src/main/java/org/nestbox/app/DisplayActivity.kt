@@ -4,19 +4,13 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
-import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.OrientationEventListener
@@ -61,6 +55,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
+    private var gpuToken = 0
     /** The guest being shown. */
     private var shown: VmStateMachine.Status? = null
     /** Guest keys that are down. */
@@ -246,12 +241,13 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
                 // The renderer turns the frame clockwise; the guest's
                 // rotation turns it counterclockwise.
                 val degrees = (360 - 90 * rotation) % 360
-                gpuAttached = VmClient.attachSurface(holder.surface, frame.width(), frame.height(), degrees)
+                gpuToken = VmClient.attachSurface(holder.surface, frame.width(), frame.height(), degrees)
+                gpuAttached = gpuToken != 0
                 if (!gpuAttached) Log.e(Vm.TAG, "the renderer did not take the display surface")
             }
         } else if (presenter == null) {
             val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-            presenter = SoftwarePresenter(l, holder, debuggable).also {
+            presenter = SoftwarePresenter(l, holder.surface, debuggable).also {
                 it.rotation = rotation
                 it.start()
             }
@@ -334,7 +330,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         presenter?.stop()
         presenter = null
         if (gpuAttached) {
-            VmClient.detachSurface()
+            VmClient.detachSurface(gpuToken)
             gpuAttached = false
         }
     }
@@ -438,138 +434,6 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipChanged)
         super.onPause()
-    }
-
-    /**
-     * Software path: draws the guest's framebuffer on its own thread, paced
-     * by the host's vsync, filling the whole surface.
-     */
-    private class SoftwarePresenter(
-        private val link: GuestLink,
-        private val holder: SurfaceHolder,
-        private val showStats: Boolean,
-    ) : Choreographer.FrameCallback {
-        private val thread = HandlerThread("nb-display")
-        private lateinit var handler: Handler
-        private val bitmap = Bitmap.createBitmap(link.width, link.height, Bitmap.Config.ARGB_8888).apply {
-            // The fourth byte of a guest pixel is padding, not alpha.
-            setHasAlpha(false)
-        }
-        private val dest = RectF()
-        private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.YELLOW
-            textSize = 28f
-            setShadowLayer(3f, 0f, 0f, Color.BLACK)
-        }
-
-        @Volatile
-        private var running = false
-
-        /** The guest screen's rotation: the frame is drawn turned by it. */
-        @Volatile
-        var rotation = 0
-        private var drawnRotation = -1
-        private var lastFrames = 0
-        private var first = true
-
-        // Statistics over the last second.
-        private var windowStart = 0L
-        private var shown = 0
-        private var guestAtWindowStart = 0
-        private var copyNanos = 0L
-        private var stats = ""
-
-        fun start() {
-            running = true
-            thread.start()
-            handler = Handler(thread.looper)
-            handler.post { Choreographer.getInstance().postFrameCallback(this) }
-        }
-
-        fun stop() {
-            running = false
-            thread.quitSafely()
-            try {
-                thread.join(500)
-            } catch (_: InterruptedException) {
-            }
-        }
-
-        override fun doFrame(frameTimeNanos: Long) {
-            if (!running) return
-            Choreographer.getInstance().postFrameCallback(this)
-            val frames = link.frames()
-            val r = rotation
-            if (!first && frames == lastFrames && r == drawnRotation) return
-            drawnRotation = r
-            if (first) {
-                windowStart = frameTimeNanos
-                guestAtWindowStart = frames
-            }
-            first = false
-            lastFrames = frames
-
-            val t0 = System.nanoTime()
-            bitmap.copyPixelsFromBuffer(link.front())
-            val canvas = try {
-                holder.lockHardwareCanvas()
-            } catch (_: IllegalStateException) {
-                null
-            } ?: return
-            try {
-                val (cw, ch) = Pair(canvas.width.toFloat(), canvas.height.toFloat())
-                // The guest's frame is in its natural position; turned the
-                // way the guest's display turns it (natural x, y to the
-                // rotated screen's y, w - x for a quarter turn), and
-                // stretched to the surface.
-                when (r) {
-                    1 -> {
-                        canvas.translate(0f, ch)
-                        canvas.rotate(-90f)
-                    }
-                    2 -> {
-                        canvas.translate(cw, ch)
-                        canvas.rotate(180f)
-                    }
-                    3 -> {
-                        canvas.translate(cw, 0f)
-                        canvas.rotate(90f)
-                    }
-                }
-                if (r % 2 == 1) dest.set(0f, 0f, ch, cw) else dest.set(0f, 0f, cw, ch)
-                // The guest leaves the fourth byte at 0, and the hardware
-                // canvas blends the bitmap as if that were its alpha despite
-                // setHasAlpha(false): each frame was added onto the buffer's
-                // old content, and a few frames of an animation (the app
-                // drawer opening) turned the screen white. Over black, the
-                // blend gives exactly the guest's pixel.
-                canvas.drawColor(Color.BLACK, PorterDuff.Mode.SRC)
-                canvas.drawBitmap(bitmap, null, dest, paint)
-                if (showStats && stats.isNotEmpty()) {
-                    canvas.setMatrix(null)
-                    canvas.drawText(stats, 12f, 36f, text)
-                }
-            } finally {
-                holder.unlockCanvasAndPost(canvas)
-            }
-            copyNanos += System.nanoTime() - t0
-            shown++
-
-            val elapsed = frameTimeNanos - windowStart
-            if (elapsed >= 1_000_000_000L) {
-                val guest = frames - guestAtWindowStart
-                val perFrameMs = copyNanos / 1e6 / shown
-                stats = "guest %d fps, shown %d, %.1f ms/frame".format(
-                    guest * 1_000_000_000L / elapsed, shown * 1_000_000_000L / elapsed, perFrameMs,
-                )
-                Log.d(Vm.TAG, "display: $stats")
-                windowStart = frameTimeNanos
-                guestAtWindowStart = frames
-                shown = 0
-                copyNanos = 0
-            }
-        }
     }
 
     private companion object {

@@ -143,10 +143,11 @@ object VmClient {
 
     fun stop() = call(Unit) { it.stop() }
 
-    fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Boolean =
-        call(false) { it.attachSurface(surface, width, height, rotation) }
+    /** A token for [detachSurface], or 0 (display-input.md section 9.3). */
+    fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int =
+        call(0) { it.attachSurface(surface, width, height, rotation) }
 
-    fun detachSurface() = call(Unit) { it.detachSurface() }
+    fun detachSurface(token: Int) = call(Unit) { it.detachSurface(token) }
 
     fun offerClipboard(text: String) = call(Unit) { it.offerClipboard(text) }
 

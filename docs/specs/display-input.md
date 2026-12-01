@@ -424,3 +424,23 @@ Birds turns the phone to landscape and is upright in GPU and software mode
 (60 fps), a tap on Play opens the level screen; Home turns it back to
 portrait; a request for rotation 1 turns the guest's Settings (two
 columns) and the phone with it.
+
+## 12. Preview on the home screen (2026-12-01)
+
+A running virtual phone's card shows its screen, 200 dp high and
+turned as the guest is (section 11; `GuestPreview.kt`); a tap opens the
+display. In GPU mode the renderer draws into the preview's `TextureView`
+(`IVmService.attachSurface`), in software mode a `SoftwarePresenter`
+(shared with the display, ten frames a second here) copies the
+framebuffer.
+
+The renderer draws on one surface at a time. `attachSurface` returns a
+token and `detachSurface(token)` lets go only if that attachment is
+still the current one: the display opening over the home screen attaches
+before the home screen stops and lets go of its preview, which would
+otherwise have left the display blank. The preview lets go when the home
+screen stops and attaches again when it starts (a `TextureView` keeps its
+surface while hidden).
+
+Measured on the reference phone: the preview runs live in GPU mode
+(278×495 surface), hands over to the display and back.

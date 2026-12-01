@@ -30,12 +30,18 @@ interface IVmService {
     /**
      * GPU mode: shows the guest on `surface`, which is `width` x `height`
      * pixels, its frame turned clockwise by `rotation` degrees (0, 90, 180
-     * or 270; display-input.md section 11). False without a GPU-rendered
-     * guest.
+     * or 270; display-input.md section 11), in place of any surface shown
+     * before. Returns a token for detachSurface, or 0 without a
+     * GPU-rendered guest.
      */
-    boolean attachSurface(in Surface surface, int width, int height, int rotation);
+    int attachSurface(in Surface surface, int width, int height, int rotation);
 
-    void detachSurface();
+    /**
+     * Stops showing the surface attached with `token`, if it is still the
+     * one shown: the display that opened over the home screen's preview
+     * attaches before the preview lets go of its own.
+     */
+    void detachSurface(int token);
 
     /** The phone's clipboard text, for the guest (clipboard-keyboard.md). */
     void offerClipboard(String text);

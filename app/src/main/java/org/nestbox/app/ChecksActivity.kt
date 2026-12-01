@@ -36,7 +36,7 @@ class ChecksActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         state = state.copy(firstRun = intent.getBooleanExtra(EXTRA_FIRST_RUN, false))
         setContent {
-            MaterialTheme {
+            NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     ChecksScreen(state, actions, Modifier.safeDrawingPadding())
                 }

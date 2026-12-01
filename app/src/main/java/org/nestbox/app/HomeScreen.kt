@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,8 +84,17 @@ fun formatBytes(b: Long): String = when {
     else -> "%d KB".format(b shr 10)
 }
 
+/**
+ * [preview]: the running guest's screen on its card (GuestPreview; the
+ * activity gives it, tests leave it out).
+ */
 @Composable
-fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modifier) {
+fun HomeScreen(
+    state: HomeState,
+    actions: HomeActions,
+    modifier: Modifier = Modifier,
+    preview: @Composable () -> Unit = {},
+) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Library.Container?>(null) }
     var deletingRom by remember { mutableStateOf<Library.Rom?>(null) }
@@ -124,6 +134,9 @@ fun HomeScreen(state: HomeState, actions: HomeActions, modifier: Modifier = Modi
             val other = s.state != VmState.STOPPED && !mine
             Card(modifier = Modifier.fillMaxWidth().testTag("container-${c.id}")) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (mine && s.state == VmState.RUNNING) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { preview() }
+                    }
                     Text(c.name, style = MaterialTheme.typography.titleMedium)
                     val rom = state.roms.firstOrNull { it.id == c.romId }?.name ?: c.romId
                     val size = state.sizes[c.id]?.let { formatBytes(it) }

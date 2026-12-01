@@ -65,13 +65,13 @@ class FakeVmService : Service() {
             callbacks.unregister(callback)
         }
 
-        override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Boolean = synchronized(machine) {
+        override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int = synchronized(machine) {
             note = "surface ${width}x$height valid=${surface.isValid}"
             publish()
-            surface.isValid
+            if (surface.isValid) 1 else 0
         }
 
-        override fun detachSurface() = synchronized(machine) {
+        override fun detachSurface(token: Int) = synchronized(machine) {
             note = "detached"
             publish()
         }
