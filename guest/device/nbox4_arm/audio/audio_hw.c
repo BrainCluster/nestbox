@@ -395,15 +395,17 @@ static int adev_open_output_stream(struct audio_hw_device *dev, audio_io_handle_
         ret = -ENOSYS;
         goto done;
     }
+    /* Android 4.4 does not ask again with the format a HAL proposes: its
+     * policy asks for 44100 Hz (its default, the configuration file's rate
+     * is not passed on), and the stream is opened with Nestbox's format
+     * instead, which AudioFlinger reads back from the stream. */
     if (config->format != AUDIO_FORMAT_PCM_16_BIT || config->channel_mask != AUDIO_CHANNEL_OUT_STEREO ||
         config->sample_rate != OUT_RATE) {
-        ALOGE("output stream format %d, channel mask %04x, rate %u: not supported", config->format,
-              config->channel_mask, config->sample_rate);
+        ALOGI("output stream format %d, channel mask %04x, rate %u: opened as 16-bit stereo %u Hz",
+              config->format, config->channel_mask, config->sample_rate, OUT_RATE);
         config->format = AUDIO_FORMAT_PCM_16_BIT;
         config->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
         config->sample_rate = OUT_RATE;
-        ret = -EINVAL;
-        goto done;
     }
     out = calloc(1, sizeof(*out));
     if (out == NULL) {

@@ -301,7 +301,7 @@ every version) get the variables the ROM's `init.rc` and
 `BOOTCLASSPATH` (`pm` failed without it). Nestbox's own variables and
 the ROM manifest's are not replaced.
 
-Still missing on 4.4: the framework sees no network (section 2.6.1).
+On Google's 4.4 image the framework sees no network (section 2.6.1).
 
 #### 2.6.1 The network
 
@@ -312,7 +312,8 @@ here Wi-Fi and mobile. The emulator's mobile data comes through the radio
 stack, which has no modem in a container, so the framework reports no
 active network, and apps that ask `getActiveNetworkInfo()` think they are
 offline. Android 5 and later get theirs from NestboxNet (a `NetworkAgent`,
-API 21). For 4.4 this is open (card E4).
+API 21). Google's 4.4 image keeps this limit. Nestbox's own 4.4 ROM
+lists Ethernet instead and is connected (rom-build.md section 10).
 
 ## 3. ROM package
 

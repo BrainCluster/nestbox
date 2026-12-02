@@ -427,6 +427,9 @@ GUEST_PROFILES = {
             "dalvik.vm.heaptargetutilization": "0.75",
             "dalvik.vm.heapminfree": "512k",
             "dalvik.vm.heapmaxfree": "8m",
+            # Zygote's GL preload would open a renderer connection that
+            # every app inherits (see nbox4_arm.mk).
+            "ro.zygote.disable_gl_preload": "1",
         },
     },
     # Nestbox's own Android 4.4 ROM (card E4, rom-build.md section 10):
@@ -975,9 +978,14 @@ def cmd_guest_additionstest(_args) -> int:
         results.append(good)
         print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
 
-    net = guest_sh("pm path org.nestbox.guest.net; getprop ro.nestbox.guest_net").split()
-    check("the network agent is built into the ROM",
-          "package:/system/priv-app/NestboxNet/NestboxNet.apk" in net and "rom" in net)
+    # Android 4.4 has no network agent: its framework finds Ethernet
+    # (card E4; the e4 suite checks it).
+    if guest_sh("getprop ro.build.version.sdk").strip() == "19":
+        print("# Android 4.4: no network agent (Ethernet, checked by e4)")
+    else:
+        net = guest_sh("pm path org.nestbox.guest.net; getprop ro.nestbox.guest_net").split()
+        check("the network agent is built into the ROM",
+              "package:/system/priv-app/NestboxNet/NestboxNet.apk" in net and "rom" in net)
     pkgs = set(guest_sh("pm list packages").replace("package:", "").split())
     gone = ["com.android.phone", "com.android.dialer", "com.android.messaging",
             "com.android.cellbroadcastreceiver", "com.android.carrierconfig", "com.android.smspush",

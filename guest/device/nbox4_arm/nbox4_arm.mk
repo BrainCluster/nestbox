@@ -34,10 +34,19 @@ PRODUCT_PACKAGES += \
     lights.goldfish \
     gps.goldfish \
     power.goldfish \
-    audio.primary.nbox
+    audio.primary.ranchu
 
-# The audio HAL is chosen by its own name.
+# Android 4.4 loads the audio HAL by the hardware's name (ranchu, see
+# audio/Android.mk); the property only tells tools which HAL it is, as on
+# the later ROMs.
 PRODUCT_PROPERTY_OVERRIDES += ro.hardware.audio.primary=nbox
+
+# No GL in zygote: preloading loads libEGL_emulation, which opens a
+# renderer connection on zygote's main thread and keeps it in that
+# thread's TLS. Every app would inherit it, and all apps' UI threads would
+# then share one connection, their commands and replies mixed
+# (EGL_BAD_ALLOC, EGL_BAD_CONTEXT, failing shaders, crashes).
+PRODUCT_PROPERTY_OVERRIDES += ro.zygote.disable_gl_preload=1
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \

@@ -672,6 +672,7 @@ HandleType FrameBuffer::createRenderContext(int p_config, HandleType p_share,
 
     const FbConfig* config = getConfigs()->get(p_config);
     if (!config) {
+        ERR("%s: bad config %d\n", __FUNCTION__, p_config);
         return ret;
     }
 
@@ -679,6 +680,7 @@ HandleType FrameBuffer::createRenderContext(int p_config, HandleType p_share,
     if (p_share != 0) {
         RenderContextMap::iterator s(m_contexts.find(p_share));
         if (s == m_contexts.end()) {
+            ERR("%s: bad shared context handle %#x\n", __FUNCTION__, p_share);
             return ret;
         }
         share = (*s).second;
@@ -705,6 +707,7 @@ HandleType FrameBuffer::createWindowSurface(int p_config, int p_width, int p_hei
 
     const FbConfig* config = getConfigs()->get(p_config);
     if (!config) {
+        ERR("%s: bad config %d\n", __FUNCTION__, p_config);
         return ret;
     }
 

@@ -15,6 +15,8 @@
 */
 #include "RenderContext.h"
 
+#include "ErrorLog.h"
+
 #include "OpenGLESDispatch/EGLDispatch.h"
 #include "DispatchTables.h"
 
@@ -29,6 +31,8 @@ RenderContext* RenderContext::create(EGLDisplay display,
     EGLContext context = s_egl.eglCreateContext(
             display, config, sharedContext, contextAttribs);
     if (context == EGL_NO_CONTEXT) {
+        ERR("RenderContext::create: eglCreateContext (GLES %d, shared %p) failed 0x%x\n",
+            isGl2 ? 2 : 1, sharedContext, s_egl.eglGetError());
         return NULL;
     }
 

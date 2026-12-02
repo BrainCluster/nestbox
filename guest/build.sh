@@ -232,7 +232,8 @@ nestbox5_tree() {
 
 # Nestbox's Android 4.4 device tree and patches (card E4). No NestboxNet:
 # it needs API 21 (NetworkAgent). The network is the framework's Ethernet
-# tracker instead, given Nestbox's configuration (ethernet44.py). The 7.1
+# tracker instead, given Nestbox's configuration (ethernet44.py). The GL
+# pipe stream reads only what is missing (pipestream44.py). The 7.1
 # patches (fast path, su, clipboard) are not ported to 4.4 yet.
 nestbox4_tree() {
     device_tree nbox4_arm
@@ -243,6 +244,8 @@ nestbox4_tree() {
 patches4() {
     git -C "$AOSP/frameworks/base" checkout -q -- core/java/android/net/EthernetDataTracker.java
     python3.8 "$HERE/patches/frameworks_base/ethernet44.py" "$AOSP/frameworks/base"
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/QemuPipeStream.cpp
+    python3.8 "$HERE/patches/device_goldfish/pipestream44.py" "$AOSP/device/generic/goldfish"
 }
 
 # Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the

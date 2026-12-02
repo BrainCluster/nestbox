@@ -436,3 +436,43 @@ with the test tone (heard at 999 Hz at 48 kHz mono and 16 kHz stereo),
 becomes root);
 `nb.py rom test build/roms/nbox-5-1-arm64.nbrom` passes (`RomImportTest`,
 `VmJobsTest`).
+
+## 10. Android 4.4: `nbox4_arm` (card E4)
+
+Built on 2026-12-01 on a RunPod GPU pod (no CPU pod had capacity; the GPU
+is unused): `AOSP_TAG=android-4.4.4_r2 guest/build.sh sync` (12 GB), then
+`guest/build.sh build nbox4_arm-userdebug` and `guest/build.sh package
+nbox4_arm` (about 5 min for a change in the device or a patch).
+
+KitKat on the Ubuntu 18.04 setup needed:
+
+- **Java 6.** `setup` installs Azul's OpenJDK 6 build (Zulu 6) in
+  `/opt/jdk6`; `build` puts it first for `android-4.*` trees. KitKat
+  refuses any OpenJDK: `java7.py <build> 6` accepts the version and lifts
+  that check.
+- **GNU make.** KitKat wants 3.81 or 3.82, and a 3.82 built on the pod
+  crashed. Ubuntu's make 4.1 builds the tree; `make4.py` turns the
+  version check into a warning.
+
+The device (`guest/device/nbox4_arm`) follows `nbox5_arm64`, as an armv7
+build for several CPUs (`TARGET_CPU_SMP := true`, cortex-a15): Google's
+4.4 image has no memory barriers and needs the `uniprocessor` profile;
+this one runs on every core (profile `nbox-19`: goldfish, `ro.hardware`
+ranchu). What differs from 5.1:
+
+| | `nbox4_arm` |
+|---|---|
+| Network | 4.4 has no `NetworkAgent`, so no NestboxNet. The framework overlay lists Ethernet (`networkAttributes`, `radioAttributes`, `config_ethernet_iface_regex`), `ethernet44.py` makes `EthernetDataTracker` give `eth0` Nestbox's configuration without DHCP (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3), and the supervisor's netd lists `eth0` for API < 21 (`Compat.legacy_ethernet`). Apps see Ethernet connected. |
+| Sound | Nestbox's HAL (5.1's source: `popcount` for the channel helpers, 4.4's open signatures, no `get_presentation_position`, its own `dprintf`). 4.4 finds a HAL by `ro.hardware`, board or platform only (`ro.hardware.audio.primary` came with 5.0), so the module is `audio.primary.ranchu`; it fell back to AOSP's stub before. 4.4's policy asks for a 44.1 kHz output and does not ask again: the HAL opens Nestbox's 48 kHz stereo instead. |
+| GL | the AOSP 4.4.4 goldfish libraries, older than those in Google's image. `ro.zygote.disable_gl_preload=1`: zygote's GL preload loaded `libEGL_emulation`, which opened a renderer connection on zygote's main thread and kept it in that thread's TLS. Every app inherited it, so all apps' UI threads shared one connection, their commands and replies mixed: `EGL_BAD_ALLOC`, `EGL_BAD_CONTEXT`, failing shaders and Launcher crashes in about half the GPU boots. Google's image gets the same property from its profile. `pipestream44.py` also fixes `QemuPipeStream::readFully`, which asked each `read` for the whole length instead of the rest: harmless on the emulator, where a reply arrives in one piece, but not on a socket. |
+| Packages | 4.4's `generic_no_telephony.mk` itself lists TeleService and Bluetooth, and 4.4's build cannot drop inherited packages: `com.android.phone`, `com.android.smspush` and `com.android.bluetooth` remain (open). |
+| Patches | the network only; the fast path, su and the clipboard link are not ported yet. |
+
+`mkrootfs.py` reads the ABI from `ro.product.cpu.abi`/`abi2` (4.4 has no
+`abilist`). `nb.py rom pack` names the package by ABI (`-arm`).
+
+Result: 1,100 files, 154 MiB. `guest test e4` 22/22 in software mode
+and in 20 of 20 GPU boots after the GL fix (one more boot had a
+ContactsProvider crash on the first boot after an import, a race in AOSP's
+`PhotoStore`), `installtest` 6/6, `audiotest` 11/11 (the tone at
+439 Hz on the phone), `additionstest` 5/6 (the packages above).

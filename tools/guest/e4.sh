@@ -76,7 +76,7 @@ log=$(logcat -d -v process)
 check "logcat reads the boot's log" 'echo "$log" | grep -q "Entered the Android system server"'
 sspid=$(ps | grep -E " system_server\$" | while read u p rest; do echo $p; done)
 echo "# system_server pid $sspid"
-check "system_server's entries carry its pid" 'echo "$log" | grep "ActivityManager" | grep -q "($sspid)"'
+check "system_server's entries carry its pid" 'echo "$log" | grep "ActivityManager" | grep -qE "\( *$sspid\)"'
 log -t nb-e4 hello-e4
 check "a new entry can be written and read back" 'logcat -d -s nb-e4 | grep -q hello-e4'
 
