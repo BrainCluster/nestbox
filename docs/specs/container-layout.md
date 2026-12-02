@@ -351,7 +351,8 @@ payload, so a refused package costs nothing.
 ```
 
 The signature covers the manifest; the manifest's `sha256` and `size`
-cover the payload. `abis` must include `arm64-v8a`; it lists the code the
+cover the payload. `abis` must include `arm64-v8a` or `armeabi-v7a`
+(Nestbox's 4.4 ROM is 32-bit only, card E4); it lists the code the
 ROM contains (`rom pack` takes it from the build), and a manifest without
 it counts as `arm64-v8a` alone. Any other ABI means 32-bit programs, which
 64-bit-only phones (the POCO F6, Pixels from the 7) cannot run: the

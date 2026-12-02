@@ -1232,3 +1232,33 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 ## M9 — Root fast mode (optional)
 
 **O1** `[L]` — Supervisor started through `su`: private binderfs mount for real binder devices, real UID switching, shim kept for path translation and for blocking `reboot`, global `kill`, `/sys` and `/proc/sys` writes. *Done when:* the same ROM boots in both modes and the binder benchmark matches native.
+
+## M10 — 32-bit apps on 64-bit-only phones
+
+Spec: `docs/specs/arm32-translation.md`. Every 32-bit guest process runs
+under `nb-a32`, a 64-bit host program with a Dynarmic JIT that runs the
+guest and Nestbox's unchanged arm32 shim, and stands in for the kernel's
+arm32 compat layer. Developed on the F3 with translation forced, then
+checked on the F6. Dynarmic is a new dependency: approve before Y0.
+
+**Y0 — Spike: Dynarmic in a static arm64 program** `[L]` — Build Dynarmic (A32 frontend, arm64 backend) with the NDK into a static non-PIE executable linked at `0x30_0000_0000`; reserve the arena; load a static 32-bit `nb-testbins` program and Android's 32-bit `linker` + `toybox` from the 7.1 ROM, handle `SVC` with a minimal syscall table (`write`, `exit_group`, `mmap2`, `brk`, `openat`, `read`, `close`, `set_tls`), run under the guest seccomp filter with a third allowed range. Measure a Dhrystone-style loop against native 32-bit on the F3. *Done when:* `toybox echo` and `toybox ls /` print on the F3 and the F6, Thumb-2 included, and the speed ratio is recorded in the spec.
+
+**Y1 — Shared filter rules and process-state fields** `[M]` (Y0) — Move `TRAPS_A32`/`CONDS_A32` to `nb-abi`; add the third filter range, `translate32` and the `nb-a32` path to `ProcState` (version bump, SP1 section 4); the supervisor fills them. *Done when:* `cargo test` covers the filter decision table and native runs are unchanged (`m5`, `e4` on the F3).
+
+**Y2 — `nb-a32` memory and process start** `[L]` (Y1) — Arena map and compat `mmap`/`munmap`/`mprotect`/`mremap`/`brk` rules, `MAP_FIXED` file and shared mappings, auxv and HWCAPs, kuser helper page, `set_tls`/TPIDRURO, `cacheflush` invalidation, loading `libnb_loader_32.so` as the first guest image with SP1's exec convention, `/proc/self/maps` rewriting. *Done when:* the arm32 loader starts a 32-bit `nb-testbins` program through the arm32 shim under `nb-a32` (shim path translation working: it opens a file by guest path).
+
+**Y3 — Compat syscall layer and differential tests** `[L]` (Y2) — The table and structure conversions of spec section 3.4 and the `ioctl` rules; 32-bit conformance programs in `nb-testbins`; `nb.py test a32` runs each natively and under `nb-a32` on the F3 and compares output. *Done when:* all programs match.
+
+**Y4 — Threads** `[L]` (Y3) — `clone` threads with one `Jit` each, shared exclusive monitor, `set_tid_address`, robust lists walked by `nb-a32`, `exit` vs `exit_group`, futexes on shared memory across processes. *Done when:* the thread and futex conformance programs match native, including a cross-process futex over ashmem.
+
+**Y5 — Signals** `[L]` (Y4) — Guest dispositions, masks and alternate stacks; arm32 `rt_sigframe` with VFP state; `sigreturn`; `EINTR`/`SA_RESTART`; precise synchronous faults through Dynarmic memory aborts; the shim's `SIGSYS` from the filter table; the entry table fast path. *Done when:* signal conformance programs match native, and a null dereference in a 32-bit ART test app becomes a `NullPointerException`.
+
+**Y6 — fork and exec** `[M]` (Y5) — Real `fork` with the arena and caches; `vfork` as fork; the shim's `execve` and the supervisor's first spawn choose `nb-a32` for 32-bit targets on translating hosts; 64-bit targets run natively. *Done when:* a 32-bit shell runs 32-bit and 64-bit programs from a script under forced translation.
+
+**Y7 — App: decide and allow** `[M]` (Y6) — `translate32` from `Build.SUPPORTED_32_BIT_ABIS`, the "Translate 32-bit code" setting (settings-logs.md), remove the 64-bit-only refusal (VmService, home screen mark, container-layout.md section 3) behind a check that `nb-a32` is in the APK; onboarding text. *Done when:* `HomeScreenTest` and `VmServiceTest` cover both kinds of phone and the setting.
+
+**Y8 — Android bring-up** `[L]` (Y7) — With translation forced on the F3: Nestbox's 4.4 ROM (all translated), then the 7.1 ROM (32-bit zygote translated); fix what breaks in `nb-a32` (never in the guest). Then the same on the F6. *Done when:* `e4`, `installtest`, `audiotest`, `keytest` pass on 4.4, the 7.1 suites pass with a 32-bit-only app installed and started, and a 32-bit GLES2 game draws, on both phones.
+
+**Y9 — Speed** `[L]` (Y8) — Benchmarks: syscall round trip, binder round trip, app start, a game's frame time, each translated vs native 32-bit on the F3 and translated on the F6; then tuning (Dynarmic options, cache sizes, cheap `clock_gettime`, block linking, a persistent cache if worth it). *Done when:* numbers and choices are recorded in the spec.
+
+**Y10 — Code written without cacheflush** `[M]` (Y8) — Write-protect guest pages that hold translated code and invalidate on write, for guest JITs that never call `cacheflush` (old Unity Mono). *Done when:* a test program that patches its own code without `cacheflush` runs correctly, at a recorded cost.
