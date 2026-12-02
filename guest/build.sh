@@ -234,7 +234,9 @@ nestbox5_tree() {
 # it needs API 21 (NetworkAgent). The network is the framework's Ethernet
 # tracker instead, given Nestbox's configuration (ethernet44.py). The GL
 # pipe stream reads only what is missing (pipestream44.py), and a GL
-# thread's freed state is not used again at its exit (threadinfo44.py). The 7.1
+# thread's freed state is not used again at its exit (threadinfo44.py).
+# Settings' status screen asks for a phone only where there is mobile data
+# (status44.py: the ROM has no TeleService). The 7.1
 # patches in their 4.4 forms: the libc fast path (arm only; the helper is
 # listed in syscalls.mk), su (the uid check; su is 06755 in 4.4 already) and
 # the host clipboard link (the service is in services/java in 4.4).
@@ -249,7 +251,8 @@ patches4() {
     git -C "$bionic" checkout -q -- libc/arch-arm/syscalls libc/arch-arm/syscalls.mk
     rm -f "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
     python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
-    git -C "$AOSP/frameworks/base" checkout -q --         services/java/com/android/server/ClipboardService.java
+    git -C "$AOSP/frameworks/base" checkout -q -- \
+        services/java/com/android/server/ClipboardService.java
     python3.8 "$HERE/patches/frameworks_base/clipboard.py" "$AOSP/frameworks/base"
     git -C "$AOSP/system/extras" checkout -q -- su/su.c
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
@@ -259,6 +262,9 @@ patches4() {
     python3.8 "$HERE/patches/device_goldfish/pipestream44.py" "$AOSP/device/generic/goldfish"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/ThreadInfo.cpp
     python3.8 "$HERE/patches/device_goldfish/threadinfo44.py" "$AOSP/device/generic/goldfish"
+    git -C "$AOSP/packages/apps/Settings" checkout -q -- \
+        src/com/android/settings/deviceinfo/Status.java AndroidManifest.xml
+    python3.8 "$HERE/patches/packages_apps_Settings/status44.py" "$AOSP/packages/apps/Settings"
 }
 
 # Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the

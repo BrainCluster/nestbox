@@ -4,8 +4,11 @@
 # (audio/, card R6). The hardware name is "ranchu", the name Nestbox boots
 # every own ROM with.
 #
-# Like the 5.1 ROM: no telephony, Bluetooth or NFC (aosp_base, not the
-# telephony variant), no sensors, camera, qemud or emulator setup script.
+# Like the 5.1 ROM: no telephony, Bluetooth or NFC, no sensors, camera,
+# qemud or emulator setup script. 4.4's aosp_base.mk chain lists TeleService,
+# Bluetooth and WAPPushManager itself, and 4.4's build cannot take inherited
+# packages out: nbox4_base.mk and nbox4_no_telephony.mk are copies of it
+# without them.
 # GL: gralloc.goldfish when the guest renders through Nestbox's renderer,
 # else it loads gralloc.default itself (software, into the framebuffer).
 # The home screen is Launcher2, as in the SDK image.
@@ -15,7 +18,7 @@
 # EthernetDataTracker gives eth0 Nestbox's configuration without DHCP
 # (guest/patches/frameworks_base/ethernet44.py).
 
-$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
+$(call inherit-product, device/nestbox/nbox4_arm/nbox4_base.mk)
 
 LOCAL_PATH := device/nestbox/nbox4_arm
 

@@ -131,10 +131,13 @@ boots to the Launcher and `BOOT_COMPLETED` in software and GPU mode
   (20 of 20 GPU boots), installtest 6/6, audiotest 11/11.
   The 7.1 patches ported (2026-12-02): the fast path (96.8% of shim
   calls without a trap), su (additionstest 6/7 with `--su`) and the host
-  clipboard (keytest 5/5).
+  clipboard (keytest 5/5). No TeleService, Bluetooth or WAPPushManager
+  (own copies of the product chain; Settings' Status patched),
+  additionstest 6/6. Package `nbox-4-4-arm` passes `rom test` (the
+  importer now accepts 32-bit arm ROMs).
 - Open: Google's 4.4 image still sees no network (container-layout.md
-  2.6.1); the own ROM still has TeleService and Bluetooth (additionstest
-  5/6); `rom pack` of the own ROM.
+  2.6.1); the first boot after importing the own 4.4 ROM often has a
+  ContactsProvider crash (an AOSP first-boot race).
 
 ### M7 in progress (2026-11-30): Android 5.1 (E5 done)
 
