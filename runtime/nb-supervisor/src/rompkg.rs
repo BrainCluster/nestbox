@@ -35,6 +35,11 @@ pub const APP_VERSION: u32 = 1;
 
 /// The only ABI the runtime runs (the app's `abiFilters`).
 pub const HOST_ABI: &str = "arm64-v8a";
+/// The guest code the runtime runs: its own ABI, and 32-bit arm (the
+/// 32-bit loader; Android 4.4 ROMs have nothing else, card E4). Whether a
+/// phone runs 32-bit code is the app's check, when a virtual phone starts:
+/// a 32-bit ROM can be imported everywhere.
+pub const GUEST_ABIS: &[&str] = &[HOST_ABI, "armeabi-v7a"];
 
 const MANIFEST: &str = "rom.json";
 const SIGNATURE: &str = "rom.json.minisig";
@@ -152,10 +157,11 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImportError> {
     if !valid_id(&m.id) {
         return Err(ImportError::Corrupt(format!("bad ROM id {:?}", m.id)));
     }
-    if !m.abis.iter().any(|a| a == HOST_ABI) {
+    if !m.abis.iter().any(|a| GUEST_ABIS.contains(&a.as_str())) {
         return Err(ImportError::Unsupported(format!(
-            "built for {}, this phone runs {HOST_ABI}",
-            m.abis.join(", ")
+            "built for {}, Nestbox runs {}",
+            m.abis.join(", "),
+            GUEST_ABIS.join(", ")
         )));
     }
     if m.min_app_version > APP_VERSION {
@@ -631,6 +637,9 @@ mod tests {
             parse_manifest(other_abi.as_bytes()),
             Err(ImportError::Unsupported(_))
         ));
+        // A 32-bit-only ROM (Android 4.4) is accepted.
+        let arm32 = ok.replace("\"arm64-v8a\"", "\"armeabi-v7a\", \"armeabi\"");
+        assert!(parse_manifest(arm32.as_bytes()).is_ok());
         let newer = ok.replace("\"min_app_version\": 1", "\"min_app_version\": 99");
         assert!(matches!(
             parse_manifest(newer.as_bytes()),
