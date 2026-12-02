@@ -20,6 +20,9 @@ import java.util.concurrent.TimeUnit
  *
  * (The phone's shell reads the arguments again: quote a name with spaces.)
  *
+ * With `replace` (a virtual phone's id) it first deletes that phone through
+ * the app, as its settings' delete does (its shared folder stays).
+ *
  * Without `rom_id` it does nothing, so a run of all instrumentation tests
  * makes no phones.
  */
@@ -39,9 +42,22 @@ class CreatePhoneTool {
             VmClient.withService(app, 10_000) { ready.countDown() }
         }
         assertTrue(ready.await(15, TimeUnit.SECONDS))
+        args.getString("replace")?.let { old ->
+            if (Library.containers(app.filesDir).any { it.id == old }) {
+                assertTrue("$old is running or a job is", VmClient.deleteContainer(old))
+                awaitJob()
+                println("deleted $old")
+            }
+        }
         val before = Library.containers(app.filesDir).map { it.id }.toSet()
         val screen = Library.Screen.host(app) ?: Library.Screen.DEFAULT
         assertTrue("another job is running", VmClient.createContainer(romId, name, screen))
+        awaitJob()
+        val c = Library.containers(app.filesDir).single { it.id !in before }
+        println("created ${c.id}: ${c.name} from ${c.romId}, ${screen.width}x${screen.height}@${screen.dpi}")
+    }
+
+    private fun awaitJob() {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(180)
         Thread.sleep(300)
         while (VmClient.job.value.state == VmJobs.RUNNING && System.nanoTime() < deadline) {
@@ -49,7 +65,5 @@ class CreatePhoneTool {
         }
         val job = VmClient.job.value
         assertEquals(job.message, VmJobs.DONE, job.state)
-        val c = Library.containers(app.filesDir).single { it.id !in before }
-        println("created ${c.id}: ${c.name} from ${c.romId}, ${screen.width}x${screen.height}@${screen.dpi}")
     }
 }
