@@ -1,0 +1,6 @@
+[submodule "runtime/nb-a32/third_party/dynarmic"]
+	path = runtime/nb-a32/third_party/dynarmic
+	url = https://github.com/dima-xd/dynarmic.git
+[submodule "runtime/nb-a32/third_party/ext-boost"]
+	path = runtime/nb-a32/third_party/ext-boost
+	url = https://github.com/Vita3K/ext-boost.git

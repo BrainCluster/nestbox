@@ -293,3 +293,43 @@ size field says "no pointer inside" pass through; others fail with
 - **Last, the POCO F6** (64-bit only; the user's personal phone): the
   same suites through adb; screenshots only while Nestbox's display has
   the focus.
+
+## 6. Spike results (card Y0, 2026-12-02)
+
+`runtime/nb-a32` (C++ for the spike; spec section 3.7 keeps Rust for the
+real thing) with Dynarmic from Armbat's fork (`dima-xd/dynarmic`,
+`dee4fc9a`) and Vita3K's Boost headers, both submodules under
+`runtime/nb-a32/third_party`; built by `tools/a32-build.sh` (NDK 29,
+CMake 3.31, `DYNARMIC_FRONTENDS=A32`), run by `tools/a32-run.sh <serial>`.
+
+- **It builds and runs where it must.** One static, non-PIE executable at
+  `0x30_0000_0000`, 2.7 MB stripped (Dynarmic, libc++, bionic). All its
+  syscalls come from its zone: the checks pass under a filter that kills
+  any syscall from elsewhere.
+- **It runs real Android code.** A static API 29 bionic program; Android
+  4.4's dynamic `linker`, `libc.so`, `mksh` (`echo`, arithmetic, `cd`)
+  and `toolbox ls -l`, all Thumb-2. A float test (rounding, conversions,
+  `VMLA`, sums past 2^24) gives bit-identical results to native 32-bit.
+- **Speed** (POCO F3, Snapdragon 870, same benchmark binary): translated
+  takes 3.3 to 3.6 times as long as native 32-bit in total; per kernel:
+  sieve 2.3×, CRC-32 1.9×, qsort 4.1× (an indirect call per comparison),
+  matrix multiply 3.7×. Native 64-bit of the same source is 1.2× faster
+  than native 32-bit. No tuning yet (Y9).
+
+Lessons for the cards:
+
+- `madvise` is not advice: allocators rely on `MADV_DONTNEED` reading back
+  as zeros (a `calloc` returned old data when the spike ignored it).
+- `fstat` through `newfstatat(fd, "", AT_EMPTY_PATH)`: a NULL path fails
+  with `EFAULT` on kernel 4.19.
+- **Signal returns**: arm64 bionic leaves them to the vDSO trampoline,
+  whose `rt_sigreturn` the zone filter kills ("Bad system call" on the
+  first handler that returns). Every host handler, Dynarmic's fastmem fault
+  handler included, gets `nb-a32`'s own trampoline in the zone
+  (`SA_RESTORER`). Part of Y1/Y5.
+- Android 4.4's bionic crashes without a property area (null
+  dereference), and trusts one only if it is root's and not writable: in
+  Nestbox the guest's init and the shim's owners provide that; the spike
+  has `--root-owner` and an empty area file.
+- The kernel refuses `MADV_MERGEABLE` (4.4's linker asks for it):
+  harmless.
