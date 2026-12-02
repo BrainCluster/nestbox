@@ -62,9 +62,17 @@ data class HomeState(
     val update: Updates.Result? = null,
     /** This phone runs 32-bit code ([Library.Rom.needs32Bit] needs it). */
     val host32Bit: Boolean = true,
+    /** The APK has `nb-a32`, so 32-bit code runs translated where the phone cannot run it ([Vm.canTranslate32]). */
+    val canTranslate32: Boolean = false,
     /** Containers with a last screen to show ([LastScreen]). */
     val lastScreens: Set<String> = emptySet(),
-)
+) {
+    /** Guests whose system has 32-bit code can start. */
+    val canRun32: Boolean get() = Vm.canRun32(canTranslate32, host32Bit)
+
+    /** They start, but their 32-bit code runs translated (slower). */
+    val translates32: Boolean get() = !host32Bit && canTranslate32
+}
 
 /** What the home screen asks for; the activity does it. */
 interface HomeActions {
@@ -216,12 +224,18 @@ fun HomeScreen(
                             }
                         }
                     }
-                    val cannotRun = c.needs32Bit && !state.host32Bit
+                    val cannotRun = c.needs32Bit && !state.canRun32
                     if (cannotRun) {
                         Text(
                             "Its system needs 32-bit support, which this phone does not have: it cannot start.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else if (c.needs32Bit && (state.translates32 || (state.canTranslate32 && c.settings.translate32))) {
+                        Text(
+                            "Its system's 32-bit code runs translated: slower than on a phone with 32-bit support.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("container-${c.id}-translated"),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -270,9 +284,9 @@ fun HomeScreen(
                     )
                     if (r.needs32Bit && !state.host32Bit) {
                         Text(
-                            Library.NO_32_BIT,
+                            if (state.canRun32) Library.TRANSLATED_32_BIT else Library.NO_32_BIT,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = if (state.canRun32) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("rom-${r.id}-32bit"),
                         )
                     }
@@ -298,7 +312,7 @@ fun HomeScreen(
     }
 
     if (creating) {
-        CreateDialog(state.roms, state.hostScreen, state.host32Bit, onDismiss = { creating = false }) { romId, name, screen ->
+        CreateDialog(state.roms, state.hostScreen, state.canRun32, onDismiss = { creating = false }) { romId, name, screen ->
             creating = false
             actions.create(romId, name, screen)
         }
@@ -477,14 +491,15 @@ fun ScreenChoice(selected: Library.Screen, host: Library.Screen?, onSelect: (Lib
 private fun CreateDialog(
     roms: List<Library.Rom>,
     host: Library.Screen?,
-    host32Bit: Boolean,
+    /** Guests with 32-bit code can start here ([HomeState.canRun32]). */
+    canRun32: Boolean,
     onDismiss: () -> Unit,
     onCreate: (String, String, Library.Screen) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     // A ROM this phone can run first.
     var romId by remember {
-        mutableStateOf((roms.firstOrNull { host32Bit || !it.needs32Bit } ?: roms.firstOrNull())?.id)
+        mutableStateOf((roms.firstOrNull { canRun32 || !it.needs32Bit } ?: roms.firstOrNull())?.id)
     }
     // The phone's own screen when the guest can have it.
     var screen by remember { mutableStateOf(host ?: Library.Screen.DEFAULT) }
@@ -512,7 +527,7 @@ private fun CreateDialog(
                         RadioButton(selected = romId == r.id, onClick = { romId = r.id })
                         Text(
                             r.name + (if (r.verified) "" else " (unverified)") +
-                                if (r.needs32Bit && !host32Bit) " (needs 32-bit, cannot start here)" else "",
+                                if (r.needs32Bit && !canRun32) " (needs 32-bit, cannot start here)" else "",
                         )
                     }
                 }

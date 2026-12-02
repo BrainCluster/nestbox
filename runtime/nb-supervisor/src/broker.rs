@@ -9,7 +9,7 @@
 //! the receiver's buffer, a memfd the broker created and the receiver mapped.
 
 use nb_abi::bipc::*;
-use nb_abi::{ProcState, STATE_OFFSET, ShortPath, ZONE_BASE_ARM, ZONE_BASE_ARM64};
+use nb_abi::{A32_ARENA, ProcState, STATE_OFFSET, ShortPath, ZONE_BASE_ARM, ZONE_BASE_ARM64};
 use nb_binder::wire::{
     BC_REPLY, BC_REPLY_SG, BC_TRANSACTION, BC_TRANSACTION_SG, FDA_SIZE, OBJ_SIZE, TR_DATA_PTR,
     TR_DATA_SIZE, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TYPE_FD, TYPE_FDA, TYPE_PTR,
@@ -33,8 +33,54 @@ fn os_err(what: &str) -> String {
     format!("{what}: {}", io::Error::last_os_error())
 }
 
-/// Reads `buf.len()` bytes at `addr` in process `pid`.
+/// Where guest memory starts in each process with a binder connection:
+/// [`A32_ARENA`] for 32-bit processes translated by `nb-a32` (card Y8), 0
+/// for the others. Set when a process opens binder (again after exec) and
+/// forgotten when it is released.
+static MEM_BASE: std::sync::Mutex<Option<HashMap<i32, u64>>> = std::sync::Mutex::new(None);
+
+/// [`MEM_BASE`] for `pid`, found from its executable.
+fn find_mem_base(pid: i32) -> u64 {
+    let translated = std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| {
+        p.file_name()
+            .is_some_and(|n| n == "libnb_a32.so" || n == "nb-a32")
+    });
+    if translated { A32_ARENA } else { 0 }
+}
+
+fn set_mem_base(pid: i32) {
+    let base = find_mem_base(pid);
+    let mut m = MEM_BASE.lock().unwrap();
+    let m = m.get_or_insert_with(HashMap::new);
+    if base == 0 {
+        m.remove(&pid);
+    } else {
+        m.insert(pid, base);
+    }
+}
+
+fn forget_mem_base(pid: i32) {
+    if let Some(m) = MEM_BASE.lock().unwrap().as_mut() {
+        m.remove(&pid);
+    }
+}
+
+fn mem_base(pid: i32) -> u64 {
+    MEM_BASE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&pid).copied())
+        .unwrap_or(0)
+}
+
+/// Reads `buf.len()` bytes at guest address `addr` in process `pid`.
 fn read_mem(pid: i32, addr: u64, buf: &mut [u8]) -> bool {
+    read_host(pid, addr.wrapping_add(mem_base(pid)), buf)
+}
+
+/// Reads `buf.len()` bytes at host address `addr` in process `pid`.
+fn read_host(pid: i32, addr: u64, buf: &mut [u8]) -> bool {
     let mut done = 0;
     while done < buf.len() {
         let local = libc::iovec {
@@ -358,7 +404,7 @@ fn scan_fds(pid: i32, w: &[u8], narrow: bool) -> Vec<u32> {
         if !read_mem(pid, u64at(arg, TR_OFFSETS_PTR), &mut offs) {
             continue;
         }
-        let data = u64at(arg, TR_DATA_PTR);
+        let data = u64at(arg, TR_DATA_PTR).wrapping_add(mem_base(pid));
         // The first 16 bytes of every object: type, flags, handle.
         let mut heads = vec![0u8; n * 16];
         for (chunk, head) in offs.chunks(entry * 512).zip(heads.chunks_mut(16 * 512)) {
@@ -566,6 +612,7 @@ impl Broker {
             && self.by_pid.get(&io.pid) == Some(&p)
         {
             self.by_pid.remove(&io.pid);
+            forget_mem_base(io.pid);
         }
         self.deliver();
         // Thread connections of a dead process close by themselves; until
@@ -619,6 +666,7 @@ impl Broker {
                 if let Some(old) = self.by_pid.remove(&req.pid) {
                     self.release_proc(old);
                 }
+                set_mem_base(req.pid);
                 match ProcIo::new(req.pid) {
                     Ok(io) => {
                         let p = self.core.open(req.pid);
@@ -774,8 +822,10 @@ fn alive(pid: i32) -> bool {
 pub(crate) fn guest_root_of(pid: i32) -> Option<Vec<u8>> {
     let off = (STATE_OFFSET + std::mem::offset_of!(ProcState, root)) as u64;
     let mut raw = [0u8; size_of::<ShortPath>()];
-    for base in [ZONE_BASE_ARM64, ZONE_BASE_ARM] {
-        if read_mem(pid, base + off, &mut raw) {
+    // A translated 32-bit process has its state in nb-a32's arena (card Y8);
+    // a native 32-bit one cannot have anything above 4 GiB.
+    for base in [ZONE_BASE_ARM64, A32_ARENA + ZONE_BASE_ARM, ZONE_BASE_ARM] {
+        if read_host(pid, base + off, &mut raw) {
             let len = (u16::from_le_bytes([raw[0], raw[1]]) as usize).min(raw.len() - 2);
             return Some(raw[2..2 + len].to_vec());
         }

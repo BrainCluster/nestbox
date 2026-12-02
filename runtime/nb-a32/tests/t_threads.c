@@ -152,5 +152,15 @@ int main(void) {
     int ok2 = ((cmpxchg_t)0xffff0fc0)(5, 1, &x) != 0 && x == 9;
     CHECK("__kuser_cmpxchg", ok1 && ok2);
     CHECK("__kuser_helper_version", *(volatile int*)0xffff0ffc >= 2);
+
+    // The main thread's stack, as ART asks for it: bionic takes startstack
+    // from /proc/self/stat and looks it up in /proc/self/maps.
+    pthread_attr_t at;
+    void* base = NULL;
+    size_t size = 0;
+    int got = pthread_getattr_np(pthread_self(), &at) == 0 && pthread_attr_getstack(&at, &base, &size) == 0;
+    volatile char here = 0;
+    CHECK("main thread stack holds a local",
+          got && (uintptr_t)&here >= (uintptr_t)base && (uintptr_t)&here < (uintptr_t)base + size);
     return 0;
 }

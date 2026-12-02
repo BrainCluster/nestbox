@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -434,13 +435,31 @@ def cmd_guest_setup(args) -> int:
     # one the container boots with the Android 7.1 emulator profile.
     # A build's rootfs is named after its API level too (nbox-28, aosp-28).
     prof = GUEST_PROFILES.get(args.api) or GUEST_PROFILES.get(args.api.rsplit("-", 1)[-1])
-    if prof and code == "0":
+    # Android 7.1 has none: the supervisor's default (profile::Rom::legacy),
+    # written out so that the manifest can carry `abis`.
+    prof = prof or {"android_api": 25, "profile": ["goldfish"], "env": {},
+                    "boot_props": {"ro.hardware": "ranchu", "ro.kernel.qemu": "1"}}
+    if code == "0":
+        # The code it contains, as a ROM's manifest says (the app translates
+        # 32-bit code on phones without AArch32, card Y7).
+        prof = dict(prof, abis=container_abis(pkg))
         tmp = ROOTFS_DIR / "rom-profile.json"
         tmp.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8", newline="\n")
         adb("push", str(tmp), f"{DEVICE_TMP}/rom-profile.json")
         sh(f"run-as {pkg} sh -c 'cat > files/{CONTAINER}/rom.json' < {DEVICE_TMP}/rom-profile.json")
         print(f"profile: {', '.join(prof['profile'])}")
     return 0 if code == "0" else 1
+
+
+def container_abis(pkg: str) -> list[str]:
+    """The ABIs of the system extracted into `main`: arm64-v8a with
+    /system/lib64, armeabi-v7a with /system/lib (container-layout.md
+    section 3, `abis`)."""
+    out = sh(f"run-as {pkg} ls -d files/{CONTAINER}/root/system/lib64 files/{CONTAINER}/root/system/lib",
+             check=False)
+    abis = [abi for d, abi in (("lib64", "arm64-v8a"), ("lib", "armeabi-v7a"))
+            if re.search(rf"/system/{d}$", out, re.M)]
+    return abis or ["arm64-v8a"]
 
 
 # What `guest setup` gives `main` for images that are not Android 7.1: the
@@ -534,23 +553,46 @@ def guest_stop(pkg: str) -> None:
     vm_service(pkg, "STOP", check=False)
     # The brackets keep pkill from matching (and killing) this very shell.
     sh(f"run-as {pkg} sh -c 'pkill -TERM -f \"libnb_ru[n].so run .*--boot\"; sleep 1; "
-       f"pkill -9 -f libnb_[lr]'", check=False)
+       f"pkill -9 -f libnb_[lra]'", check=False)
 
 
-def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False) -> None:
+def set_translate32(pkg: str, on: bool) -> None:
+    """The container's "Translate 32-bit code" setting (card Y7,
+    settings-logs.md), which the app's VmService reads: container.json is
+    patched from the PC, keeping its other fields."""
+    path = f"files/{CONTAINER}/container.json"
+    text = sh(f"run-as {pkg} cat {path}", check=False).strip()
+    try:
+        j = json.loads(text) if text.startswith("{") else {}
+    except ValueError:
+        j = {}
+    if not j:
+        j = {"version": 1, "id": CONTAINER.rsplit("/", 1)[1], "created": int(time.time() * 1000)}
+    j.setdefault("settings", {})["translate32"] = on
+    local = ROOT / "build" / "container.json"
+    local.parent.mkdir(exist_ok=True)
+    local.write_text(json.dumps(j, indent=2) + "\n", encoding="utf-8")
+    tmp = f"{DEVICE_TMP}/container.json"
+    adb("push", str(local), tmp)
+    sh(f"run-as {pkg} sh -c 'cat > {path}.tmp && mv {path}.tmp {path}' < {tmp}; rm -f {tmp}")
+
+
+def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False, translate32: bool = False) -> None:
     """Boots the guest's init under a supervisor inside the app's foreground
     service and gives it `seconds` to come up.
 
     With `gpu` the app's own VmService starts it, with the GPU renderer in
-    the app's process; `flags` are then ignored."""
+    the app's process; `flags` are then ignored, and `translate32` becomes
+    the container's setting. Without, it is nb-run's `--translate32`."""
     guest_stop(pkg)
     sh(f"run-as {pkg} rm -f files/{CONTAINER}/log/kmsg.log", check=False)
     if gpu:
+        set_translate32(pkg, translate32)
         vm_service(pkg, "START")
         time.sleep(seconds)
         return
     comp = f"{pkg}/{BASE_PKG}.TestRunnerService"
-    extra = ["run", CONTAINER, "--boot"] + flags + ["--", "/init", "--second-stage"]
+    extra = ["run", CONTAINER, "--boot"] + flags + (["--translate32"] if translate32 else []) +         ["--", "/init", "--second-stage"]
     sh(f"am start-foreground-service -n {comp} --es bin libnb_run.so --es id boot "
        f"--es args '{' '.join(extra)}'")
     time.sleep(seconds)
@@ -575,7 +617,7 @@ def cmd_guest_test(args) -> int:
     if args.gpu and not args.boot:
         die("--gpu goes with --boot")
     if args.boot:
-        guest_start(pkg, [], args.boot, gpu=args.gpu)
+        guest_start(pkg, [], args.boot, gpu=args.gpu, translate32=args.translate32)
     out, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", "/system/bin/sh", f"/data/{args.suite}.sh"],
                          args.timeout, tag=args.suite, service=True)
     if args.boot:
@@ -911,6 +953,122 @@ def cmd_guest_installtest(args) -> int:
     okc = sum(results)
     print(f"=== guest installtest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
     return 0 if okc == len(results) else 1
+
+
+def guest_screencap() -> tuple[bytes, int, int]:
+    """The guest's screen through its own `screencap` (raw: width, height,
+    format, then RGBA), as RGBX bytes, width, height; (b"", 0, 0) if none."""
+    pkg = pkg_name(None)
+    guest_sh("screencap /data/local/tmp/nb-cap.raw")
+    raw_path = f"{DEVICE_TMP}/cap.raw"
+    sh(f"run-as {pkg} cat files/{CONTAINER}/root/data/local/tmp/nb-cap.raw > {raw_path}", check=False)
+    local = ROOT / "build" / "cap.raw"
+    local.unlink(missing_ok=True)
+    adb("pull", raw_path, str(local), check=False)
+    guest_sh("rm -f /data/local/tmp/nb-cap.raw")
+    if not local.exists() or local.stat().st_size < 12:
+        return b"", 0, 0
+    raw = local.read_bytes()
+    w, h, _fmt = struct.unpack_from("<III", raw)
+    # Android 7.1's header is 12 bytes; later versions add a colour space word.
+    body = raw[len(raw) - w * h * 4:]
+    return (body, w, h) if w and h and len(raw) >= 12 + w * h * 4 else (b"", 0, 0)
+
+
+HELLO32_APK = ROOT / "testapps" / "hello32" / "build" / "outputs" / "apk" / "release" / "hello32-release.apk"
+HELLO32_PKG = "org.nestbox.test.hello32"
+
+
+def cmd_guest_app32test(_args) -> int:
+    """Card Y8 against a running guest (Android 5 or later, booted with
+    --translate32 on a phone with AArch32, or on a 64-bit-only phone):
+    installs testapps/hello32, whose code is armeabi-v7a only, starts it
+    and checks that it runs as a 32-bit app, that its native code answers,
+    and that its GLES2 frames reach the screen. TAP output."""
+    run([gradlew(), "-q", ":testapps:hello32:assembleRelease"], cwd=ROOT)
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    pkg = pkg_name(None)
+    push_guest_file(pkg, HELLO32_APK, "/data/local/tmp/hello32.apk")
+    out = guest_sh("sh /system/bin/pm install -r /data/local/tmp/hello32.apk; rm /data/local/tmp/hello32.apk", 180)
+    check("it installs", "Success" in out)
+    abi = guest_sh(f"dumpsys package {HELLO32_PKG} | grep -i cpuabi")
+    print(f"# {' '.join(abi.split())}")
+    check("the package manager gives it the 32-bit ABI", "primaryCpuAbi=armeabi-v7a" in abi)
+    guest_sh("logcat -c")
+    started = guest_sh(f"sh /system/bin/am start -W -n {HELLO32_PKG}/.Hello32Activity | grep Status", 120)
+    check("it starts", "Status: ok" in started)
+    log = ""
+    for _ in range(30):
+        log = guest_sh("logcat -d -s hello32:I")
+        if "drew 60 frames" in log:
+            break
+        time.sleep(2)
+    info = next((ln.split("native: ", 1)[1].strip() for ln in log.splitlines() if "native: " in ln), "")
+    print(f"# native: {info or 'nothing logged'}")
+    check("its native code is 32-bit ARM", "abi=armeabi-v7a pointer=4" in info)
+    check("its floating point code computes right", "basel=1.643935" in info)
+    check("it draws 60 frames", "drew 60 frames" in log)
+    ps = guest_sh(f"ps | grep {HELLO32_PKG}")
+    pid = ps.split()[1] if ps.split() else ""
+    host = root(f"cat /proc/{pid}/cmdline | tr '\\0' ' '", check=False) if pid.isdigit() else ""
+    # The guest pid is the host pid (one kernel); on a translating phone the
+    # process is nb-a32's.
+    print(f"# host: {host[:120].strip()}")
+    check("it runs in the 32-bit zygote's child", "libnb_loader_32.so" in host)
+    # Software rendering: surfaceflinger's framebuffer. With the GPU (GLES2
+    # needs it): the guest's own screencap, read back through the renderer.
+    frame, w, h = guest_frame(), FB_W, FB_H
+    if not frame:
+        frame, w, h = guest_screencap()
+    if frame:
+        def px(x: int, y: int) -> tuple:
+            i = (y * w + x) * 4
+            return tuple(frame[i:i + 3])
+        mid, side = px(w // 2, h // 2), px(w // 10, h // 2)
+        print(f"# screen {w}x{h}: middle {mid}, side {side}")
+        check("its triangle is on the screen (white)", all(c > 230 for c in mid))
+        check("its background colour is on the screen",
+              all(abs(a - b) <= 8 for a, b in zip(side, (26, 153, 77))))
+    else:
+        check("the guest's screen can be read (software rendering, adb root)", False)
+    guest_sh(f"sh /system/bin/am force-stop {HELLO32_PKG}; input keyevent 3")
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest app32test: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
+def cmd_guest_app32bench(_args) -> int:
+    """Card Y9 against a running GPU guest: testapps/hello32's cold start
+    (`am start -W`, five times) and its frame time with a fixed per-frame
+    load, for comparing a translated guest with a native one."""
+    run([gradlew(), "-q", ":testapps:hello32:assembleRelease"], cwd=ROOT)
+    pkg = pkg_name(None)
+    push_guest_file(pkg, HELLO32_APK, "/data/local/tmp/hello32.apk")
+    guest_sh("sh /system/bin/pm install -r /data/local/tmp/hello32.apk; rm /data/local/tmp/hello32.apk", 180)
+    times = []
+    for _ in range(5):
+        out = guest_sh(f"sh /system/bin/am force-stop {HELLO32_PKG}; sleep 2; "
+                       f"sh /system/bin/am start -W -n {HELLO32_PKG}/.Hello32Activity | grep TotalTime", 120)
+        m = re.search(r"TotalTime: (\d+)", out)
+        if m:
+            times.append(int(m[1]))
+    print(f"cold start (ms): {times}  median {sorted(times)[len(times) // 2] if times else '-'}")
+    line = ""
+    for _ in range(30):
+        log = guest_sh("logcat -d -s hello32:I")
+        line = next((ln for ln in log.splitlines() if "frames 60-179" in ln), "")
+        if line:
+            break
+        time.sleep(2)
+    print(f"frames: {line.split('hello32', 1)[-1].lstrip(' :()0123456789').strip() if line else 'none logged'}")
+    guest_sh(f"sh /system/bin/am force-stop {HELLO32_PKG}; input keyevent 3")
+    return 0 if times and line else 1
 
 
 def cmd_guest_audiotest(_args) -> int:
@@ -1273,10 +1431,12 @@ def cmd_guest_boot(args) -> int:
         sh(f"run-as {pkg} touch {trace}")
     else:
         sh(f"run-as {pkg} rm -f {trace}", check=False)
-    guest_start(pkg, flags, args.seconds, gpu=args.gpu)
+    guest_start(pkg, flags, args.seconds, gpu=args.gpu, translate32=args.translate32)
     print("--- guest processes")
+    # Translated processes (card Y8) run as libnb_a32.so with the loader as its first argument.
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
-               "sed -E 's#[^ ]*libnb_loader(_32)?\\.so [0-9]+:##' | cut -c1-150", check=False).rstrip())
+               "sed -E 's#[^ ]*libnb_a32\\.so ##; s#[^ ]*libnb_loader(_32)?\\.so [0-9a-z]+:##' | cut -c1-150",
+               check=False).rstrip())
     print("--- kmsg.log")
     out = sh(f"run-as {pkg} cat {log}", check=False)
     lines = out.splitlines()
@@ -1297,7 +1457,10 @@ def cmd_guest_sh(_args) -> int:
                 f"-- /system/bin/sh"], check=False).returncode
 
 
-A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc"]
+A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod"]
+# Behaviour a real CPU does not define (code changed without cacheflush,
+# card Y10): run under nb-a32 only, which must pass every check.
+A32_TRANSLATED_ONLY = {"t_selfmod"}
 A32_DEV = "/data/local/tmp/a32t"
 
 
@@ -1318,6 +1481,7 @@ def cmd_a32_test(args) -> int:
     a32 = build_a32()
     sh(f"rm -rf {A32_DEV}; mkdir -p {A32_DEV}")
     adb("push", str(a32), f"{A32_DEV}/nb-a32")
+    adb("push", str(ROOT / "tools" / "a32-guard.sh"), f"{A32_DEV}/a32-guard.sh")
     for n in names:
         adb("push", str(out / n), f"{A32_DEV}/{n}")
     sh(f"chmod 755 {A32_DEV}/*")
@@ -1328,15 +1492,30 @@ def cmd_a32_test(args) -> int:
         # only; t_proc runs native programs, which that filter would kill (in
         # a container the shim's filter allows them).
         zone = "" if n == "t_proc" else "--seccomp "
-        for mode, prefix in (("native", ""), ("translated", f"{A32_DEV}/nb-a32 {zone}")):
-            text = sh(f"cd {A32_DEV} && rm -rf tdir && {prefix}./{n} {A32_DEV}/tdir 2>&1; echo \"exit=$?\"",
+        # t_selfmod needs card Y10's protection, which is opt-in.
+        env = "env NB_A32_SMC=1 " if n in A32_TRANSLATED_ONLY else ""
+        modes = [("native", ""), ("translated", f"{env}{A32_DEV}/nb-a32 {zone}")]
+        if n in A32_TRANSLATED_ONLY:
+            modes = modes[1:]
+        for mode, prefix in modes:
+            # Under a watchdog (tools/a32-guard.sh): a runaway program must
+            # not exhaust the phone's memory, which panics its kernel.
+            limit = max(10, args.timeout - 15)
+            text = sh(f"cd {A32_DEV} && rm -rf tdir && sh {A32_DEV}/a32-guard.sh {limit} "
+                      f"{prefix}./{n} {A32_DEV}/tdir 2>&1; echo \"exit=$?\"",
                       check=False, timeout=args.timeout)
             runs[mode] = text.replace("\r", "").strip().splitlines()
+        if n in A32_TRANSLATED_ONLY:
+            runs["native"] = runs["translated"]
+            for ln in runs["translated"]:
+                if ln.startswith("#"):
+                    print(ln)
         same = runs["native"] == runs["translated"]
         fails = [ln for ln in runs["translated"] if ln.endswith(" FAIL")]
         ok = same and not fails and runs["native"][-1:] == ["exit=0"]
         all_ok &= ok
-        print(f"{'ok' if ok else 'not ok'} - {n} ({len(runs['native'])} lines)")
+        only = " (translated only)" if n in A32_TRANSLATED_ONLY else ""
+        print(f"{'ok' if ok else 'not ok'} - {n} ({len(runs['native'])} lines){only}")
         if not ok:
             import difflib
             for ln in difflib.unified_diff(runs["native"], runs["translated"], "native", "translated", lineterm=""):
@@ -1347,9 +1526,42 @@ def cmd_a32_test(args) -> int:
     return 0 if all_ok else 1
 
 
+def cmd_a32_bench(args) -> int:
+    """Card Y9: the CPU benchmark (bench/bench.c) and the syscall one
+    (bench/syscall.c), each natively as 32-bit and under nb-a32 (inside its
+    zone filter, under tools/a32-guard.sh), side by side."""
+    exe = ".exe" if os.name == "nt" else ""
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    clang = ndk_root() / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"clang{exe}"
+    out = ROOT / "build" / "a32-tests"
+    out.mkdir(parents=True, exist_ok=True)
+    names = ["bench", "syscall", "pingpong"]
+    for n in names:
+        run([str(clang), "--target=armv7a-linux-androideabi29", "-mthumb", "-O2", "-static", "-Wall",
+             "-o", str(out / f"b_{n}"), str(A32_DIR / "bench" / f"{n}.c")], cwd=ROOT)
+    a32 = build_a32()
+    sh(f"mkdir -p {A32_DEV}")
+    adb("push", str(a32), f"{A32_DEV}/nb-a32")
+    adb("push", str(ROOT / "tools" / "a32-guard.sh"), f"{A32_DEV}/a32-guard.sh")
+    for n in names:
+        adb("push", str(out / f"b_{n}"), f"{A32_DEV}/b_{n}")
+    sh(f"chmod 755 {A32_DEV}/*")
+    for n in names:
+        cols = {}
+        for mode, prefix in (("native", ""), ("translated", f"{A32_DEV}/nb-a32 --seccomp ")):
+            text = sh(f"cd {A32_DEV} && sh a32-guard.sh 120 {prefix}./b_{n} 2>&1", check=False, timeout=150)
+            cols[mode] = [ln for ln in text.replace("\r", "").splitlines() if ln.strip()]
+        print(f"--- {n}: native | translated")
+        for a, b in itertools.zip_longest(cols["native"], cols["translated"], fillvalue=""):
+            print(f"{a:<44} | {b}")
+    return 0
+
+
 def cmd_test(args) -> int:
     if args.program == "a32":
         return cmd_a32_test(args)
+    if args.program == "a32bench":
+        return cmd_a32_bench(args)
     modes = ["shell", "app"] if args.mode == "both" else [args.mode]
     abis = list(ABIS) if args.abi == "both" else [args.abi]
     all_ok = True
@@ -2230,6 +2442,8 @@ def main() -> int:
                     help="boot the guest first and stop it afterwards (default wait: 14 s)")
     gt.add_argument("--gpu", action="store_true",
                     help="with --boot: boot through the app's service with GPU rendering (Android 9 needs it)")
+    gt.add_argument("--translate32", action="store_true",
+                    help="with --boot: run the guest's 32-bit code under nb-a32 (card Y8)")
     gt.set_defaults(fn=cmd_guest_test)
     gsub.add_parser("stop").set_defaults(fn=cmd_guest_stop)
     for name, usage in (("tap", "X Y"), ("swipe", "X1 Y1 X2 Y2 [MS]"), ("key", "LINUX_KEY_CODE")):
@@ -2243,6 +2457,8 @@ def main() -> int:
     gsub.add_parser("installtest").set_defaults(fn=cmd_guest_installtest)
     gsub.add_parser("audiotest").set_defaults(fn=cmd_guest_audiotest)
     gsub.add_parser("keytest").set_defaults(fn=cmd_guest_keytest)
+    gsub.add_parser("app32test").set_defaults(fn=cmd_guest_app32test)
+    gsub.add_parser("app32bench").set_defaults(fn=cmd_guest_app32bench)
     gss = gsub.add_parser("screenshot")
     gss.add_argument("out", nargs="?", default="guest.png")
     gss.set_defaults(fn=cmd_guest_screenshot)
@@ -2264,6 +2480,8 @@ def main() -> int:
     gb.add_argument("--su", action="store_true", help="apps in the guest may use su (card R7)")
     gb.add_argument("--mic-tone", type=int, metavar="HZ",
                     help="with --gpu: the app sends a test tone as the guest's microphone (audiotest)")
+    gb.add_argument("--translate32", action="store_true",
+                    help="run the guest's 32-bit code under nb-a32 (card Y8); with --gpu the container's setting")
     gb.set_defaults(fn=cmd_guest_boot)
     gsub.add_parser("displaytest").set_defaults(fn=cmd_guest_displaytest)
     gsub.add_parser("additionstest").set_defaults(fn=cmd_guest_additionstest)

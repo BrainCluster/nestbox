@@ -32,6 +32,10 @@ pub const ZONE_SIZE: u64 = 0x100_0000;
 /// The 64-bit side of the filter never traps syscalls made from it.
 pub const ZONE_BASE_A32: u64 = 0x30_0000_0000;
 pub const ZONE_SIZE_A32: u64 = 0x400_0000;
+/// Where `nb-a32` keeps a translated process's 4 GiB of guest memory: guest
+/// address `a` is host address `A32_ARENA + a` in that process (spec
+/// section 3.3). The broker reads translated processes' memory there.
+pub const A32_ARENA: u64 = 0x40_0000_0000;
 
 #[cfg(target_arch = "arm")]
 pub const ZONE_BASE: usize = ZONE_BASE_ARM as usize;

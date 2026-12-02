@@ -287,9 +287,11 @@ size field says "no pointer inside" pass through; others fail with
   forces translation on phones with AArch32 (like VPhoneOS's
   `FORCE_32BIT_EMULATION`). It is how translation is developed and tested
   on the F3, and a fallback for phones whose AArch32 support is broken.
-- The app stops refusing 32-bit ROMs on 64-bit-only phones once Y8
-  passes (today: container-layout.md section 3, `VmService`, the home
-  screen's "needs 32-bit" mark).
+- The app no longer refuses 32-bit ROMs on 64-bit-only phones when the
+  APK has `nb-a32` (`Vm.canTranslate32`, card Y7): the home screen notes
+  that they run translated, the phone check says so, and `VmService`
+  passes `--translate32` (`Vm.translate32`). Translation applies only to
+  containers whose ROM has 32-bit code.
 
 ## 4. Risks
 
@@ -314,6 +316,12 @@ size field says "no pointer inside" pass through; others fail with
 - Then whole ROMs, forced, on the F3: 4.4 (everything translated: `e4`,
   `installtest`, `audiotest`, `keytest`), 7.1 (64-bit native, 32-bit
   zygote translated), a 32-bit GLES2 game.
+- The commands: `nb.py test a32` (conformance; `t_selfmod` translated only),
+  `nb.py test a32bench` (CPU, syscall and ping-pong benchmarks side by
+  side), `nb.py guest boot|test --translate32` (with `--gpu` it sets the
+  container's setting), `nb.py guest app32test` and `app32bench`
+  (`testapps/hello32` in a running guest). Every program on the phone runs
+  under `tools/a32-guard.sh`.
 - **Last, the POCO F6** (64-bit only; the user's personal phone): the
   same suites through adb; screenshots only while Nestbox's display has
   the focus.
@@ -406,3 +414,173 @@ Found on the way:
 Open for Y8: `/proc/<pid>/cmdline` of translated processes shows
 `nb-a32`'s arguments (the shim strips them for its own views); ptrace;
 ART's null checks end to end.
+
+## 8. Results of Y7 and Y8 (2026-12-02, F3 with translation forced)
+
+- **The app (Y7):** `Vm.translate32` decides (section 3.8), `VmService`
+  passes `--translate32`; the setting "Translate 32-bit code" is
+  `translate32` in container.json (settings-logs.md); 32-bit ROMs are
+  refused only by an APK without `nb-a32`. `nb.py guest boot/test
+  --translate32` sets the setting (with `--gpu`) or nb-run's flag.
+- **Android 4.4, every process translated:** `e4` 22/22 with software and GPU rendering,
+  `installtest` 6/6, `audiotest` 13/13, `keytest` 5/5.
+- **Android 7.1, the 32-bit zygote and 32-bit services translated:** `m1`
+  55/55, `m2` 13/13, `m3` 26/26, `m4` 17/17, `m5` 10/10; `guest
+  app32test` 9/9: `testapps/hello32` (armeabi-v7a only) installs with the
+  32-bit ABI, runs in a child of the translated zygote, its native code
+  computes, and its GLES2 frames (native code, the GPU renderer) are on the
+  guest's screen (`screencap`).
+
+Found on the way:
+
+- `poll`'s infinite-timeout test read the wrong argument: 4.4's init, which
+  polls with timeout 0 while it has work, waited forever.
+- The binder broker reads guest memory with `process_vm_readv`: for a
+  translated process at `A32_ARENA` + the guest address (per pid, from
+  `/proc/<pid>/exe`, set at binder open). The shim's `peer_creds` tries the
+  arena too; `nb-a32` implements `process_vm_readv/writev`, adding the
+  arena when the peer is translated.
+- Android renames processes by overwriting their argument strings
+  (`setArgV0`): `nb-a32` lays the guest's strings out as the kernel does
+  and copies a changed block over its own (on each syscall), so
+  `/proc/<pid>/cmdline` shows the new name (closes the Y6 item).
+- bionic finds the main thread's stack from `startstack` in
+  `/proc/self/stat`: `nb-a32` serves its own, with the guest's stack.
+- A 64-bit process starting a 32-bit one (7.1's init) hands `nb-a32` the
+  container's filter program (`--filter FD`, `trap::filter_memfd`): the
+  32-bit loader does not install it again, and without it `unshare` and
+  `execve` reached the kernel.
+- Exited threads' Jits (32 MB code cache each) are freed by the next
+  `clone` (`reap_threads`), after joining their host threads.
+- Diagnostics: `<container>/log/a32.log`; an `a32-trace` file in the
+  container traces every syscall, or the numbers it lists.
+- A runaway test (an endless loop in the first `/proc/self/stat` code,
+  growing memory) panicked the F3's kernel ("System is deadlocked on
+  memory"): `nb.py test a32` runs every program under
+  `tools/a32-guard.sh`, which kills it at 1 GB, below 1.5 GB of available
+  memory, or after the time limit.
+
+Open: the F6 runs (after Y10); ptrace (`debuggerd` cannot attach to a
+translated process: no tombstones); ART's implicit null checks are covered
+by the boot (ART relies on them) but not by a dedicated test.
+
+## 9. Speed (card Y9, 2026-12-02, POCO F3)
+
+Measured with `nb.py test a32bench` (static programs, translated inside
+the zone filter), `guest script tools/guest/binderbench.sh`-style runs of
+`binderThroughputTest`, and `nb.py guest app32bench` (`testapps/hello32`:
+cold start by `am start -W`, five runs; frame time with a fixed particle
+update per frame). Native is the same 32-bit code on the F3's AArch32.
+
+| | native 32-bit | translated before Y9 | translated after Y9 |
+|---|---|---|---|
+| CPU benchmark (sieve, CRC-32, qsort, matmul) | 262 ms | 865 ms (3.3×) | 786 ms (3.0×) |
+| qsort alone (an indirect call per comparison) | 160 ms | 663 ms | 586 ms |
+| `getppid` | 113 ns | 239 ns | 177 ns |
+| `write` 1 byte to /dev/null | 165 ns | 302 ns | 242 ns |
+| thread / process ping-pong (futex, pipes) | 47 / 22 µs | | 32 / 12 µs (no slower) |
+| binder transactions per second (2 workers) | 26 000–30 000 | 4 200–11 000 | 5 100 |
+| hello32 cold start | 440 ms | 5 100 ms | 3 750 ms |
+| hello32 per-frame work | 6.5 ms | 12.5 ms | 12.9 ms; frames at 60 fps |
+
+Choices:
+
+- **Syscalls inside the JIT callback.** `CallSVC` makes the call at once
+  instead of leaving `Run()` and finding the next block again: half the
+  overhead of a syscall. Calls that end or replace the thread's context
+  (`exit`, `execve`, `clone`, `fork`, `sigreturn`) and any call while a
+  signal waits still go through the run loop.
+- **Seccomp verdicts cached** per thread for each (number, pc) whose
+  evaluation did not read the arguments: the shim's program was a seventh
+  of a binder transaction.
+- **Code invalidated only where code can be.** Code is fetched only from
+  executable pages (as the CPU does; `SIGSEGV` otherwise, tested), so
+  `mmap`, `munmap`, `mprotect` and `mremap` invalidate only ranges that were
+  executable. Before this, binder's buffer maps threw away every thread's
+  translations on every transaction.
+- **Fast dispatch** (Dynarmic patch 0002): the arm64 backend had no
+  `FastDispatchHint` (a TODO upstream); indirect branches now probe a
+  4096-entry table per Jit before returning to the dispatcher (with a halt
+  check, so a loop of indirect jumps still sees signals). The register
+  allocator's per-instruction consistency check runs in debug builds only.
+- **Code cache 128 MB per thread** (was 32): only what is used costs
+  memory; zygote keeps more of what preloading translated (cold start
+  4.5 s → 3.9 s, zygote 354 → 380 MB resident). 8 MB saved memory (192 MB)
+  but started slower (5.1 s).
+- Tried and dropped: `Unsafe_InaccurateNaN`, no halt check on memory
+  accesses (no measurable gain; precise faults stay); keeping freed memory
+  in scudo (no change in kernel time); the vDSO for `clock_gettime` stays
+  (`host_clock_gettime`), but the F3's kernel has no fast vDSO clock (150 ns
+  natively too).
+
+What remains, and where: a cold start is **translation-bound**. The app's
+main thread spends 69% of its time in Dynarmic's compiler and 28% in the
+kernel, 3% running translated code; natively it uses 0.05 s of CPU, translated
+2.4 s. Each thread translates for itself (a Jit per thread), and an app runs
+much code zygote never ran. The next steps, in order of expected gain:
+
+1. One code cache per process, shared by its threads (a Dynarmic change:
+   today each `Jit` owns its `AddressSpace`).
+2. A persistent translation cache for the system's libraries and boot image
+   (translated once per ROM, mapped by every process).
+3. A cheaper compile for code that runs once (no IR optimisation passes on
+   first translation, re-translation of hot blocks).
+
+Binder: 5 100 transactions per second translated (native 26 000–30 000);
+in a transaction's profile the broker's own `sendmsg` work and Dynarmic's
+dispatch dominate, the filter and syscall paths no longer do.
+
+Memory: a translated 7.1 guest's 32-bit processes hold about 650 MB
+resident (zygote 380 MB, mostly Dynarmic's per-block metadata; idle
+processes use no CPU).
+
+Also fixed on the way: Android 7.1's `mediaextractor` sets RLIMIT_AS
+(`limitProcessMemory`); passed to the kernel it limited `nb-a32` itself
+(`std::bad_alloc`, restarted every few seconds). `nb-a32` now keeps the
+guest's limit and applies it to guest mappings (`mmap2`, `brk`, `mremap`;
+tested). A development container's `/data` damaged by interrupted boots made
+7.1's system_server fail natively too ("No original dex files"); a fresh
+`guest setup` fixed it, and translated boots do not cause it.
+
+## 10. Code changed without cacheflush (card Y10, 2026-12-02)
+
+Old JITs (Unity's Mono before 2017) write code into writable and
+executable memory and run it without `cacheflush`; real CPUs mostly cope,
+a translator that keeps its translations does not.
+
+- When `nb-a32` translates code from a page that the guest has **writable
+  and executable**, it write-protects that page on the host first
+  (`Space::fetch`, before reading the instructions, so no write slips in
+  between). Pages that are not writable need nothing: they change only
+  through `mmap`/`mprotect`, which invalidate (section 9).
+- A guest store to such a page faults in Dynarmic's fastmem access; Dynarmic
+  calls `nb-a32`'s memory callback instead (and compiles that access to
+  call it from then on), which unprotects the page, drops the code
+  translated from it in every thread, and makes the store (`code_write`).
+- The kernel writing into a protected page (a `read()` into the JIT's
+  buffer) fails with `EFAULT`: `nb-a32` then releases every code page and
+  makes the call again.
+- `mmap`, `munmap`, `mprotect` and `mremap` forget the code pages of the
+  ranges they change; `mremap` restores write access to pages it moved.
+- Invalidation across threads: a `Jit` is changed only by its own thread.
+  `invalidate_all` changes the calling thread's directly and queues the
+  range for the others with a halt (`HALT_INVAL`); they apply it before they
+  run guest code again (before Y10 other threads' Jits were changed while
+  they ran).
+
+**Opt-in, for now.** With the protection on, the fully translated 4.4 ROM
+does not come up (Dalvik's JIT keeps code in writable executable pages and
+patches it in place; system_server's package manager then fails with
+"Unable to find app for caller"); some write to such a page still escapes
+the scheme, not found yet. So it is off unless the process has
+`NB_A32_SMC` set or the container an `a32-smc` file, like VPhoneOS's
+"Unity compatible mode"; the app gets a setting for it once the 4.4 failure
+is understood. Without it, JITs that call `cacheflush` (Dalvik, ART, V8)
+work as before; old Mono does not.
+
+Test: `t_selfmod` (translated only: the CPU does not define the result
+without `cacheflush`) rewrites and calls code 2000 times without and with
+`cacheflush`, writes data next to code on one page, `read()`s code into a
+page, and flips W^X. Cost on the F3: a rewrite and a call take 20 µs
+without `cacheflush` and 23 µs with it (each retranslates the page's code);
+code in read-only executable pages, nearly all code, costs nothing.

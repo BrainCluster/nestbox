@@ -17,6 +17,7 @@
 //   --seccomp     tests: allow syscalls from nb-a32's zone only
 #include "a32.h"
 
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/filter.h>
@@ -25,6 +26,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -37,22 +39,116 @@ std::string self_exe, root;
 bool root_owner = false;
 extern std::string guest_exe;
 
+namespace {
+
+// In a container, `<container>/log/a32.log`: the guest's stderr is usually
+// /dev/null (init points it there). The container comes from the process
+// state the arm32 loader maps in the shim's zone (nb_abi::ProcState: magic,
+// version, used_len, filter_installed, then `root`, a u16 length and 254
+// bytes). Opened for each message, so that the guest never sees the fd.
+std::string log_path;
+
+}  // namespace
+
+bool log_ready = false;
+bool smc_protect = false;
+bool trace_some = false;
+std::bitset<512> trace_only;
+
+namespace {
+
+std::string find_log_path() {
+    constexpr uint32_t STATE = SHIM_ZONE + 0x80'0000;
+    if (!log_path.empty()) return log_path;
+    if (!space.lock.try_lock()) return {};
+    space.lock.unlock();
+    if (!space.allows(STATE, 16 + 256, PROT_READ) || rd<uint32_t>(STATE) != 0x4E42'5354) return {};
+    uint16_t len = rd<uint16_t>(STATE + 16);
+    if (len == 0 || len > 254) return {};
+    std::string r(static_cast<const char*>(g2h(STATE + 18)), len);
+    auto slash = r.rfind('/');
+    if (slash == std::string::npos) return {};
+    log_path = r.substr(0, slash) + "/log/a32.log";
+    // Card Y10: protection of writable code pages, when the container asks.
+    if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-smc").c_str()), F_OK) == 0)
+        smc_protect = true;
+    // Debugging: guest syscalls into the log while the container has an
+    // `a32-trace` file: every one, or those whose numbers it lists.
+    long tfd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-trace").c_str()),
+                   O_RDONLY | O_CLOEXEC);
+    if (tfd >= 0) {
+        char nums[512];
+        long n = raw(__NR_read, tfd, reinterpret_cast<long>(nums), sizeof nums - 1);
+        raw(__NR_close, tfd);
+        nums[n > 0 ? n : 0] = 0;
+        for (char* p = nums; *p;) {
+            char* end;
+            long v = strtol(p, &end, 10);
+            if (end == p) {
+                p++;
+                continue;
+            }
+            if (v >= 0 && v < 512) trace_only[v] = true, trace_some = true;
+            p = end;
+        }
+        trace = true;
+    }
+    return log_path;
+}
+
+void emit(const char* text, int n) {
+    char line[1200];
+    int m = snprintf(line, sizeof line, "nb-a32[%ld]: %.*s", raw(__NR_getpid), n, text);
+    if (m > static_cast<int>(sizeof line) - 1) m = sizeof line - 1;
+    std::string p = find_log_path();
+    if (!p.empty()) {
+        long fd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>(p.c_str()),
+                      O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            raw(__NR_write, fd, reinterpret_cast<long>(line), m);
+            raw(__NR_close, fd);
+            return;
+        }
+    }
+    raw(__NR_write, 2, reinterpret_cast<long>(line), m);
+}
+
+}  // namespace
+
+bool log_init() { return !find_log_path().empty(); }
+
+// nb-a32's own copies of the guest's argument strings, at the end of its
+// command line (main), and their length: 0 where they are not one block.
+static char* host_args = nullptr;
+static uint32_t host_args_len = 0;
+
+void sync_cmdline() {
+    uint32_t n = guest_args.len < host_args_len ? guest_args.len : host_args_len;
+    if (n == 0) return;
+    const char* g = static_cast<const char*>(g2h(guest_args.start));
+    if (memcmp(g, host_args, n) != 0) memcpy(host_args, g, n);
+}
+
 void die(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    char buf[512];
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    char buf[1024];
+    int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "nb-a32: %.*s\n", n, buf);
+    if (n > static_cast<int>(sizeof buf) - 2) n = sizeof buf - 2;
+    buf[n++] = '\n';
+    emit(buf, n);
     _exit(126);
 }
 
 void logf(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fputs("nb-a32: ", stderr);
-    vfprintf(stderr, fmt, ap);
+    char buf[1024];
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    if (n > static_cast<int>(sizeof buf) - 1) n = sizeof buf - 1;
+    emit(buf, n);
 }
 
 long raw(long n, long a, long b, long c, long d, long e, long f) {
@@ -139,6 +235,7 @@ int main(int argc, char** argv, char** envp) {
     if (i >= argc) die("usage: nb-a32 [options] PROGRAM [ARGS...]");
     while (!root.empty() && root.back() == '/') root.pop_back();
     trace = getenv("NB_A32_TRACE") != nullptr;
+    smc_protect = getenv("NB_A32_SMC") != nullptr;
     char real[4096];
     self_exe = realpath("/proc/self/exe", real) ? real : argv[0];
 
@@ -149,6 +246,19 @@ int main(int argc, char** argv, char** envp) {
     if (zone_filter) install_zone_filter();
 
     std::vector<std::string> args(argv + i, argv + argc);
+    {
+        // The kernel's strings for these arguments: one block, in order.
+        size_t len = 0;
+        bool contiguous = true;
+        for (int k = i; k < argc; k++) {
+            if (argv[k] != argv[i] + len) contiguous = false;
+            len += strlen(argv[k]) + 1;
+        }
+        if (contiguous) {
+            host_args = argv[i];
+            host_args_len = static_cast<uint32_t>(len);
+        }
+    }
     if (guest_exe.empty()) guest_exe = args[0];
     std::string exe_path = args[0][0] == '/' && !root.empty() ? root + args[0] : args[0];
     Image exe = load_elf(exe_path, false);
@@ -176,3 +286,49 @@ int main(int argc, char** argv, char** envp) {
              interp.entry, sp);
     run(t);
 }
+
+namespace a32 {
+
+// The host kernel's vDSO clock (card Y9): nb-a32 is static, and its bionic
+// makes a real syscall for clock_gettime. Found once by name in the vDSO's
+// dynamic symbols; null if absent.
+using VdsoClock = int (*)(clockid_t, struct timespec*);
+
+static VdsoClock find_vdso_clock() {
+    auto base = reinterpret_cast<const uint8_t*>(getauxval(AT_SYSINFO_EHDR));
+    if (!base) return nullptr;
+    auto eh = reinterpret_cast<const Elf64_Ehdr*>(base);
+    auto ph = reinterpret_cast<const Elf64_Phdr*>(base + eh->e_phoff);
+    uint64_t load_off = 0;
+    const Elf64_Dyn* dyn = nullptr;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type == PT_LOAD) load_off = ph[i].p_vaddr - ph[i].p_offset;
+        if (ph[i].p_type == PT_DYNAMIC) dyn = reinterpret_cast<const Elf64_Dyn*>(base + ph[i].p_offset);
+    }
+    (void)dyn;
+    // The dynamic symbols from the section headers: the vDSO may have no
+    // DT_HASH (only DT_GNU_HASH), which would give their number.
+    auto sh = reinterpret_cast<const Elf64_Shdr*>(base + eh->e_shoff);
+    for (int i = 0; eh->e_shoff && i < eh->e_shnum; i++) {
+        if (sh[i].sh_type != SHT_DYNSYM || !sh[i].sh_entsize) continue;
+        auto syms = reinterpret_cast<const Elf64_Sym*>(base + sh[i].sh_offset);
+        const char* strs = reinterpret_cast<const char*>(base + sh[sh[i].sh_link].sh_offset);
+        for (uint64_t k = 0; k < sh[i].sh_size / sh[i].sh_entsize; k++)
+            if (syms[k].st_shndx != SHN_UNDEF && !strcmp(strs + syms[k].st_name, "__kernel_clock_gettime"))
+                return reinterpret_cast<VdsoClock>(
+                    reinterpret_cast<uintptr_t>(base + (syms[k].st_value - load_off)));
+    }
+    return nullptr;
+}
+
+int host_clock_gettime(clockid_t id, struct timespec* ts) {
+    static VdsoClock vdso = find_vdso_clock();
+    if (vdso) {
+        int r = vdso(id, ts);
+        return r == 0 ? 0 : (r < 0 ? r : -r);
+    }
+    long r = raw(__NR_clock_gettime, id, reinterpret_cast<long>(ts));
+    return static_cast<int>(r);
+}
+
+}  // namespace a32

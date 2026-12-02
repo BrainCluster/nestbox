@@ -1,6 +1,9 @@
 package org.nestbox.app
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -101,6 +104,38 @@ class SettingsTest {
             ),
             calls,
         )
+    }
+
+    @Test
+    fun translationSwitchOnlyWhereItMatters() {
+        val old = Library.Container("old", "Old", "nbox", 1, needs32Bit = true)
+        var state by mutableStateOf(SettingsState(old, host32Bit = true, canTranslate32 = true))
+        rule.setContent { MaterialTheme { SettingsScreen(state, actions) } }
+        // A phone with 32-bit support: the user may force translation.
+        rule.onNodeWithTag("settings-translate32").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performScrollTo().performClick()
+        assertEquals(listOf("save Old ${Library.Settings(translate32 = true)} 720x1280@320"), calls)
+        // 64-bit only: always translated, said instead of asked.
+        state = SettingsState(old, host32Bit = false, canTranslate32 = true)
+        rule.onNodeWithTag("settings-translate32").assertDoesNotExist()
+        rule.onNodeWithTag("settings-translated").assertExists()
+        // A system without 32-bit code: neither.
+        state = SettingsState(Library.Container("new", "New", "aosp", 2), host32Bit = true, canTranslate32 = true)
+        rule.onNodeWithTag("settings-translate32").assertDoesNotExist()
+        rule.onNodeWithTag("settings-translated").assertDoesNotExist()
+    }
+
+    @Test
+    fun translationSettingIsSaved() {
+        val dir = File(app.cacheDir, "settings-test-32").apply { deleteRecursively(); mkdirs() }
+        try {
+            Library.writeContainerJson(dir, "old", "Old", "nbox", Library.Screen.DEFAULT)
+            assertEquals(false, Library.settings(dir).translate32)
+            Library.updateContainer(dir, "Old", Library.Settings(translate32 = true), Library.Screen.DEFAULT)
+            assertEquals(Library.Settings(translate32 = true), Library.settings(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

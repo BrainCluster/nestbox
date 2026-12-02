@@ -2,12 +2,16 @@ package org.nestbox.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +31,39 @@ class VmServiceTest {
             Thread.sleep(200)
         }
         throw AssertionError("not ${VmState.name(state)} after $seconds s: ${VmClient.status.value}")
+    }
+
+    /**
+     * Card Y7: who translates 32-bit code (arm32-translation.md section 3.8),
+     * on both kinds of phone and with the setting.
+     */
+    @Test
+    fun decidesWhenToTranslate32BitCode() {
+        // Every APK has nb-a32 (nb.py build).
+        assertTrue(Vm.canTranslate32(app))
+        val dir = File(app.cacheDir, "translate32-test").apply { deleteRecursively(); mkdirs() }
+        try {
+            val only64 = Library.Settings()
+            // A container without rom.json counts as arm64 alone: never.
+            assertFalse(Vm.translate32(dir, canTranslate = true, host32 = false, settings = only64))
+            File(dir, "rom.json").writeText(JSONObject().put("abis", JSONArray(listOf("arm64-v8a", "armeabi-v7a"))).toString())
+            // 64-bit-only phone: always, if the APK has the translator.
+            assertTrue(Vm.translate32(dir, canTranslate = true, host32 = false, settings = only64))
+            assertFalse(Vm.translate32(dir, canTranslate = false, host32 = false, settings = only64))
+            assertTrue(Vm.canRun32(canTranslate = true, host32 = false))
+            assertFalse(Vm.canRun32(canTranslate = false, host32 = false))
+            // A phone with 32-bit support: only with the setting.
+            assertFalse(Vm.translate32(dir, canTranslate = true, host32 = true, settings = only64))
+            assertTrue(Vm.translate32(dir, canTranslate = true, host32 = true, settings = Library.Settings(translate32 = true)))
+            // The setting as saved in container.json is the default one.
+            Library.writeContainerJson(dir, "t", "T", "nbox", Library.Screen.DEFAULT)
+            Library.updateContainer(dir, "T", Library.Settings(translate32 = true), Library.Screen.DEFAULT)
+            assertTrue(Vm.translate32(dir, canTranslate = true, host32 = true))
+            File(dir, "rom.json").writeText(JSONObject().put("abis", JSONArray(listOf("arm64-v8a"))).toString())
+            assertFalse(Vm.translate32(dir, canTranslate = true, host32 = true))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

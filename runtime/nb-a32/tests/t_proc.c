@@ -119,9 +119,12 @@ int main(int argc, char** argv) {
                              getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &to2, &tl) == 0 && to2.tv_sec == 1 &&
                              to2.tv_usec >= 490000);
 
-    // Readiness.
-    write(sv[0], "x", 1);
+    // Readiness. Nothing to read yet: a zero timeout returns at once, and
+    // so does a short one (the fds array on the stack, at a high address).
     struct pollfd pf = {sv[1], POLLIN, 0};
+    CHECK("poll: timeout 0 returns at once", poll(&pf, 1, 0) == 0);
+    CHECK("poll: timeout 20 ms", poll(&pf, 1, 20) == 0);
+    write(sv[0], "x", 1);
     CHECK("poll", poll(&pf, 1, 1000) == 1 && (pf.revents & POLLIN));
     fd_set rs;
     FD_ZERO(&rs);
@@ -149,5 +152,21 @@ int main(int argc, char** argv) {
     CHECK("timer_settime/gettime", timer_settime(tid, 0, &ti, NULL) == 0 && timer_gettime(tid, &tg) == 0 &&
                                        tg.it_value.tv_sec >= 9);
     timer_delete(tid);
+
+    // Renaming by overwriting the argument strings, as Android's setArgV0
+    // does: /proc/self/cmdline shows the new name (under nb-a32 after its
+    // own arguments, which the shim hides in a container).
+    size_t block = 0;
+    for (int i = 0; i < argc; i++) block += strlen(argv[i]) + 1;
+    memset(argv[0], 0, block);
+    strcpy(argv[0], "renamed-proc");
+    getpid();  // a syscall, at which nb-a32 copies the change
+    char cl[4096];
+    int cfd = open("/proc/self/cmdline", O_RDONLY);
+    int cn = cfd >= 0 ? read(cfd, cl, sizeof cl) : -1;
+    int found = 0;
+    for (int at = 0; at < cn; at += strlen(cl + at) + 1)
+        if (!strcmp(cl + at, "renamed-proc")) found = 1;
+    CHECK("cmdline after renaming", found);
     return 0;
 }

@@ -26,7 +26,9 @@ struct Insn {
     uint32_t k;
 };
 
-uint32_t run_bpf(const std::vector<uint64_t>& prog, const uint8_t* data, size_t len) {
+// `*used_args` is set when the program read the syscall's arguments (or the
+// data's length): its verdict may then differ for the same number and pc.
+uint32_t run_bpf(const std::vector<uint64_t>& prog, const uint8_t* data, size_t len, bool* used_args) {
     uint32_t A = 0, X = 0, M[16] = {};
     size_t pc = 0;
     while (pc < prog.size()) {
@@ -35,16 +37,18 @@ uint32_t run_bpf(const std::vector<uint64_t>& prog, const uint8_t* data, size_t 
         uint32_t src = BPF_SRC(i.code) == BPF_X ? X : i.k;
         switch (BPF_CLASS(i.code)) {
         case BPF_LD:
-            if (BPF_MODE(i.code) == BPF_ABS && BPF_SIZE(i.code) == BPF_W && i.k + 4 <= len) memcpy(&A, data + i.k, 4);
-            else if (BPF_MODE(i.code) == BPF_IMM) A = i.k;
+            if (BPF_MODE(i.code) == BPF_ABS && BPF_SIZE(i.code) == BPF_W && i.k + 4 <= len) {
+                memcpy(&A, data + i.k, 4);
+                if (i.k >= offsetof(struct seccomp_data, args)) *used_args = true;
+            } else if (BPF_MODE(i.code) == BPF_IMM) A = i.k;
             else if (BPF_MODE(i.code) == BPF_MEM) A = M[i.k & 15];
-            else if (BPF_MODE(i.code) == BPF_LEN) A = len;
+            else if (BPF_MODE(i.code) == BPF_LEN) A = len, *used_args = true;
             else return SECCOMP_RET_KILL_PROCESS;
             break;
         case BPF_LDX:
             if (BPF_MODE(i.code) == BPF_IMM) X = i.k;
             else if (BPF_MODE(i.code) == BPF_MEM) X = M[i.k & 15];
-            else if (BPF_MODE(i.code) == BPF_LEN) X = len;
+            else if (BPF_MODE(i.code) == BPF_LEN) X = len, *used_args = true;
             else return SECCOMP_RET_KILL_PROCESS;
             break;
         case BPF_ST: M[i.k & 15] = A; break;
@@ -90,22 +94,63 @@ uint32_t run_bpf(const std::vector<uint64_t>& prog, const uint8_t* data, size_t 
 
 }  // namespace
 
+// Card Y9: the program ran on every guest syscall (about a seventh of a
+// translated binder transaction). A verdict that did not depend on the
+// arguments is the same for the same number from the same pc (bionic's
+// syscall stubs), so each thread keeps those: one 64-bit word per entry,
+// direct-mapped, packing a valid bit, the number, the pc and the verdict.
+// A new program (a new generation) empties every thread's table.
+std::atomic<uint32_t> filter_generation{1};
+
+namespace {
+
+constexpr size_t CACHE = 1024;
+struct VerdictCache {
+    uint32_t generation = 0;
+    std::array<uint64_t, CACHE> e{};
+};
+thread_local VerdictCache vcache;
+
+uint64_t cache_key(uint32_t nr, uint32_t pc) { return (uint64_t(1) << 63) | (uint64_t(nr & 0x3ff) << 32) | pc; }
+
+}  // namespace
+
 Verdict filter_check(uint32_t nr, uint32_t pc, const std::array<uint32_t, 16>& R, int* data) {
     if (guest_filter.prog.empty()) return Verdict::Allow;
+    uint32_t gen = filter_generation.load(std::memory_order_relaxed);
+    if (vcache.generation != gen) {
+        vcache.e.fill(0);
+        vcache.generation = gen;
+    }
+    // Entry: a key (valid bit, number, pc), then the verdict and its data.
+    size_t slot = ((pc >> 1) ^ (nr * 0x9e37u)) & (CACHE / 2 - 1);
+    uint64_t key = cache_key(nr, pc);
+    if (nr < 0x400 && vcache.e[2 * slot] == key) {
+        uint64_t v = vcache.e[2 * slot + 1];
+        *data = static_cast<int>(v & 0xffff);
+        return static_cast<Verdict>(v >> 16);
+    }
     struct seccomp_data d{};
     d.nr = static_cast<int>(nr);
     d.arch = AUDIT_ARCH_ARM;
     d.instruction_pointer = pc;
     for (int i = 0; i < 6; i++) d.args[i] = R[i];
-    uint32_t r = run_bpf(guest_filter.prog, reinterpret_cast<const uint8_t*>(&d), sizeof d);
+    bool used_args = false;
+    uint32_t r = run_bpf(guest_filter.prog, reinterpret_cast<const uint8_t*>(&d), sizeof d, &used_args);
     *data = r & SECCOMP_RET_DATA;
+    Verdict v;
     switch (r & SECCOMP_RET_ACTION_FULL) {
     case SECCOMP_RET_ALLOW:
-    case SECCOMP_RET_LOG: return Verdict::Allow;
-    case SECCOMP_RET_TRAP: return Verdict::Trap;
-    case SECCOMP_RET_ERRNO: return Verdict::Errno;
-    default: return Verdict::Kill;
+    case SECCOMP_RET_LOG: v = Verdict::Allow; break;
+    case SECCOMP_RET_TRAP: v = Verdict::Trap; break;
+    case SECCOMP_RET_ERRNO: v = Verdict::Errno; break;
+    default: v = Verdict::Kill; break;
     }
+    if (!used_args && nr < 0x400 && v != Verdict::Kill) {
+        vcache.e[2 * slot] = key;
+        vcache.e[2 * slot + 1] = (uint64_t(v) << 16) | (*data & 0xffff);
+    }
+    return v;
 }
 
 // prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, fprog) and seccomp(): the
@@ -122,6 +167,7 @@ long install_guest_filter(uint32_t fprog) {
     // A second filter adds to the first in the kernel; the guest's view
     // keeps the newest, which is all the shim ever installs.
     guest_filter.prog = std::move(prog);
+    filter_generation.fetch_add(1);
     return 0;
 }
 
@@ -140,6 +186,7 @@ void filter_load_fd(int fd) {
     if (n > 0 && n % 8 == 0) {
         guest_filter.prog.resize(n / 8);
         pread(fd, guest_filter.prog.data(), n, 0);
+        filter_generation.fetch_add(1);
     }
     close(fd);
 }

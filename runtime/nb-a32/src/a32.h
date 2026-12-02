@@ -9,11 +9,15 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <pthread.h>
 #include <sys/types.h>
+#include <time.h>
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,6 +51,15 @@ template<typename T> inline void wr(uint32_t a, T v) { memcpy(g2h(a), &v, sizeof
 [[noreturn]] void die(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 extern bool trace;
+// clock_gettime through the host's vDSO; 0 or -errno (main.cpp).
+int host_clock_gettime(clockid_t id, struct timespec* ts);
+// Finds the container's log (main.cpp); true once found. Until then
+// messages go to stderr. Called on syscalls while `log_ready` is false.
+bool log_init();
+extern bool log_ready;
+// With `trace`: only these syscall numbers, when `trace_some`.
+extern bool trace_some;
+extern std::bitset<512> trace_only;
 
 // A raw arm64 syscall: -errno on failure.
 long raw(long n, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long f = 0);
@@ -68,6 +81,23 @@ public:
     std::mutex lock;
     std::map<uint32_t, Region> regions;  // start -> region
     uint32_t brk_start = 0, brk_cur = 0;
+    // The guest's RLIMIT_AS (card Y8): applied to guest mappings here, never
+    // to nb-a32, whose arena and code caches would not fit under a guest's
+    // limit (7.1's mediaextractor sets one: bad_alloc in nb-a32).
+    uint64_t as_cur = UINT64_MAX, as_max = UINT64_MAX;
+    // Whether `more` bytes more of guest mappings stay within as_cur.
+    bool fits(uint64_t more) const;
+    // Card Y10: writable and executable pages that code was translated
+    // from, write-protected on the host so that a write without cacheflush
+    // reaches Env::store, which drops their code (code_write).
+    std::set<uint32_t> code_pages;
+    std::atomic<uint32_t> n_code_pages{0};
+    // Code fetch from `a` (lock not held): executable? Protects the page
+    // first when it is also writable.
+    bool fetch(uint32_t a);
+    // [start, end) changed mapping or protection: forget its code pages
+    // (lock held; the new host protection is already set).
+    void forget_code(uint32_t start, uint32_t end);
 
     void remove(uint32_t start, uint32_t end);
     void add(uint32_t start, uint32_t end, int prot);
@@ -76,6 +106,9 @@ public:
     uint32_t find(uint32_t len) const;
     // Whether [a, a + n) is mapped with all of `need` (PROT_READ/WRITE).
     bool allows(uint32_t a, uint32_t n, int need);
+    // Whether any page of [start, end) is mapped executable (lock held):
+    // only those can have translated code to invalidate.
+    bool any_exec(uint32_t start, uint32_t end) const;
 };
 extern Space space;
 
@@ -88,6 +121,21 @@ void map_vectors();
 // /proc/self/maps as the guest sees it, in a memfd (or -errno).
 long guest_maps_fd();
 void invalidate_all(uint32_t start, uint32_t len);
+// Card Y10's page protection (Space::fetch), opt-in: NB_A32_SMC set, or an
+// `a32-smc` file in the container. With it on, fully translated Android 4.4
+// does not boot (spec section 10, open), so it is off by default, like
+// VPhoneOS's "Unity compatible mode".
+extern bool smc_protect;
+
+// Applies the ranges other threads queued for this one (its own thread).
+struct Thread;
+void apply_invalidations(Thread* t);
+// A guest write to [a, a + n) about to happen (Env::store, syscalls):
+// unprotects code pages in it and drops their code (card Y10).
+void code_write(uint32_t a, uint32_t n);
+// Releases every code page (a syscall's kernel write into one failed with
+// EFAULT); true if there were any.
+bool release_code_pages();
 
 // ---------------------------------------------------------------------------
 // Threads (thread.cpp) and the JIT.
@@ -95,6 +143,9 @@ void invalidate_all(uint32_t start, uint32_t len);
 constexpr auto HALT_SVC = Dynarmic::HaltReason::UserDefined1;
 constexpr auto HALT_SIGNAL = Dynarmic::HaltReason::UserDefined2;
 constexpr auto HALT_FAULT = Dynarmic::HaltReason::UserDefined3;
+// Another thread queued code ranges to invalidate (Thread::inval): a Jit
+// is only changed by its own thread.
+constexpr auto HALT_INVAL = Dynarmic::HaltReason::UserDefined4;
 constexpr auto HALT_MEM = Dynarmic::HaltReason::MemoryAbort;
 
 struct Thread;
@@ -142,6 +193,13 @@ struct Thread {
     Env env;
     std::shared_ptr<Dynarmic::A32::Coprocessor> cp15;
     std::unique_ptr<Dynarmic::A32::Jit> jit;
+    // Code ranges other threads asked this one to invalidate (HALT_INVAL).
+    std::mutex inval_lock;
+    std::vector<std::pair<uint32_t, uint32_t>> inval;
+    // The host thread, for threads sys_clone made (joined by reap_threads
+    // before the Jit is freed); the process's first thread has none.
+    pthread_t host{};
+    bool joinable = false;
     uint32_t tpidruro = 0, tpidrurw = 0;
     uint32_t clear_tid = 0;           // set_tid_address / CLONE_CHILD_CLEARTID
     uint32_t robust_list = 0;
@@ -239,6 +297,18 @@ Image load_elf(const std::string& path, bool is_interp);
 uint32_t build_stack(const Image& exe, const Image* interp, const std::vector<std::string>& args,
                      char** envp, const std::string& execfn);
 extern std::vector<uint32_t> guest_auxv;
+// The guest's argument strings: start and length (build_stack).
+struct ArgBlock {
+    uint32_t start = 0, len = 0;
+};
+extern ArgBlock guest_args;
+// The guest's initial stack pointer: `startstack` in /proc/self/stat, by
+// which bionic finds the main thread's stack in /proc/self/maps.
+extern uint32_t guest_start_stack;
+// Copies the guest's argument strings, if it changed them, over nb-a32's
+// own matching ones, so that /proc/<pid>/cmdline shows the guest's new name
+// (main.cpp; called on each syscall).
+void sync_cmdline();
 extern std::string self_exe;  // host path of nb-a32
 extern std::string root;      // --root: host directory for guest "/" (tests)
 extern bool root_owner;

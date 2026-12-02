@@ -25,6 +25,9 @@ struct Process {
     std::mutex lock;
     std::vector<Thread*> threads;
     std::vector<size_t> free_cpus;
+    // Threads that have exited: their host threads may still be running
+    // their last instructions, in code their Jit owns.
+    std::vector<Thread*> exited;
     Dynarmic::ExclusiveMonitor monitor{MAX_THREADS};
     Process() {
         for (size_t i = MAX_THREADS; i-- > 0;) free_cpus.push_back(i);
@@ -115,6 +118,7 @@ template<typename T> void Env::store(uint32_t a, T v) {
         fault(a, true);
         return;
     }
+    code_write(a, sizeof v);  // a page code was translated from (card Y10)
     memcpy(g2h(a), &v, sizeof v);
 }
 template<typename T> bool Env::cas(uint32_t a, T v, T expected) {
@@ -122,11 +126,21 @@ template<typename T> bool Env::cas(uint32_t a, T v, T expected) {
         fault(a, true);
         return false;
     }
+    code_write(a, sizeof v);
     return __atomic_compare_exchange_n(reinterpret_cast<T*>(g2h(a)), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
 std::optional<uint32_t> Env::MemoryReadCode(uint32_t a) {
-    if (!space.allows(a, 4, PROT_READ)) return std::nullopt;
+    // As the kernel: code runs only from executable pages. So only those
+    // hold translated code, and only changes to them invalidate it (card Y9).
+    if (!space.fetch(a)) return std::nullopt;
+    if ((a & (PAGE - 1)) > PAGE - 4 && !space.fetch(a + 3)) {
+        // The word ends on the next page: its first half may still be a
+        // whole 16-bit Thumb instruction.
+        uint16_t lo;
+        memcpy(&lo, g2h(a), 2);
+        return lo;
+    }
     return rd<uint32_t>(a);
 }
 uint8_t Env::MemoryRead8(uint32_t a) { return load<uint8_t>(a); }
@@ -154,7 +168,23 @@ void Env::InterpreterFallback(uint32_t pc, size_t n) {
 
 void Env::CallSVC(uint32_t s) {
     swi = s;
-    t->jit->HaltExecution(HALT_SVC);
+    // Card Y9: most calls are made here, inside the JIT's callback, which
+    // saves leaving Run() and finding the block again (about half of what a
+    // syscall cost). The guest's registers are the JIT's state here, and the
+    // next block is looked up from them, so calls that change them (a
+    // restart, the shim's SIGSYS) work too. The run loop takes the calls
+    // that end or replace this thread's context, and any call made while a
+    // signal waits, which it delivers first.
+    uint32_t nr = t->jit->Regs()[7];
+    bool outer = nr == 1 || nr == 248 || nr == 11 || nr == 120 || nr == 2 || nr == 190 || nr == 119 || nr == 173 ||
+                 nr == 387;  // exit, exit_group, execve, clone, fork, vfork, sigreturn, rt_sigreturn, execveat
+    if (outer || t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred) {
+        t->jit->HaltExecution(HALT_SVC);
+        return;
+    }
+    do_syscall(t);
+    if (t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred)
+        t->jit->HaltExecution(HALT_SIGNAL);
 }
 
 void Env::ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) {
@@ -164,10 +194,21 @@ void Env::ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) {
         t->fault_sig = SIGTRAP;
         t->fault_code = 1;  // TRAP_BRKPT
         break;
-    case E::NoExecuteFault:
+    case E::NoExecuteFault: {
+        bool mapped;
+        {
+            std::lock_guard g(space.lock);
+            auto it = space.regions.upper_bound(pc);
+            mapped = it != space.regions.begin() && pc < std::prev(it)->second.end;
+        }
         t->fault_sig = SIGSEGV;
-        t->fault_code = 1;
+        t->fault_code = mapped ? 2 /* SEGV_ACCERR */ : 1 /* SEGV_MAPERR */;
+        // Dynarmic keeps the block that raised this: drop it, or the page
+        // would still fault once made executable (only changes to pages
+        // that were executable invalidate code).
+        invalidate_all(pc & ~(PAGE - 1), PAGE);
         break;
+    }
     case E::UndefinedInstruction:
     case E::UnpredictableInstruction:
     case E::DecodeError:
@@ -204,7 +245,10 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     cfg.coprocessors[15] = t->cp15;
     cfg.enable_cycle_counting = false;
     cfg.check_halt_on_memory_access = true;  // precise faults (spec 3.5)
-    cfg.code_cache_size = 32u << 20;
+    // Only what is used costs memory; a cold app start ran 13% faster than
+    // with 32 MB (zygote keeps more of what its preloading translated), for
+    // 26 MB more in zygote (card Y9, spec section 9).
+    cfg.code_cache_size = 128u << 20;
     t->jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
     t->jit->Regs() = regs;
     t->jit->SetCpsr(cpsr);
@@ -229,6 +273,8 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
         if (Has(hr, Dynarmic::HaltReason::MemoryAbort)) t->jit->ClearHalt(Dynarmic::HaltReason::MemoryAbort);
         if (Has(hr, HALT_FAULT)) t->jit->ClearHalt(HALT_FAULT);
         if (Has(hr, HALT_SIGNAL)) t->jit->ClearHalt(HALT_SIGNAL);
+        if (Has(hr, HALT_INVAL)) t->jit->ClearHalt(HALT_INVAL);
+        apply_invalidations(t);
         if (Has(hr, HALT_SVC)) {
             t->jit->ClearHalt(HALT_SVC);
             if (!t->fault_sig) do_syscall(t);
@@ -278,18 +324,40 @@ void exit_robust_list(Thread* t) {
         auto& v = proc().threads;
         v.erase(std::remove(v.begin(), v.end(), t), v.end());
         bool last = v.empty();
-        proc().free_cpus.push_back(t->cpu);
         if (last) raw(__NR_exit_group, code);
+        // Freed by reap_threads once the host thread is gone (its cpu id
+        // too, so that no live Jit shares it).
+        if (t->joinable) proc().exited.push_back(t);
     }
     if (t->clear_tid && space.allows(t->clear_tid, 4, PROT_WRITE)) {
         __atomic_store_n(static_cast<uint32_t*>(g2h(t->clear_tid)), 0, __ATOMIC_SEQ_CST);
         raw(__NR_futex, hp(t->clear_tid), FUTEX_WAKE, 1);
     }
-    // The Jit is left alive: this host thread is still inside code that
-    // belongs to it until pthread_exit. One per exited thread; ART keeps
-    // its threads.
+    // The Jit stays alive until reap_threads: this host thread is still
+    // inside code that belongs to it until pthread_exit.
     pthread_exit(nullptr);
 }
+
+namespace {
+
+// Frees the Jits of exited threads (each holds a 32 MB code cache): joins
+// their host threads, which are past their guest code by then.
+void reap_threads() {
+    std::vector<Thread*> gone;
+    {
+        std::lock_guard g(proc().lock);
+        gone.swap(proc().exited);
+    }
+    for (Thread* t : gone) {
+        pthread_join(t->host, nullptr);
+        size_t cpu = t->cpu;
+        delete t;
+        std::lock_guard g(proc().lock);
+        proc().free_cpus.push_back(cpu);
+    }
+}
+
+}  // namespace
 
 namespace {
 
@@ -304,6 +372,8 @@ void* thread_main(void* arg) {
     Thread* t = s->t;
     self = t;
     t->tid = static_cast<int>(raw(__NR_gettid));
+    t->host = pthread_self();
+    t->joinable = true;
     if (s->flags & CLONE_PARENT_SETTID) wr<uint32_t>(s->ptid, t->tid);
     if (s->flags & CLONE_CHILD_SETTID) wr<uint32_t>(s->ctid, t->tid);
     if (s->flags & CLONE_CHILD_CLEARTID) t->clear_tid = s->ctid;
@@ -328,6 +398,7 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
         }
         return pid;
     }
+    reap_threads();
     auto regs = parent->jit->Regs();
     regs[0] = 0;
     if (stack) regs[13] = stack;
@@ -339,7 +410,6 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
     sem_init(&s.ready, 0, 0);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&attr, 1u << 20);
     pthread_t th;
     int err = pthread_create(&th, &attr, thread_main, &s);
@@ -371,6 +441,9 @@ long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
         t->tid = static_cast<int>(raw(__NR_gettid));
         std::lock_guard g(proc().lock);
         proc().threads.assign(1, t);
+        // The other threads do not exist here: their Jits are dropped
+        // unfreed (their memory is this process's copy, and small).
+        proc().exited.clear();
         proc().free_cpus.clear();
         for (size_t i = MAX_THREADS; i-- > 0;)
             if (i != t->cpu) proc().free_cpus.push_back(i);

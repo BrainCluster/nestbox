@@ -34,6 +34,10 @@ data class SettingsState(
     val message: String? = null,
     /** This phone's screen, if a guest can have it (card K8). */
     val hostScreen: Library.Screen? = null,
+    /** This phone runs 32-bit code itself ([Vm.host32Bit]). */
+    val host32Bit: Boolean = true,
+    /** The APK has `nb-a32` ([Vm.canTranslate32]). */
+    val canTranslate32: Boolean = false,
 )
 
 interface SettingsActions {
@@ -51,9 +55,11 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
     var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
     var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
+    var translate32 by remember(c.id) { mutableStateOf(c.settings.translate32) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
         gpu = gpu, clipboard = clipboard, microphone = microphone, rootForApps = rootForApps, blockAds = blockAds,
+        translate32 = translate32,
     )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
@@ -97,6 +103,21 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 "wait for ad servers that are gone. Off: apps reach them as on a phone.",
             blockAds, "settings-block-ads",
         ) { blockAds = it }
+        // Only for systems with 32-bit code (arm32-translation.md section 3.8).
+        if (c.needs32Bit && state.canTranslate32 && state.host32Bit) {
+            SwitchRow(
+                "Translate 32-bit code",
+                "Runs the system's 32-bit code through Nestbox's translator instead of this phone's own " +
+                    "32-bit support. Slower: turn it on only if 32-bit apps crash for no other reason.",
+                translate32, "settings-translate32",
+            ) { translate32 = it }
+        } else if (c.needs32Bit && state.canTranslate32) {
+            Text(
+                "This phone has no 32-bit support: the system's 32-bit code runs translated, which is slower.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("settings-translated"),
+            )
+        }
         // Android lays its apps out again for a new size; nothing is lost.
         ScreenChoice(screen, state.hostScreen) { screen = it }
         if (state.running) {

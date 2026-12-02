@@ -15,6 +15,27 @@ object Vm {
     /** This phone runs 32-bit programs (some, like the POCO F6, are 64-bit only). */
     val host32Bit: Boolean get() = android.os.Build.SUPPORTED_32_BIT_ABIS.isNotEmpty()
 
+    /**
+     * The APK has `nb-a32`, which runs a guest's 32-bit programs on any
+     * 64-bit phone (docs/specs/arm32-translation.md).
+     */
+    fun canTranslate32(context: Context) = File(context.applicationInfo.nativeLibraryDir, "libnb_a32.so").exists()
+
+    /**
+     * The guest in [dir] runs its 32-bit programs under `nb-a32` (spec
+     * section 3.8): its system has 32-bit code and this phone has no 32-bit
+     * support, or the user forced it ([Library.Settings.translate32]).
+     */
+    fun translate32(
+        dir: File,
+        canTranslate: Boolean,
+        host32: Boolean = host32Bit,
+        settings: Library.Settings = Library.settings(dir),
+    ) = canTranslate && Library.needs32Bit(Library.containerAbis(dir)) && (!host32 || settings.translate32)
+
+    /** A guest whose system has 32-bit code can start here: natively or translated. */
+    fun canRun32(canTranslate: Boolean, host32: Boolean = host32Bit) = host32 || canTranslate
+
     /** The container `nb.py guest setup` creates; the default everywhere. */
     const val DEFAULT_CONTAINER = "main"
 

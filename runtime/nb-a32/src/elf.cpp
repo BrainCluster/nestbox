@@ -13,6 +13,8 @@
 namespace a32 {
 
 std::vector<uint32_t> guest_auxv;
+ArgBlock guest_args;
+uint32_t guest_start_stack;
 
 Image load_elf(const std::string& path, bool is_interp) {
     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -95,9 +97,27 @@ uint32_t build_stack(const Image& exe, const Image* interp, const std::vector<st
         return sp;
     };
     uint32_t execfn_at = push_str(execfn);
+    // The argument and environment strings in order, one after the other,
+    // as the kernel lays them out: the arm32 loader passes its own argument
+    // strings on to the guest program, which may overwrite them to rename
+    // itself (Android's setArgV0); sync_cmdline copies that block to
+    // nb-a32's own arguments, which /proc/<pid>/cmdline shows.
+    size_t block = 0;
+    for (auto& a : args) block += a.size() + 1;
+    size_t arg_block = block;
+    for (char** e = envp; *e; ++e) block += strlen(*e) + 1;
+    sp -= block;
+    uint32_t at = sp;
     std::vector<uint32_t> argv, envv;
-    for (auto& a : args) argv.push_back(push_str(a));
-    for (char** e = envp; *e; ++e) envv.push_back(push_str(*e));
+    auto put = [&](const char* s, size_t n) {
+        memcpy(g2h(at), s, n + 1);
+        uint32_t r = at;
+        at += n + 1;
+        return r;
+    };
+    for (auto& a : args) argv.push_back(put(a.c_str(), a.size()));
+    for (char** e = envp; *e; ++e) envv.push_back(put(*e, strlen(*e)));
+    guest_args = {sp, static_cast<uint32_t>(arg_block)};
     uint32_t platform = push_str("v7l");
     sp &= ~15u;
     sp -= 16;
@@ -121,6 +141,7 @@ uint32_t build_stack(const Image& exe, const Image* interp, const std::vector<st
     sp -= words.size() * 4;
     sp &= ~15u;
     memcpy(g2h(sp), words.data(), words.size() * 4);
+    guest_start_stack = sp;
     return sp;
 }
 

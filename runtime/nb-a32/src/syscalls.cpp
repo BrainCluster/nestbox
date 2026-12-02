@@ -159,6 +159,26 @@ struct Iov {
     long ptr() { return reinterpret_cast<long>(v.data()); }
 };
 
+// The guest's RLIMIT_AS (Space::as_cur): kept by nb-a32, see a32.h.
+long get_guest_as(struct rlimit* l) {
+    std::lock_guard g(space.lock);
+    l->rlim_cur = space.as_cur == UINT64_MAX ? RLIM_INFINITY : space.as_cur;
+    l->rlim_max = space.as_max == UINT64_MAX ? RLIM_INFINITY : space.as_max;
+    return 0;
+}
+
+long set_guest_as(const struct rlimit& l) {
+    uint64_t cur = l.rlim_cur == RLIM_INFINITY ? UINT64_MAX : l.rlim_cur;
+    uint64_t max = l.rlim_max == RLIM_INFINITY ? UINT64_MAX : l.rlim_max;
+    if (cur > max) return -EINVAL;
+    // Raising the hard limit needs privilege, which the shim's guest root
+    // stands for: allowed.
+    std::lock_guard g(space.lock);
+    space.as_cur = cur;
+    space.as_max = max;
+    return 0;
+}
+
 // /proc views nb-a32 must give itself: the guest's maps and auxv.
 bool is_self_proc(const char* p, const char* leaf) {
     std::string s = p;
@@ -180,6 +200,39 @@ long open_g(int dirfd, uint32_t path, int flags, int mode) {
         long fd = raw(__NR_memfd_create, reinterpret_cast<long>("auxv"), (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0);
         if (fd < 0) return fd;
         raw(__NR_write, fd, reinterpret_cast<long>(guest_auxv.data()), guest_auxv.size() * 4);
+        raw(__NR_lseek, fd, 0, SEEK_SET);
+        return fd;
+    }
+    if (is_self_proc(gp, "stat")) {
+        // The host's, with the guest's stack as `startstack` (field 28):
+        // bionic looks for the mapping that holds it (pthread_getattr_np of
+        // the main thread, which ART calls). Fields count from the last ')'.
+        long hfd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>("/proc/self/stat"), O_RDONLY | O_CLOEXEC);
+        if (hfd < 0) return hfd;
+        char buf[2048];
+        long n = raw(__NR_read, hfd, reinterpret_cast<long>(buf), sizeof buf - 1);
+        raw(__NR_close, hfd);
+        if (n <= 0) return n < 0 ? n : -EIO;
+        std::string s(buf, n), out;
+        size_t close = s.rfind(')');
+        if (close == std::string::npos) return -EIO;
+        out = s.substr(0, close + 1);
+        size_t pos = close + 1;
+        // Each field is at least one byte, so the loop always advances (and
+        // there are 52 fields at most).
+        for (int field = 3; pos < s.size() && field < 64; field++) {
+            size_t sp = s.find_first_not_of(" \n", pos);
+            if (sp == std::string::npos) break;
+            size_t end = s.find_first_of(" \n", sp);
+            if (end == std::string::npos) end = s.size();
+            out += ' ';
+            out += field == 28 ? std::to_string(guest_start_stack) : s.substr(sp, end - sp);
+            pos = end;
+        }
+        out += '\n';
+        long fd = raw(__NR_memfd_create, reinterpret_cast<long>("stat"), (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0);
+        if (fd < 0) return fd;
+        raw(__NR_write, fd, reinterpret_cast<long>(out.data()), out.size());
         raw(__NR_lseek, fd, 0, SEEK_SET);
         return fd;
     }
@@ -480,6 +533,21 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
     }
     case 180: return safe(__NR_pread64, ia, P(b), c, static_cast<long>(pair(e, f)));
     case 181: return safe(__NR_pwrite64, ia, P(b), c, static_cast<long>(pair(e, f)));
+    case 376: case 377: {  // process_vm_readv/writev (the shim reads a peer's process state)
+        Iov local(b, c), remote(d, e);
+        if (!local.ok || !remote.ok) return -EINVAL;
+        // A peer that runs under nb-a32 too keeps its guest memory in its
+        // arena; any other peer (native 32-bit) uses the addresses as they are.
+        char link[4096];
+        std::string proc = "/proc/" + std::to_string(ia) + "/exe";
+        long n = raw(__NR_readlinkat, AT_FDCWD, reinterpret_cast<long>(proc.c_str()), reinterpret_cast<long>(link),
+                     sizeof link - 1);
+        // (Iov made host pointers: arena addresses, NULL kept.)
+        if (n <= 0 || std::string(link, n) != self_exe)
+            for (auto& v : remote.v)
+                if (v.iov_base) v.iov_base = reinterpret_cast<void*>(reinterpret_cast<uint64_t>(v.iov_base) - ARENA);
+        return safe(nr == 376 ? __NR_process_vm_readv : __NR_process_vm_writev, ia, local.ptr(), c, remote.ptr(), e, f);
+    }
     case 145: case 146: case 361: case 362: case 392: case 393: {
         Iov v(b, c);
         if (!v.ok) return -EINVAL;
@@ -822,7 +890,7 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
     }
     case 191: case 76: {
         struct rlimit l;
-        long r = raw(__NR_getrlimit, ia, (long)&l);
+        long r = ia == RLIMIT_AS ? get_guest_as(&l) : raw(__NR_getrlimit, ia, (long)&l);
         if (r) return r;
         wr<uint32_t>(b, l.rlim_cur > 0xFFFFFFFFu ? 0xFFFFFFFFu : l.rlim_cur);
         wr<uint32_t>(b + 4, l.rlim_max > 0xFFFFFFFFu ? 0xFFFFFFFFu : l.rlim_max);
@@ -833,9 +901,24 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
         uint32_t cur = rd<uint32_t>(b), max = rd<uint32_t>(b + 4);
         l.rlim_cur = cur == 0xFFFFFFFFu ? RLIM_INFINITY : cur;
         l.rlim_max = max == 0xFFFFFFFFu ? RLIM_INFINITY : max;
+        if (ia == RLIMIT_AS) return set_guest_as(l);
         return raw(__NR_setrlimit, ia, (long)&l);
     }
-    case 369: return raw(__NR_prlimit64, ia, b, P(c), P(d));
+    case 369: {
+        // prlimit64 on this process: RLIMIT_AS stays the guest's.
+        if (int32_t(b) == RLIMIT_AS && (ia == 0 || ia == raw(__NR_getpid))) {
+            struct rlimit old;
+            get_guest_as(&old);
+            if (c) {
+                struct rlimit l;
+                memcpy(&l, g2h(c), sizeof l);
+                if (long r = set_guest_as(l)) return r;
+            }
+            if (d) memcpy(g2h(d), &old, sizeof old);
+            return 0;
+        }
+        return raw(__NR_prlimit64, ia, b, P(c), P(d));
+    }
     case 77: {
         struct rusage ru;
         long r = raw(__NR_getrusage, ia, (long)&ru);
@@ -856,20 +939,30 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
 
     // Time.
     case 263: case 264: {
+        // clock_gettime through the host's vDSO (bionic's), without a
+        // kernel entry: the guest has none of its own (card Y9).
         struct timespec ts;
-        long r = raw(nr == 263 ? __NR_clock_gettime : __NR_clock_getres, ia, (long)&ts);
+        if (b && !space.allows(b, 8, PROT_WRITE)) return -EFAULT;
+        long r = nr == 263 ? host_clock_gettime(ia, &ts) : raw(__NR_clock_getres, ia, (long)&ts);
         if (r == 0 && b) ts_out(b, ts);
         return r;
     }
     case 262: { struct timespec ts = ts_in(b); return raw(__NR_clock_settime, ia, (long)&ts); }
-    case 403: return raw(__NR_clock_gettime, ia, P(b));  // *_time64: the arm64 layout
+    case 403: {  // *_time64: the arm64 layout
+        struct timespec ts;
+        if (!space.allows(b, sizeof ts, PROT_WRITE)) return -EFAULT;
+        if (int e = host_clock_gettime(ia, &ts)) return e;
+        memcpy(g2h(b), &ts, sizeof ts);
+        return 0;
+    }
     case 404: return raw(__NR_clock_settime, ia, P(b));
     case 406: return raw(__NR_clock_getres, ia, P(b));
     case 407: return safe(__NR_clock_nanosleep, ia, b, P(c), P(d));
     case 412: { auto p = c ? host_path(b) : std::string(); return raw(__NR_utimensat, ia, b ? (long)p.c_str() : 0, P(c), d); }
     case 78: {
         struct timeval tv;
-        long r = raw(__NR_gettimeofday, (long)&tv, P(b));
+        if (a && !space.allows(a, 8, PROT_WRITE)) return -EFAULT;
+        long r = b ? raw(__NR_gettimeofday, (long)&tv, P(b)) : (gettimeofday(&tv, nullptr) == 0 ? 0 : -errno);
         if (r == 0 && a) tv_out(a, tv);
         return r;
     }
@@ -939,7 +1032,7 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
                           op == FUTEX_CMP_REQUEUE_PI || op == FUTEX_WAIT_REQUEUE_PI;
         return safe(__NR_futex, P(a), b, c, arg4, has_uaddr2 ? P(e) : e, f);
     }
-    case 168: return safe(__NR_ppoll, P(a), b, ia < 0 ? 0 : [&] {
+    case 168: return safe(__NR_ppoll, P(a), b, int32_t(c) < 0 ? 0 : [&] {
         static thread_local struct timespec ts;
         ts = {int32_t(c) / 1000, (int32_t(c) % 1000) * 1000000L};
         return (long)&ts;
@@ -1117,6 +1210,7 @@ void do_syscall(Thread* t) {
     uint32_t nr = R[7];
     uint32_t pc = R[15];
     int data = 0;
+    sync_cmdline();
     switch (filter_check(nr, pc, R, &data)) {
     case Verdict::Allow: break;
     case Verdict::Errno: R[0] = static_cast<uint32_t>(-data); return;
@@ -1130,6 +1224,8 @@ void do_syscall(Thread* t) {
         int32_t w[] = {SIGSYS, data, 1 /* SYS_SECCOMP */, static_cast<int32_t>(pc), static_cast<int32_t>(nr),
                        static_cast<int32_t>(0x40000028) /* AUDIT_ARCH_ARM */};
         memcpy(info.b, w, sizeof w);
+        if (trace && (!trace_some || (nr < 512 && trace_only[nr])))
+            logf("[%d] %u(%#x, %#x, %#x) trapped  pc %#x\n", t->tid, nr, R[0], R[1], R[2], pc);
         deliver_now(info);
         return;
     }
@@ -1138,12 +1234,21 @@ void do_syscall(Thread* t) {
     long r;
     for (;;) {
         r = syscall32(t, nr, R);
+        // The kernel wrote into a write-protected code page (card Y10):
+        // release them all and make the call again (it had no effect).
+        if (r == -EFAULT && space.n_code_pages.load(std::memory_order_relaxed) && release_code_pages()) {
+            R = saved;
+            continue;
+        }
         if (r != -EINTR || !interrupted_for_nothing()) break;
         R = saved;  // nothing for the guest: make the call again
     }
-    if (trace)
+    if (trace && (!trace_some || (nr < 512 && trace_only[nr])))
         logf("[%d] %u(%#x, %#x, %#x) = %ld  pc %#x lr %#x\n", t->tid, nr, saved[0], saved[1], saved[2], r == KEEP ? 0L : r,
              pc, saved[14]);
+    // The arm32 loader maps the process state with mmap2: look for the
+    // container's log then (not on every call: it takes the space lock).
+    if (!log_ready && nr == 192 && r >= 0) log_ready = log_init();
     if (r == KEEP) return;
     if (r == -EINTR && restartable(nr) && next_signal_restarts()) {
         R = saved;

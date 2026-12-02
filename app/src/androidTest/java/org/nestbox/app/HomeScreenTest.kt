@@ -103,6 +103,37 @@ class HomeScreenTest {
     }
 
     @Test
+    fun a64BitOnlyPhoneWithTheTranslatorStarts32BitSystems() {
+        val mixed = Library.Rom("nbox", "Nestbox 9", 28, verified = true, bytes = 1, abis = listOf("arm64-v8a", "armeabi-v7a"))
+        val phones = listOf(
+            Library.Container("old", "Old phone", "nbox", 1, needs32Bit = true),
+            Library.Container("new", "New phone", "aosp-7-1", 2),
+        )
+        show(HomeState(phones, emptyMap(), roms + mixed, host32Bit = false, canTranslate32 = true))
+        rule.onNodeWithText("Its system needs 32-bit support, which this phone does not have: it cannot start.")
+            .assertDoesNotExist()
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).assertIsEnabled()
+        rule.onNodeWithTag("container-old-translated").assertExists()
+        rule.onNodeWithTag("container-new-translated").assertDoesNotExist()
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).performClick()
+        assertEquals(listOf("start old"), calls)
+        scrollTo("Nestbox 9")
+        rule.onNodeWithText(Library.TRANSLATED_32_BIT).assertExists()
+        rule.onNodeWithTag("rom-aosp-7-1-32bit").assertDoesNotExist()
+    }
+
+    @Test
+    fun forcedTranslationIsNotedWhereThePhoneRuns32BitCode() {
+        val phones = listOf(
+            Library.Container("old", "Old phone", "nbox", 1, Library.Settings(translate32 = true), needs32Bit = true),
+            Library.Container("other", "Other phone", "nbox", 2, needs32Bit = true),
+        )
+        show(HomeState(phones, emptyMap(), roms, host32Bit = true, canTranslate32 = true))
+        rule.onNodeWithTag("container-old-translated").assertExists()
+        rule.onNodeWithTag("container-other-translated").assertDoesNotExist()
+    }
+
+    @Test
     fun noWarningWhereThePhoneRuns32BitCode() {
         val mixed = Library.Rom("nbox", "Nestbox 9", 28, verified = true, bytes = 1, abis = listOf("arm64-v8a", "armeabi-v7a"))
         val phones = listOf(Library.Container("old", "Old phone", "nbox", 1, needs32Bit = true))

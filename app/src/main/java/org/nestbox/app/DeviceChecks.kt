@@ -100,8 +100,13 @@ object DeviceChecks {
             Id.ABI,
             if (ok) State.PASS else State.FAIL,
             "64-bit ARM processor",
-            if (ok) {
+            if (ok && f.abis.any { it != HOST_ABI }) {
                 "Supported: ${f.abis.joinToString(", ")}."
+            } else if (ok) {
+                // 64-bit only (POCO F6, Pixels from the 7): nb-a32 runs the
+                // 32-bit code of older systems (arm32-translation.md).
+                "Supported: $HOST_ABI. This phone has no 32-bit support: Nestbox translates the 32-bit code of " +
+                    "older systems and apps, which makes them slower."
             } else {
                 "This phone offers ${f.abis.joinToString(", ").ifEmpty { "no ABI" }}. " +
                     "Nestbox needs $HOST_ABI."

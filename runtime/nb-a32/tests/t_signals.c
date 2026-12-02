@@ -186,5 +186,17 @@ int main(void) {
     CHECK("SIGSEGV on a PROT_NONE read", got == SIGSEGV && got_addr == (uintptr_t)guard + 4100);
     if (!(got == SIGSEGV && got_addr == (uintptr_t)guard + 4100))
         printf("  got %d addr %#lx code %d, guard %p\n", got, (unsigned long)got_addr, got_code, (void*)guard);
+    // Code in a page that is not executable does not run (card Y9: nb-a32
+    // translates code only from executable pages, as the CPU runs it).
+    uint16_t* data = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    data[0] = 0x2000 | 7;  // movs r0, #7
+    data[1] = 0x4770;      // bx lr
+    __builtin___clear_cache((char*)data, (char*)data + 4);
+    got = 0;
+    if (!sigsetjmp(jb, 1)) ((int (*)(void))((uintptr_t)data | 1))();
+    CHECK("SIGSEGV running a data page", got == SIGSEGV && got_addr == (uintptr_t)data);
+    // Made executable, the same code runs.
+    mprotect(data, 4096, PROT_READ | PROT_EXEC);
+    CHECK("it runs once executable", ((int (*)(void))((uintptr_t)data | 1))() == 7);
     return 0;
 }

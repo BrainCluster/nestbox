@@ -516,8 +516,14 @@ fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
     let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
     let size = core::mem::size_of::<nb_abi::Creds>();
     let offset = nb_abi::STATE_OFFSET + core::mem::offset_of!(nb_abi::ProcState, creds);
-    // The peer may be a 64-bit or a 32-bit process.
-    for base in [nb_abi::ZONE_BASE_ARM64, nb_abi::ZONE_BASE_ARM] {
+    // The peer may be a 64-bit or a 32-bit process, and a 32-bit one may run
+    // under nb-a32, with its memory in the arena (card Y8; seen from a
+    // 32-bit process, nb-a32 itself adds the arena for a translated peer).
+    for base in [
+        nb_abi::ZONE_BASE_ARM64,
+        nb_abi::A32_ARENA + nb_abi::ZONE_BASE_ARM,
+        nb_abi::ZONE_BASE_ARM,
+    ] {
         let Ok(remote_addr) = usize::try_from(base) else {
             continue;
         };

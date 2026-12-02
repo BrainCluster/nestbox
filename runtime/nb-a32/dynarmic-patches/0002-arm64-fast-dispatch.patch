@@ -1,0 +1,172 @@
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index 2110ccfc..f74f6b39 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -323,7 +323,10 @@ void A32AddressSpace::EmitPrelude() {
+         code.BR(X0);
+ 
+         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
+-            return self.GetOrEmit(context.GetLocationDescriptor());
++            const IR::LocationDescriptor descriptor = context.GetLocationDescriptor();
++            const CodePtr ptr = self.GetOrEmit(descriptor);
++            self.FastDispatchRecord(descriptor, ptr);
++            return ptr;
+         };
+ 
+         code.align(8);
+@@ -385,6 +388,8 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+ 
+         .check_halt_on_memory_access = conf.check_halt_on_memory_access,
+ 
++        .fast_dispatch_table_pointer = mcl::bit_cast<u64>(fast_dispatch_table.get()),
++
+         .page_table_pointer = mcl::bit_cast<u64>(conf.page_table),
+         .page_table_address_space_bits = 32,
+         .page_table_pointer_mask_bits = conf.page_table_pointer_mask_bits,
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 2c7ae777..91a90629 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -70,8 +70,21 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
+     return block_info.entry_point;
+ }
+ 
++void AddressSpace::FastDispatchRecord(IR::LocationDescriptor descriptor, CodePtr ptr) {
++    auto& e = fast_dispatch_table[FastDispatchIndex(descriptor.Value())];
++    e.location_descriptor = descriptor.Value();
++    e.code_ptr = ptr;
++}
++
++void AddressSpace::FastDispatchClear() {
++    for (size_t i = 0; i < fast_dispatch_table_size; i++) {
++        fast_dispatch_table[i] = FastDispatchEntry{};
++    }
++}
++
+ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors) {
+     UnprotectCodeMemory();
++    FastDispatchClear();
+ 
+     for (const auto& descriptor : descriptors) {
+         const auto iter = block_entries.find(descriptor);
+@@ -90,6 +103,7 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+ }
+ 
+ void AddressSpace::ClearCache() {
++    FastDispatchClear();
+     block_entries.clear();
+     reverse_block_entries.clear();
+     block_infos.clear();
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 835566bd..dd465ca4 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -43,6 +43,20 @@ public:
+ 
+     void ClearCache();
+ 
++    /// FastDispatchHint (Nestbox): a direct-mapped table from location
++    /// descriptor to block entry point, probed by emitted code before it
++    /// returns to the dispatcher, filled by the dispatcher.
++    struct FastDispatchEntry {
++        u64 location_descriptor = 0xFFFF'FFFF'FFFF'FFFFull;
++        CodePtr code_ptr = nullptr;
++    };
++    static constexpr size_t fast_dispatch_table_size = 0x1000;
++    static constexpr u64 FastDispatchIndex(u64 descriptor) {
++        return ((descriptor ^ (descriptor >> 32)) >> 1) & (fast_dispatch_table_size - 1);
++    }
++    void FastDispatchRecord(IR::LocationDescriptor descriptor, CodePtr ptr);
++    void FastDispatchClear();
++
+     void DumpDisassembly() const;
+ 
+ protected:
+@@ -79,6 +93,7 @@ protected:
+     std::map<CodePtr, IR::LocationDescriptor> reverse_block_entries;
+     tsl::robin_map<CodePtr, EmittedBlockInfo> block_infos;
+     tsl::robin_map<IR::LocationDescriptor, tsl::robin_set<CodePtr>> block_references;
++    std::unique_ptr<FastDispatchEntry[]> fast_dispatch_table = std::make_unique<FastDispatchEntry[]>(fast_dispatch_table_size);
+ 
+     ExceptionHandler exception_handler;
+     FastmemManager fastmem_manager;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.cpp b/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 1ecb5424..04670b4b 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -243,7 +243,11 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         }
+ 
+         reg_alloc.UpdateAllUses();
++#ifndef NDEBUG
++        // Nestbox: a consistency check on every IR instruction, a few
++        // percent of compile time; debug builds only.
+         reg_alloc.AssertAllUnlocked();
++#endif
+ 
+         if (conf.very_verbose_debugging_output) {
+             EmitVerboseDebuggingOutput(code, ctx);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.h b/src/dynarmic/backend/arm64/emit_arm64.h
+index 58ccb0e4..91654ba9 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.h
++++ b/src/dynarmic/backend/arm64/emit_arm64.h
+@@ -122,6 +122,9 @@ struct EmitConfig {
+     // Memory
+     bool check_halt_on_memory_access;
+ 
++    // FastDispatchHint's table (AddressSpace::fast_dispatch_table); 0: none
++    u64 fast_dispatch_table_pointer;
++
+     // Page table
+     u64 page_table_pointer;
+     size_t page_table_address_space_bits;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index 5d275341..92641acd 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -7,6 +7,7 @@
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/a32_jitstate.h"
++#include "dynarmic/backend/arm64/address_space.h"
+ #include "dynarmic/backend/arm64/abi.h"
+ #include "dynarmic/backend/arm64/emit_arm64.h"
+ #include "dynarmic/backend/arm64/emit_context.h"
+@@ -118,10 +119,34 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+ }
+ 
+-void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool) {
+-    EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
++void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool is_single_step) {
++    // Nestbox: look the next block up in AddressSpace's direct-mapped table
++    // (filled by the dispatcher) instead of always returning to it: indirect
++    // branches (computed gotos, virtual calls) stay in generated code.
++    if (ctx.conf.HasOptimization(OptimizationFlag::FastDispatch) && !is_single_step && ctx.conf.fast_dispatch_table_pointer) {
++        oaknut::Label fail;
+ 
+-    // TODO: Implement FastDispatchHint optimization
++        // A chain of indirect branches never reaches the dispatcher, which
++        // is where a halt is noticed: check it here.
++        code.LDAR(Wscratch0, Xhalt);
++        code.CBNZ(Wscratch0, fail);
++
++        static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
++        code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++        code.EOR(X1, X0, X0, LSR, 32);
++        code.UBFX(X1, X1, 1, 12);
++        static_assert(AddressSpace::fast_dispatch_table_size == 1 << 12 && sizeof(AddressSpace::FastDispatchEntry) == 16);
++        code.MOV(X2, ctx.conf.fast_dispatch_table_pointer);
++        code.ADD(X2, X2, X1, LSL, 4);
++        code.LDP(Xscratch0, Xscratch1, X2);
++        code.CMP(X0, Xscratch0);
++        code.B(NE, fail);
++        code.BR(Xscratch1);
++
++        code.l(fail);
++    }
++
++    EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {

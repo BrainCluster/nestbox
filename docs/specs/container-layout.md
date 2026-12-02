@@ -355,12 +355,14 @@ cover the payload. `abis` must include `arm64-v8a` or `armeabi-v7a`
 (Nestbox's 4.4 ROM is 32-bit only, card E4); it lists the code the
 ROM contains (`rom pack` takes it from the build), and a manifest without
 it counts as `arm64-v8a` alone. Any other ABI means 32-bit programs, which
-64-bit-only phones (the POCO F6, Pixels from the 7) cannot run: the
-kernel refuses them ("Exec format error") and the guest never finishes
-starting. On such a phone the app imports the ROM but marks it, and the
-phones made from it (from their copy of the manifest), with a warning,
-disables their Start button, and VmService ends a start of one at once
-with an error (2026-11-30). Nestbox's own ROMs have 32-bit code; Google's
+64-bit-only phones (the POCO F6, Pixels from the 7) cannot run natively:
+the kernel refuses them ("Exec format error"). There the app runs them
+under `nb-a32` (arm32-translation.md, card Y7): VmService passes
+`--translate32` to nb-run, and the home screen notes that the ROM and the
+phones made from it (from their copy of the manifest) run translated,
+slower. Only an APK without `nb-a32` refuses them as before (2026-11-30):
+a warning, a disabled Start button, and VmService ends a start at once
+with an error. Nestbox's own ROMs have 32-bit code; Google's
 emulator images do not. `id`: lowercase
 letters, digits and `-`, at most 32, starting with a letter or digit (it
 names the ROM's folder).

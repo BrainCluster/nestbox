@@ -27,7 +27,7 @@ object Library {
         /** The manifest's `abis`: the code the ROM contains. */
         val abis: List<String> = listOf(ARM64),
     ) {
-        /** Has 32-bit programs, which a 64-bit-only phone cannot run. */
+        /** Has 32-bit programs, which a 64-bit-only phone runs only translated (`nb-a32`). */
         val needs32Bit: Boolean get() = needs32Bit(abis)
     }
 
@@ -55,6 +55,10 @@ object Library {
     /** The message for a ROM with 32-bit code on a phone without 32-bit support. */
     const val NO_32_BIT =
         "Needs 32-bit support, which this phone does not have: virtual phones made from it cannot start."
+
+    /** The note for a ROM with 32-bit code on a phone that runs it translated. */
+    const val TRANSLATED_32_BIT =
+        "Has 32-bit code, which this phone runs translated: virtual phones made from it are slower."
 
     data class Container(
         val id: String,
@@ -178,6 +182,13 @@ object Library {
          * old games wait for their ad libraries' dead servers otherwise.
          */
         val blockAds: Boolean = true,
+        /**
+         * Run the system's 32-bit programs under `nb-a32` even on a phone
+         * that runs them itself (arm32-translation.md section 3.8): slower,
+         * for phones whose 32-bit support is broken. 64-bit-only phones
+         * always translate.
+         */
+        val translate32: Boolean = false,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -237,6 +248,7 @@ object Library {
             microphone = s.optBoolean("microphone", false),
             rootForApps = s.optBoolean("su", false),
             blockAds = s.optBoolean("blockAds", true),
+            translate32 = s.optBoolean("translate32", false),
         )
     }
 
@@ -271,7 +283,7 @@ object Library {
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
                 .put("microphone", settings.microphone).put("su", settings.rootForApps)
-                .put("blockAds", settings.blockAds),
+                .put("blockAds", settings.blockAds).put("translate32", settings.translate32),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

@@ -59,7 +59,10 @@ class SettingsActivity : ComponentActivity() {
                 if (c == null) {
                     finish()
                 } else {
-                    state = SettingsState(c, running, message = message, hostScreen = Library.Screen.host(this))
+                    state = SettingsState(
+                        c, running, message = message, hostScreen = Library.Screen.host(this),
+                        host32Bit = Vm.host32Bit, canTranslate32 = Vm.canTranslate32(this),
+                    )
                 }
             }
         }

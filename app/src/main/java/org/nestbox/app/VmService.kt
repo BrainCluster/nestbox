@@ -335,9 +335,10 @@ class VmService : Service() {
         val s = synchronized(lock) { machine.status }
         val id = s.containerId ?: return
         val dir = Vm.containerDir(this, id)
-        // The kernel would refuse the system's 32-bit programs ("Exec format
-        // error"), and the guest would never finish starting.
-        if (!Vm.host32Bit && Library.needs32Bit(Library.containerAbis(dir))) {
+        // Without nb-a32 the kernel would refuse the system's 32-bit programs
+        // ("Exec format error"), and the guest would never finish starting.
+        val canTranslate = Vm.canTranslate32(this)
+        if (!Vm.canRun32(canTranslate) && Library.needs32Bit(Library.containerAbis(dir))) {
             Log.e(Vm.TAG, "guest $id needs 32-bit support, which this phone does not have")
             synchronized(lock) {
                 machine.failedToStart(
@@ -358,6 +359,11 @@ class VmService : Service() {
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"
         if (Library.settings(dir).blockAds) command += "--block-ads"
+        // 32-bit programs under nb-a32 (arm32-translation.md section 3.8).
+        if (Vm.translate32(dir, canTranslate)) {
+            Log.i(Vm.TAG, "guest $id: 32-bit code runs translated")
+            command += "--translate32"
+        }
         // Debuggable builds: every binder transaction into supervisor.log
         // when the container has a `trace-binder` file (nb.py guest boot
         // --gpu --trace-binder).

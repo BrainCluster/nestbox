@@ -69,6 +69,21 @@ uint32_t Space::find(uint32_t len) const {
     return 0;
 }
 
+bool Space::fits(uint64_t more) const {
+    if (as_cur == UINT64_MAX) return true;
+    uint64_t total = more;
+    for (auto& [start, r] : regions) total += r.end - start;
+    return total <= as_cur;
+}
+
+bool Space::any_exec(uint32_t start, uint32_t end) const {
+    auto it = regions.upper_bound(start);
+    if (it != regions.begin()) --it;
+    for (; it != regions.end() && it->first < end; ++it)
+        if (it->second.end > start && (it->second.prot & PROT_EXEC)) return true;
+    return false;
+}
+
 bool Space::allows(uint32_t a, uint32_t n, int need) {
     std::lock_guard g(lock);
     uint64_t pos = a, end = uint64_t(a) + n;
@@ -83,13 +98,90 @@ bool Space::allows(uint32_t a, uint32_t n, int need) {
 }
 
 void invalidate_all(uint32_t start, uint32_t len) {
+    // Dynarmic's Jit is not for use from other threads: this thread's own
+    // Jit is changed here (from a callback too: it applies it when it stops),
+    // the others get the range queued and a halt, and apply it themselves
+    // before they run guest code again (apply_invalidations).
     struct Range {
         uint32_t start, len;
-    } r{start, len};
+        Thread* me;
+    } r{start, len, self};
     for_each_thread([](Thread* t, void* p) {
         auto* r = static_cast<Range*>(p);
-        if (t->jit) t->jit->InvalidateCacheRange(r->start, r->len);
+        if (!t->jit) return;
+        if (t == r->me) {
+            t->jit->InvalidateCacheRange(r->start, r->len);
+            return;
+        }
+        {
+            std::lock_guard g(t->inval_lock);
+            t->inval.emplace_back(r->start, r->len);
+        }
+        t->jit->HaltExecution(HALT_INVAL);
     }, &r);
+}
+
+void apply_invalidations(Thread* t) {
+    std::vector<std::pair<uint32_t, uint32_t>> v;
+    {
+        std::lock_guard g(t->inval_lock);
+        v.swap(t->inval);
+    }
+    for (auto& [start, len] : v) t->jit->InvalidateCacheRange(start, len);
+}
+
+bool Space::fetch(uint32_t a) {
+    std::lock_guard g(lock);
+    auto it = regions.upper_bound(a);
+    if (it == regions.begin()) return false;
+    --it;
+    if (a >= it->second.end || !(it->second.prot & PROT_EXEC)) return false;
+    // A 32-bit Thumb instruction may end on the next page: checked by its
+    // own fetch. Writable code: protect before the translator reads it, so
+    // that no write slips in between.
+    if (smc_protect && (it->second.prot & PROT_WRITE) && !code_pages.count(a & ~(PAGE - 1))) {
+        uint32_t page = a & ~(PAGE - 1);
+        raw(__NR_mprotect, hp(page), PAGE, PROT_READ);
+        code_pages.insert(page);
+        n_code_pages.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+void Space::forget_code(uint32_t start, uint32_t end) {
+    if (!n_code_pages.load(std::memory_order_relaxed)) return;
+    for (auto it = code_pages.lower_bound(start); it != code_pages.end() && *it < end;) {
+        it = code_pages.erase(it);
+        n_code_pages.fetch_sub(1, std::memory_order_relaxed);
+    }
+}
+
+bool release_code_pages() {
+    std::vector<uint32_t> pages;
+    {
+        std::lock_guard g(space.lock);
+        pages.assign(space.code_pages.begin(), space.code_pages.end());
+    }
+    for (uint32_t p : pages) code_write(p, PAGE);
+    return !pages.empty();
+}
+
+void code_write(uint32_t a, uint32_t n) {
+    if (!space.n_code_pages.load(std::memory_order_relaxed) || !n) return;
+    uint32_t first = a & ~(PAGE - 1), last = (a + n - 1) & ~(PAGE - 1);
+    std::vector<uint32_t> hit;
+    {
+        std::lock_guard g(space.lock);
+        for (uint64_t p = first; p <= last; p += PAGE) {
+            auto it = space.code_pages.find(static_cast<uint32_t>(p));
+            if (it == space.code_pages.end()) continue;
+            space.code_pages.erase(it);
+            space.n_code_pages.fetch_sub(1, std::memory_order_relaxed);
+            raw(__NR_mprotect, hp(static_cast<uint32_t>(p)), PAGE, PROT_READ | PROT_WRITE);
+            hit.push_back(static_cast<uint32_t>(p));
+        }
+    }
+    for (uint32_t p : hit) invalidate_all(p, PAGE);
 }
 
 long sys_mmap2(uint32_t addr, uint32_t len, int prot, int flags, int fd, uint32_t pgoff) {
@@ -110,13 +202,18 @@ long sys_mmap2(uint32_t addr, uint32_t len, int prot, int flags, int fd, uint32_
         at = space.find(size);
         if (!at) return -ENOMEM;
     }
+    // RLIMIT_AS (a mapping over existing ones mostly replaces them: not
+    // counted, as with reservations that ART fills in place).
+    if (space.is_free(at, at + size) && !space.fits(size)) return -ENOMEM;
     int hflags = (flags & ~(MAP_FIXED_NOREPLACE | MAP_GROWSDOWN | MAP_DENYWRITE | MAP_EXECUTABLE)) | MAP_FIXED;
     // Guest code is read by the translator, never run by the host.
     long r = raw(__NR_mmap, hp(at), size, prot & ~PROT_EXEC, hflags, fd, int64_t(pgoff) * PAGE);
     if (r < 0 && r > -4096) return r;
+    bool had_code = space.any_exec(at, at + size);
+    space.forget_code(at, at + size);
     space.add(at, at + size, prot);
     g.unlock();
-    invalidate_all(at, size);
+    if (had_code) invalidate_all(at, size);
     return at;
 }
 
@@ -124,23 +221,33 @@ long sys_munmap(uint32_t addr, uint32_t len) {
     if ((addr & (PAGE - 1)) || !len) return -EINVAL;
     uint32_t size = page_up(len);
     if (uint64_t(addr) + size > ARENA_SIZE) return -EINVAL;
+    bool had_code;
     {
         std::lock_guard g(space.lock);
         raw(__NR_mmap, hp(addr), size, PROT_NONE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        had_code = space.any_exec(addr, addr + size);
+        space.forget_code(addr, addr + size);
         space.remove(addr, addr + size);
     }
-    invalidate_all(addr, size);
+    if (had_code) invalidate_all(addr, size);
     return 0;
 }
 
 long sys_mprotect(uint32_t addr, uint32_t len, int prot) {
     if (addr & (PAGE - 1)) return -EINVAL;
     uint32_t size = page_up(len);
-    std::lock_guard g(space.lock);
+    std::unique_lock g(space.lock);
     long r = raw(__NR_mprotect, hp(addr), size, prot & ~PROT_EXEC);
-    if (r == 0) space.protect(addr, addr + size, prot);
-    if (r == 0 && (prot & PROT_EXEC)) invalidate_all(addr, size);
-    return r;
+    if (r != 0) return r;
+    // Code translated from these pages is stale once they may have been
+    // written: when they were executable before (W^X JITs flip RX -> RW ->
+    // RX, and write in between).
+    bool had_code = space.any_exec(addr, addr + size);
+    space.forget_code(addr, addr + size);
+    space.protect(addr, addr + size, prot);
+    g.unlock();
+    if (had_code) invalidate_all(addr, size);
+    return 0;
 }
 
 long sys_mremap(uint32_t old, uint32_t old_len, uint32_t new_len, int flags, uint32_t new_addr) {
@@ -154,6 +261,7 @@ long sys_mremap(uint32_t old, uint32_t old_len, uint32_t new_len, int flags, uin
     --it;
     if (old >= it->second.end) return -EFAULT;
     prot = it->second.prot;
+    if (nsz > osz && !space.fits(nsz - osz)) return -ENOMEM;  // RLIMIT_AS
     uint32_t to;
     if (flags & MREMAP_FIXED) {
         if (new_addr & (PAGE - 1)) return -EINVAL;
@@ -192,9 +300,14 @@ long sys_mremap(uint32_t old, uint32_t old_len, uint32_t new_len, int flags, uin
     } else if (nsz < osz) {
         space.remove(old + nsz, old + osz);
     }
+    space.forget_code(old, old + osz);
+    space.forget_code(to, to + nsz);
+    // Pages move with their host protection: a write-protected code page
+    // (card Y10) must be writable again where the guest may write.
+    if (prot & PROT_WRITE) raw(__NR_mprotect, hp(to), nsz, prot & ~PROT_EXEC);
     space.add(to, to + nsz, prot);
     g.unlock();
-    invalidate_all(old, osz);
+    if (prot & PROT_EXEC) invalidate_all(old, osz);
     return to;
 }
 
@@ -203,7 +316,7 @@ long sys_brk(uint32_t want) {
     if (want <= space.brk_start) return space.brk_cur;
     uint32_t old_top = page_up(space.brk_cur), new_top = page_up(want);
     if (new_top > old_top) {
-        if (!space.is_free(old_top, new_top)) return space.brk_cur;
+        if (!space.is_free(old_top, new_top) || !space.fits(new_top - old_top)) return space.brk_cur;
         long r = raw(__NR_mmap, hp(old_top), new_top - old_top, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0);
         if (r < 0 && r > -4096) return space.brk_cur;

@@ -296,15 +296,16 @@ pub unsafe fn execve(
     };
     let fd = state_memfd(g.bytes(), &creds)?;
     let word = core::mem::size_of::<usize>();
-    let mut arena =
-        match Arena::new((argc + 3 * depth + 9) * word + 4 * (PATH_MAX + 64) + depth * 2 * HDR) {
-            Ok(a) => a,
-            Err(e) => {
-                // SAFETY: closing our own fd.
-                unsafe { sys!(nr::CLOSE, fd) };
-                return Err(e);
-            }
-        };
+    let mut arena = match Arena::new(
+        (argc + 3 * depth + 11) * word + 4 * (PATH_MAX + 64) + 64 + depth * 2 * HDR,
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            // SAFETY: closing our own fd.
+            unsafe { sys!(nr::CLOSE, fd) };
+            return Err(e);
+        }
+    };
 
     let mut d = [0u8; 20];
     let loader_c = arena.cstr(&[loader]);
@@ -314,7 +315,28 @@ pub unsafe fn execve(
     } else {
         core::ptr::null()
     };
-    let new_argv = arena.alloc((argc + 2 * depth + 5) * word) as *mut *const u8;
+    // From a 64-bit process, nb-a32 gets the container's seccomp program,
+    // which the 32-bit loader does not install again (card Y8: the 7.1
+    // zygote's unshare reached the kernel). An nb-a32 starting nb-a32
+    // passes its own copy.
+    #[cfg(not(target_arch = "arm"))]
+    let filter_fd = if via_a32 {
+        crate::trap::filter_memfd()
+    } else {
+        -1
+    };
+    #[cfg(target_arch = "arm")]
+    let filter_fd: isize = -1;
+    let mut d2 = [0u8; 20];
+    let (opt_c, filter_c) = if filter_fd >= 0 {
+        (
+            arena.cstr(&[b"--filter"]),
+            arena.cstr(&[fmt_dec(filter_fd as u64, &mut d2)]),
+        )
+    } else {
+        (core::ptr::null(), core::ptr::null())
+    };
+    let new_argv = arena.alloc((argc + 2 * depth + 7) * word) as *mut *const u8;
     let mut i = 0;
     let mut put = |v: *const u8| {
         // SAFETY: the array was sized for every entry written below.
@@ -323,6 +345,10 @@ pub unsafe fn execve(
     };
     if via_a32 {
         put(a32_c);
+        if filter_fd >= 0 {
+            put(opt_c);
+            put(filter_c);
+        }
     }
     put(loader_c);
     put(spec_c);
@@ -357,8 +383,13 @@ pub unsafe fn execve(
     // SAFETY: program path, argv and envp are valid NUL-terminated arrays.
     let r = unsafe { sys!(nr::EXECVE, program, new_argv, envp) };
     // Only reached on failure.
-    // SAFETY: closing our own fd.
-    unsafe { sys!(nr::CLOSE, fd) };
+    // SAFETY: closing our own fds.
+    unsafe {
+        sys!(nr::CLOSE, fd);
+        if filter_fd >= 0 {
+            sys!(nr::CLOSE, filter_fd);
+        }
+    }
     arena.free();
     Err(r)
 }

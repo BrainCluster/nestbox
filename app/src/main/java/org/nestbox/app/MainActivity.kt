@@ -208,6 +208,7 @@ class MainActivity : ComponentActivity() {
                             checkProblem = checkProblem,
                             hostScreen = Library.Screen.host(this@MainActivity),
                             host32Bit = Vm.host32Bit,
+                            canTranslate32 = Vm.canTranslate32(this@MainActivity),
                             updateChecking = updateChecking,
                             update = update,
                             lastScreens = lastScreens,

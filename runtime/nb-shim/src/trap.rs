@@ -487,9 +487,8 @@ struct SockFprog {
     filter: *const SockFilter,
 }
 
-/// Installs the container's seccomp filter. Called once per container; the
-/// filter is inherited through fork and exec.
-pub fn install_filter() -> isize {
+/// The container's seccomp program (both architectures' rules); its length.
+fn build_filter(prog: &mut [SockFilter; 1024]) -> Option<usize> {
     let specs = [
         ArchSpec {
             audit_arch: AUDIT_ARCH_AARCH64,
@@ -510,8 +509,40 @@ pub fn install_filter() -> isize {
             conds: CONDS_A32,
         },
     ];
+    bpf::build(&specs, prog)
+}
+
+/// The container's seccomp program in a memfd (not close-on-exec), for
+/// `nb-a32 --filter FD` (card Y8): nb-a32 runs it on each of its guest's
+/// syscalls, as the kernel would on a phone with AArch32. A 64-bit process
+/// that starts a 32-bit one under nb-a32 hands it over this way; nb-a32
+/// itself does when it starts another nb-a32.
+#[cfg(not(target_arch = "arm"))]
+pub fn filter_memfd() -> isize {
     let mut prog = [SockFilter::default(); 1024];
-    let Some(len) = bpf::build(&specs, &mut prog) else {
+    let Some(len) = build_filter(&mut prog) else {
+        return -(ENOMEM as isize);
+    };
+    let bytes = len * core::mem::size_of::<SockFilter>();
+    // SAFETY: plain syscalls on our own memory.
+    unsafe {
+        let fd = sys!(nr::MEMFD_CREATE, c"nb-a32-filter".as_ptr(), 0);
+        if fd < 0 {
+            return fd;
+        }
+        if sys!(nr::WRITE, fd, prog.as_ptr(), bytes) != bytes as isize {
+            sys!(nr::CLOSE, fd);
+            return -(EIO as isize);
+        }
+        fd
+    }
+}
+
+/// Installs the container's seccomp filter. Called once per container; the
+/// filter is inherited through fork and exec.
+pub fn install_filter() -> isize {
+    let mut prog = [SockFilter::default(); 1024];
+    let Some(len) = build_filter(&mut prog) else {
         return -(ENOMEM as isize);
     };
     let fprog = SockFprog {

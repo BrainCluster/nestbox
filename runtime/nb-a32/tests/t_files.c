@@ -163,5 +163,15 @@ int main(int argc, char** argv) {
     }
     if (maps) fclose(maps);
     CHECK("/proc/self/maps has the stack", has_stack && lines > 3);
+
+    // RLIMIT_AS, as 7.1's mediaextractor sets it (under nb-a32 it is kept
+    // for the guest's mappings; nb-a32 itself is not limited).
+    struct rlimit as = {256u << 20, 256u << 20}, back;
+    CHECK("setrlimit(RLIMIT_AS)", setrlimit(RLIMIT_AS, &as) == 0);
+    CHECK("getrlimit(RLIMIT_AS)", getrlimit(RLIMIT_AS, &back) == 0 && back.rlim_cur == (256u << 20));
+    void* big = mmap(NULL, 512u << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK("a mapping over the limit fails", big == MAP_FAILED && errno == ENOMEM);
+    void* small = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK("a small one works", small != MAP_FAILED);
     return 0;
 }

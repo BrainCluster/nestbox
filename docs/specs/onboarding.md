@@ -26,7 +26,10 @@ work.
 | Phantom-process limit | Android ≤ 11, or limit ≥ 256, or child process restrictions off | | limit < 256 (unset means 32) | root, Shizuku, or adb commands |
 | Battery optimisation | app exempt | not exempt | | the system's exemption dialog |
 
-32-bit ABIs are not required: the Android 7.1 guest image is 64-bit only.
+32-bit ABIs are not required: the Android 7.1 guest image is 64-bit only,
+and on 64-bit-only phones `nb-a32` runs the 32-bit code of other systems
+(arm32-translation.md, card Y7). The ABI check passes there and says that
+32-bit code runs translated, slower.
 Spike S4 explains the phantom-process limit: a guest has 40 to 80
 processes, and the limit counts every app's.
 
