@@ -272,6 +272,13 @@ pub unsafe fn execve(
     if loader.is_empty() {
         return Err(err(ENOEXEC));
     }
+    // A 32-bit program on a phone without AArch32 (or with translation
+    // forced) runs under nb-a32, the 32-bit loader its first argument
+    // (arm32-translation.md section 3.6).
+    let via_a32 = !is64 && s.translate32 != 0;
+    if via_a32 && s.a32.as_bytes().is_empty() {
+        return Err(err(ENOEXEC));
+    }
 
     // Count the original arguments.
     let mut argc = 0usize;
@@ -290,7 +297,7 @@ pub unsafe fn execve(
     let fd = state_memfd(g.bytes(), &creds)?;
     let word = core::mem::size_of::<usize>();
     let mut arena =
-        match Arena::new((argc + 3 * depth + 8) * word + 3 * (PATH_MAX + 64) + depth * 2 * HDR) {
+        match Arena::new((argc + 3 * depth + 9) * word + 4 * (PATH_MAX + 64) + depth * 2 * HDR) {
             Ok(a) => a,
             Err(e) => {
                 // SAFETY: closing our own fd.
@@ -302,13 +309,21 @@ pub unsafe fn execve(
     let mut d = [0u8; 20];
     let loader_c = arena.cstr(&[loader]);
     let spec_c = arena.cstr(&[fmt_dec(fd as u64, &mut d), b":", g.bytes()]);
-    let new_argv = arena.alloc((argc + 2 * depth + 4) * word) as *mut *const u8;
+    let a32_c = if via_a32 {
+        arena.cstr(&[s.a32.as_bytes()])
+    } else {
+        core::ptr::null()
+    };
+    let new_argv = arena.alloc((argc + 2 * depth + 5) * word) as *mut *const u8;
     let mut i = 0;
     let mut put = |v: *const u8| {
         // SAFETY: the array was sized for every entry written below.
         unsafe { *new_argv.add(i) = v };
         i += 1;
     };
+    if via_a32 {
+        put(a32_c);
+    }
     put(loader_c);
     put(spec_c);
     if depth == 0 {
@@ -338,8 +353,9 @@ pub unsafe fn execve(
     }
     put(core::ptr::null());
 
-    // SAFETY: loader path, argv and envp are valid NUL-terminated arrays.
-    let r = unsafe { sys!(nr::EXECVE, loader_c, new_argv, envp) };
+    let program = if via_a32 { a32_c } else { loader_c };
+    // SAFETY: program path, argv and envp are valid NUL-terminated arrays.
+    let r = unsafe { sys!(nr::EXECVE, program, new_argv, envp) };
     // Only reached on failure.
     // SAFETY: closing our own fd.
     unsafe { sys!(nr::CLOSE, fd) };

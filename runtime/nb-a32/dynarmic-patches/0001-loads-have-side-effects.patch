@@ -1,0 +1,14 @@
+diff --git a/src/dynarmic/ir/microinstruction.cpp b/src/dynarmic/ir/microinstruction.cpp
+index 50af036d..841e0a91 100644
+--- a/src/dynarmic/ir/microinstruction.cpp
++++ b/src/dynarmic/ir/microinstruction.cpp
+@@ -556,6 +556,9 @@ bool Inst::MayHaveSideEffects() const {
+         || WritesToFPSR()
+         || AltersExclusiveState()
+         || IsMemoryWrite()
++        // A load can fault, and a guest may rely on that fault even when it
++        // drops the value (Android's ART probes its stack this way).
++        || IsMemoryRead()
+         || IsCoprocessorInstruction();
+ }
+ 

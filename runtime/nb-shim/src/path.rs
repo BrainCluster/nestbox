@@ -129,7 +129,10 @@ pub fn to_guest(st: &ProcState, host: &[u8], out: &mut [u8]) -> Result<usize, i3
         let b = &st.bindings[i];
         return concat(b.guest.as_bytes(), &host[b.host.len as usize..], out);
     }
-    if host == st.loader64.as_bytes() || host == st.loader32.as_bytes() {
+    if host == st.loader64.as_bytes()
+        || host == st.loader32.as_bytes()
+        || (!st.a32.as_bytes().is_empty() && host == st.a32.as_bytes())
+    {
         return concat(st.exe.as_bytes(), b"", out);
     }
     concat(host, b"", out)

@@ -1,0 +1,457 @@
+// Guest threads, fork and exec (spec section 3.6), and the JIT's callbacks.
+#include "a32.h"
+
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace a32 {
+
+thread_local Thread* self = nullptr;
+
+namespace {
+
+constexpr size_t MAX_THREADS = 512;
+
+struct Process {
+    std::mutex lock;
+    std::vector<Thread*> threads;
+    std::vector<size_t> free_cpus;
+    Dynarmic::ExclusiveMonitor monitor{MAX_THREADS};
+    Process() {
+        for (size_t i = MAX_THREADS; i-- > 0;) free_cpus.push_back(i);
+    }
+};
+Process& proc() {
+    static Process* p = new Process;  // never destroyed: threads outlive main
+    return *p;
+}
+
+class Cp15 final : public Dynarmic::A32::Coprocessor {
+    using Reg = Dynarmic::A32::CoprocReg;
+    Thread* t;
+    static uint64_t nop(void*, uint32_t, uint32_t) { return 0; }
+    static uint64_t counter(void*, uint32_t, uint32_t) {
+        uint64_t v;
+        asm volatile("mrs %0, cntvct_el0" : "=r"(v));
+        return v;
+    }
+
+public:
+    explicit Cp15(Thread* thread) : t(thread) {}
+    std::optional<Callback> CompileInternalOperation(bool, unsigned, Reg, Reg, Reg, unsigned) override { return std::nullopt; }
+    CallbackOrAccessOneWord CompileSendOneWord(bool two, unsigned opc1, Reg n, Reg m, unsigned opc2) override {
+        if (two || opc1 != 0) return std::monostate{};
+        // ARMv6 barriers (c7): DSB, DMB, ISB. Translated code orders memory
+        // as the guest's would.
+        if (n == Reg::C7 && ((m == Reg::C10 && (opc2 == 4 || opc2 == 5)) || (m == Reg::C5 && opc2 == 4)))
+            return Callback{&nop, std::nullopt};
+        if (n == Reg::C13 && m == Reg::C0 && opc2 == 2) return &t->tpidrurw;
+        return std::monostate{};
+    }
+    CallbackOrAccessTwoWords CompileSendTwoWords(bool, unsigned, Reg) override { return std::monostate{}; }
+    CallbackOrAccessOneWord CompileGetOneWord(bool two, unsigned opc1, Reg n, Reg m, unsigned opc2) override {
+        if (two || opc1 != 0 || n != Reg::C13 || m != Reg::C0) return std::monostate{};
+        if (opc2 == 3) return &t->tpidruro;
+        if (opc2 == 2) return &t->tpidrurw;
+        return std::monostate{};
+    }
+    CallbackOrAccessTwoWords CompileGetTwoWords(bool two, unsigned opc, Reg m) override {
+        if (!two && (opc == 0 || opc == 1) && m == Reg::C14) return Callback{&counter, std::nullopt};
+        return std::monostate{};
+    }
+    std::optional<Callback> CompileLoadWords(bool, bool, Reg, std::optional<uint8_t>) override { return std::nullopt; }
+    std::optional<Callback> CompileStoreWords(bool, bool, Reg, std::optional<uint8_t>) override { return std::nullopt; }
+};
+
+}  // namespace
+
+void process_lock() { proc().lock.lock(); }
+void process_unlock() { proc().lock.unlock(); }
+
+void for_each_thread(void (*f)(Thread*, void*), void* arg) {
+    std::lock_guard g(proc().lock);
+    for (Thread* t : proc().threads) f(t, arg);
+}
+
+// ---------------------------------------------------------------------------
+// Memory callbacks: reached when translated code's direct access faulted
+// (Dynarmic then recompiles the block to call these), so they check what
+// the guest may touch and turn the rest into a precise SIGSEGV.
+
+void Env::fault(uint32_t addr, bool write) {
+    bool mapped;
+    {
+        std::lock_guard g(space.lock);
+        auto it = space.regions.upper_bound(addr);
+        mapped = it != space.regions.begin() && addr < std::prev(it)->second.end;
+    }
+    t->fault_sig = SIGSEGV;
+    t->fault_code = mapped ? 2 /* SEGV_ACCERR */ : 1 /* SEGV_MAPERR */;
+    t->fault_addr = addr;
+    t->fault_write = write;
+    t->jit->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+}
+
+template<typename T> T Env::load(uint32_t a) {
+    if (!space.allows(a, sizeof(T), PROT_READ)) {
+        fault(a, false);
+        return 0;
+    }
+    T v;
+    memcpy(&v, g2h(a), sizeof v);
+    return v;
+}
+template<typename T> void Env::store(uint32_t a, T v) {
+    if (!space.allows(a, sizeof(T), PROT_WRITE)) {
+        fault(a, true);
+        return;
+    }
+    memcpy(g2h(a), &v, sizeof v);
+}
+template<typename T> bool Env::cas(uint32_t a, T v, T expected) {
+    if (!space.allows(a, sizeof(T), PROT_WRITE)) {
+        fault(a, true);
+        return false;
+    }
+    return __atomic_compare_exchange_n(reinterpret_cast<T*>(g2h(a)), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+std::optional<uint32_t> Env::MemoryReadCode(uint32_t a) {
+    if (!space.allows(a, 4, PROT_READ)) return std::nullopt;
+    return rd<uint32_t>(a);
+}
+uint8_t Env::MemoryRead8(uint32_t a) { return load<uint8_t>(a); }
+uint16_t Env::MemoryRead16(uint32_t a) { return load<uint16_t>(a); }
+uint32_t Env::MemoryRead32(uint32_t a) { return load<uint32_t>(a); }
+uint64_t Env::MemoryRead64(uint32_t a) { return load<uint64_t>(a); }
+void Env::MemoryWrite8(uint32_t a, uint8_t v) { store(a, v); }
+void Env::MemoryWrite16(uint32_t a, uint16_t v) { store(a, v); }
+void Env::MemoryWrite32(uint32_t a, uint32_t v) { store(a, v); }
+void Env::MemoryWrite64(uint32_t a, uint64_t v) { store(a, v); }
+bool Env::MemoryWriteExclusive8(uint32_t a, uint8_t v, uint8_t e) { return cas(a, v, e); }
+bool Env::MemoryWriteExclusive16(uint32_t a, uint16_t v, uint16_t e) { return cas(a, v, e); }
+bool Env::MemoryWriteExclusive32(uint32_t a, uint32_t v, uint32_t e) { return cas(a, v, e); }
+bool Env::MemoryWriteExclusive64(uint32_t a, uint64_t v, uint64_t e) { return cas(a, v, e); }
+
+void Env::InterpreterFallback(uint32_t pc, size_t n) {
+    logf("no translation for %zu instruction(s) at %#x\n", n, pc);
+    t->fault_sig = SIGILL;
+    t->fault_code = 1;  // ILL_ILLOPC
+    t->fault_addr = pc;
+    t->fault_pc = pc;
+    t->fault_pc_valid = true;
+    t->jit->HaltExecution(HALT_FAULT);
+}
+
+void Env::CallSVC(uint32_t s) {
+    swi = s;
+    t->jit->HaltExecution(HALT_SVC);
+}
+
+void Env::ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) {
+    using E = Dynarmic::A32::Exception;
+    switch (e) {
+    case E::Breakpoint:
+        t->fault_sig = SIGTRAP;
+        t->fault_code = 1;  // TRAP_BRKPT
+        break;
+    case E::NoExecuteFault:
+        t->fault_sig = SIGSEGV;
+        t->fault_code = 1;
+        break;
+    case E::UndefinedInstruction:
+    case E::UnpredictableInstruction:
+    case E::DecodeError:
+        t->fault_sig = SIGILL;
+        t->fault_code = 1;  // ILL_ILLOPC
+        break;
+    default:
+        return;  // hints (yield, wfe, sev, preload): nothing to do
+    }
+    t->fault_addr = pc;
+    t->fault_pc = pc;
+    t->fault_pc_valid = true;
+    t->jit->HaltExecution(HALT_FAULT);
+}
+
+// ---------------------------------------------------------------------------
+
+Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Thread* parent) {
+    auto* t = new Thread;
+    t->env.t = t;
+    t->cp15 = std::make_shared<Cp15>(t);
+    {
+        std::lock_guard g(proc().lock);
+        if (proc().free_cpus.empty()) die("more than %zu threads", MAX_THREADS);
+        t->cpu = proc().free_cpus.back();
+        proc().free_cpus.pop_back();
+    }
+    Dynarmic::A32::UserConfig cfg;
+    cfg.callbacks = &t->env;
+    cfg.processor_id = t->cpu;
+    cfg.global_monitor = &proc().monitor;
+    cfg.fastmem_pointer = ARENA;
+    cfg.fastmem_exclusive_access = true;
+    cfg.coprocessors[15] = t->cp15;
+    cfg.enable_cycle_counting = false;
+    cfg.check_halt_on_memory_access = true;  // precise faults (spec 3.5)
+    cfg.code_cache_size = 32u << 20;
+    t->jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
+    t->jit->Regs() = regs;
+    t->jit->SetCpsr(cpsr);
+    if (parent) {
+        t->jit->ExtRegs() = parent->jit->ExtRegs();
+        t->jit->SetFpscr(parent->jit->Fpscr());
+        t->tpidruro = parent->tpidruro;
+        t->tpidrurw = parent->tpidrurw;
+        t->mask = parent->mask;
+    }
+    std::lock_guard g(proc().lock);
+    proc().threads.push_back(t);
+    return t;
+}
+
+[[noreturn]] void run(Thread* t) {
+    self = t;
+    using Dynarmic::Has;
+    for (;;) {
+        if (t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred) deliver_pending();
+        Dynarmic::HaltReason hr = t->jit->Run();
+        if (Has(hr, Dynarmic::HaltReason::MemoryAbort)) t->jit->ClearHalt(Dynarmic::HaltReason::MemoryAbort);
+        if (Has(hr, HALT_FAULT)) t->jit->ClearHalt(HALT_FAULT);
+        if (Has(hr, HALT_SIGNAL)) t->jit->ClearHalt(HALT_SIGNAL);
+        if (Has(hr, HALT_SVC)) {
+            t->jit->ClearHalt(HALT_SVC);
+            if (!t->fault_sig) do_syscall(t);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The robust futex list (kernel/futex/core.c, exit_robust_list), in the
+// guest's 32-bit layout: { next, futex_offset, list_op_pending }.
+
+namespace {
+
+void wake_robust(uint32_t futex, int tid) {
+    if (!space.allows(futex, 4, PROT_READ | PROT_WRITE)) return;
+    auto* p = static_cast<uint32_t*>(g2h(futex));
+    uint32_t v = __atomic_load_n(p, __ATOMIC_SEQ_CST);
+    for (;;) {
+        if ((v & FUTEX_TID_MASK) != uint32_t(tid)) return;
+        uint32_t nv = (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+        if (__atomic_compare_exchange_n(p, &v, nv, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;
+    }
+    if (v & FUTEX_WAITERS) raw(__NR_futex, reinterpret_cast<long>(p), FUTEX_WAKE, 1);
+}
+
+void exit_robust_list(Thread* t) {
+    uint32_t head = t->robust_list;
+    if (!head || !space.allows(head, 12, PROT_READ)) return;
+    int32_t off = rd<int32_t>(head + 4);
+    uint32_t pending = rd<uint32_t>(head + 8);
+    uint32_t entry = rd<uint32_t>(head);
+    for (int n = 0; entry != head && n < 2048; n++) {
+        uint32_t next = space.allows(entry & ~1u, 4, PROT_READ) ? rd<uint32_t>(entry & ~1u) : head;
+        if (entry != pending) wake_robust((entry & ~1u) + off, t->tid);
+        entry = next;
+    }
+    if (pending) wake_robust((pending & ~1u) + off, t->tid);
+}
+
+}  // namespace
+
+[[noreturn]] void thread_exit(int code) {
+    Thread* t = self;
+    exit_robust_list(t);
+    {
+        std::lock_guard g(proc().lock);
+        auto& v = proc().threads;
+        v.erase(std::remove(v.begin(), v.end(), t), v.end());
+        bool last = v.empty();
+        proc().free_cpus.push_back(t->cpu);
+        if (last) raw(__NR_exit_group, code);
+    }
+    if (t->clear_tid && space.allows(t->clear_tid, 4, PROT_WRITE)) {
+        __atomic_store_n(static_cast<uint32_t*>(g2h(t->clear_tid)), 0, __ATOMIC_SEQ_CST);
+        raw(__NR_futex, hp(t->clear_tid), FUTEX_WAKE, 1);
+    }
+    // The Jit is left alive: this host thread is still inside code that
+    // belongs to it until pthread_exit. One per exited thread; ART keeps
+    // its threads.
+    pthread_exit(nullptr);
+}
+
+namespace {
+
+struct Start {
+    Thread* t;
+    uint32_t flags, ptid, ctid;
+    sem_t ready;
+};
+
+void* thread_main(void* arg) {
+    auto* s = static_cast<Start*>(arg);
+    Thread* t = s->t;
+    self = t;
+    t->tid = static_cast<int>(raw(__NR_gettid));
+    if (s->flags & CLONE_PARENT_SETTID) wr<uint32_t>(s->ptid, t->tid);
+    if (s->flags & CLONE_CHILD_SETTID) wr<uint32_t>(s->ctid, t->tid);
+    if (s->flags & CLONE_CHILD_CLEARTID) t->clear_tid = s->ctid;
+    apply_mask(t->mask);
+    sem_post(&s->ready);
+    run(t);
+}
+
+}  // namespace
+
+long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint32_t ctid) {
+    Thread* parent = self;
+    if (!(flags & CLONE_VM) || (flags & CLONE_VFORK)) {
+        long pid = sys_fork(flags & CLONE_VFORK);
+        if (pid == 0) {
+            if (stack) parent->jit->Regs()[13] = stack;
+            if (flags & CLONE_SETTLS) parent->tpidruro = tls;
+            if (flags & CLONE_CHILD_SETTID) wr<uint32_t>(ctid, parent->tid);
+            if (flags & CLONE_CHILD_CLEARTID) parent->clear_tid = ctid;
+        } else if (pid > 0 && (flags & CLONE_PARENT_SETTID)) {
+            wr<uint32_t>(ptid, pid);
+        }
+        return pid;
+    }
+    auto regs = parent->jit->Regs();
+    regs[0] = 0;
+    if (stack) regs[13] = stack;
+    Thread* t = new_thread(regs, parent->jit->Cpsr(), parent);
+    if (flags & CLONE_SETTLS) t->tpidruro = tls;
+    // A new thread does not inherit the alternate signal stack.
+    t->altstack = GuestAltStack{};
+    Start s{t, flags, ptid, ctid, {}};
+    sem_init(&s.ready, 0, 0);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 1u << 20);
+    pthread_t th;
+    int err = pthread_create(&th, &attr, thread_main, &s);
+    pthread_attr_destroy(&attr);
+    if (err) {
+        std::lock_guard g(proc().lock);
+        auto& v = proc().threads;
+        v.erase(std::remove(v.begin(), v.end(), t), v.end());
+        proc().free_cpus.push_back(t->cpu);
+        return -err;
+    }
+    while (sem_wait(&s.ready) != 0) {
+    }
+    sem_destroy(&s.ready);
+    return t->tid;
+}
+
+long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
+    // Hold nb-a32's locks across fork so that the child finds none taken by
+    // a thread it does not have.
+    process_lock();
+    space.lock.lock();
+    pid_t pid = fork();
+    space.lock.unlock();
+    process_unlock();
+    if (pid < 0) return -errno;
+    if (pid == 0) {
+        Thread* t = self;
+        t->tid = static_cast<int>(raw(__NR_gettid));
+        std::lock_guard g(proc().lock);
+        proc().threads.assign(1, t);
+        proc().free_cpus.clear();
+        for (size_t i = MAX_THREADS; i-- > 0;)
+            if (i != t->cpu) proc().free_cpus.push_back(i);
+    }
+    return pid;
+}
+
+// ---------------------------------------------------------------------------
+// execve: the shim chooses what to run (its exec rules pick nb-a32 for
+// 32-bit programs on translating hosts). When the next program is nb-a32
+// again, it gets the guest's filter in a memfd (spec section 3.1). With
+// --root (tests, no shim), a 32-bit program is started under nb-a32 here.
+
+namespace {
+
+std::vector<std::string> guest_strings(uint32_t arr) {
+    std::vector<std::string> v;
+    for (uint32_t i = 0; arr; i++) {
+        uint32_t p = rd<uint32_t>(arr + 4 * i);
+        if (!p) break;
+        v.emplace_back(static_cast<const char*>(g2h(p)));
+    }
+    return v;
+}
+
+bool is_elf32(const std::string& path) {
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    unsigned char h[5] = {};
+    bool r = read(fd, h, 5) == 5 && memcmp(h, ELFMAG, SELFMAG) == 0 && h[EI_CLASS] == ELFCLASS32;
+    close(fd);
+    return r;
+}
+
+}  // namespace
+
+long sys_execve(uint32_t path, uint32_t argv, uint32_t envp) {
+    std::string p = host_path(path);
+    std::vector<std::string> args = guest_strings(argv), env = guest_strings(envp);
+    char real[4096];
+    bool to_self = realpath(p.c_str(), real) && self_exe == real;
+    std::vector<std::string> host_args;
+    int filter_fd = -1;
+    if (!to_self && is_elf32(p)) {
+        // A 32-bit program directly (tests, no shim; in a container the
+        // shim's exec rules choose nb-a32 themselves): run it under nb-a32.
+        host_args = {self_exe};
+        if (!root.empty()) {
+            host_args.push_back("--root");
+            host_args.push_back(root);
+        }
+        if (root_owner) host_args.push_back("--root-owner");
+        filter_fd = filter_fd_for_exec();
+        if (filter_fd >= 0) {
+            host_args.push_back("--filter");
+            host_args.push_back(std::to_string(filter_fd));
+        }
+        host_args.push_back("--exe");
+        host_args.push_back(static_cast<const char*>(g2h(path)));
+        host_args.insert(host_args.end(), args.begin(), args.end());
+        p = self_exe;
+    } else if (to_self) {
+        filter_fd = filter_fd_for_exec();
+        host_args.push_back(args.empty() ? self_exe : args[0]);
+        if (filter_fd >= 0) {
+            host_args.push_back("--filter");
+            host_args.push_back(std::to_string(filter_fd));
+        }
+        host_args.insert(host_args.end(), args.begin() + (args.empty() ? 0 : 1), args.end());
+    } else {
+        host_args = args;
+    }
+    std::vector<char*> av, ev;
+    for (auto& s : host_args) av.push_back(s.data());
+    av.push_back(nullptr);
+    for (auto& s : env) ev.push_back(s.data());
+    ev.push_back(nullptr);
+    long r = raw(__NR_execve, reinterpret_cast<long>(p.c_str()), reinterpret_cast<long>(av.data()),
+                 reinterpret_cast<long>(ev.data()));
+    if (filter_fd >= 0) close(filter_fd);
+    return r;
+}
+
+}  // namespace a32

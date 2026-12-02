@@ -27,6 +27,11 @@ pub const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
 pub const ZONE_BASE_ARM64: u64 = 0x20_0000_0000;
 pub const ZONE_BASE_ARM: u64 = 0xBF00_0000;
 pub const ZONE_SIZE: u64 = 0x100_0000;
+/// `nb-a32`, the 64-bit program that runs 32-bit guests on phones without
+/// AArch32 (arm32-translation.md section 3.7): its link base and zone.
+/// The 64-bit side of the filter never traps syscalls made from it.
+pub const ZONE_BASE_A32: u64 = 0x30_0000_0000;
+pub const ZONE_SIZE_A32: u64 = 0x400_0000;
 
 #[cfg(target_arch = "arm")]
 pub const ZONE_BASE: usize = ZONE_BASE_ARM as usize;
@@ -115,8 +120,8 @@ pub mod errno {
 // ---------------------------------------------------------------------------
 
 pub const STATE_MAGIC: u32 = 0x4E42_5354; // "NBST"
-/// 2: `display` (card K8).
-pub const STATE_VERSION: u32 = 3;
+/// 2: `display` (card K8). 4: `a32` and `translate32` (card Y1).
+pub const STATE_VERSION: u32 = 4;
 pub const MAX_BINDINGS: usize = 48;
 pub const MAX_GROUPS: usize = 64;
 
@@ -229,9 +234,15 @@ pub struct ProcState {
     pub links: ShortPath,
     pub loader64: ShortPath,
     pub loader32: ShortPath,
+    /// Host path of `nb-a32` (card Y1); empty where it is not packaged.
+    pub a32: ShortPath,
     pub sock_dir: ShortPath,
     pub init_pid: i32,
     pub profile: u32,
+    /// 1: 32-bit guest programs run under `nb-a32` (the phone has no
+    /// AArch32, or the virtual phone's setting forces it; card Y7).
+    pub translate32: u32,
+    pub _pad0: u32,
     /// The guest's screen (card K8); all zero in a state from before it,
     /// which `Display::or_default` reads as the old fixed mode.
     pub display: devipc::Display,

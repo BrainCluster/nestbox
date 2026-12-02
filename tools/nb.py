@@ -202,7 +202,45 @@ def build_runtime() -> None:
     for abi in ABIS:
         for name, path in built_programs(abi).items():
             shutil.copyfile(path, JNILIBS / lib_name(name, abi))
+    shutil.copyfile(build_a32(), JNILIBS / "libnb_a32.so")
     print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
+
+
+A32_DIR = RUNTIME / "nb-a32"
+
+
+def build_a32() -> Path:
+    """nb-a32 (cards Y0-Y10, docs/specs/arm32-translation.md): C++ with
+    Dynarmic, built with the SDK's CMake and the NDK, stripped. Source paths
+    are mapped to fixed ones, as for the Rust programs (card R8)."""
+    dyn = A32_DIR / "third_party" / "dynarmic"
+    if not (dyn / "CMakeLists.txt").exists():
+        die("nb-a32's submodules are missing: git submodule update --init")
+    # Nestbox's changes to Dynarmic, applied to the pinned checkout once.
+    for patch in sorted((A32_DIR / "dynarmic-patches").glob("*.patch")):
+        applied = subprocess.run(["git", "-C", str(dyn), "apply", "--reverse", "--check", str(patch)],
+                                 capture_output=True).returncode == 0
+        if not applied:
+            run(["git", "-C", str(dyn), "apply", str(patch)], cwd=ROOT)
+    exe = ".exe" if os.name == "nt" else ""
+    cmake_bin = sdk_root() / "cmake" / "3.31.6" / "bin"
+    ndk = ndk_root()
+    out = ROOT / "build" / "a32-cmake"
+    prefix_map = f"-ffile-prefix-map={ROOT}=/nestbox"
+    if not (out / "build.ninja").exists():
+        run([str(cmake_bin / f"cmake{exe}"), "-S", str(A32_DIR), "-B", str(out), "-G", "Ninja",
+             f"-DCMAKE_MAKE_PROGRAM={cmake_bin / f'ninja{exe}'}",
+             f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build' / 'cmake' / 'android.toolchain.cmake'}",
+             "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{NDK_API}", "-DANDROID_STL=c++_static",
+             "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_CXX_FLAGS={prefix_map}", f"-DCMAKE_C_FLAGS={prefix_map}",
+             f"-DNB_DYNARMIC_DIR={A32_DIR / 'third_party' / 'dynarmic'}",
+             f"-DBoost_INCLUDE_DIR={A32_DIR / 'third_party' / 'ext-boost'}"], cwd=ROOT)
+    run([str(cmake_bin / f"cmake{exe}"), "--build", str(out), "--target", "nb-a32"], cwd=ROOT)
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    strip = ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"llvm-strip{exe}"
+    stripped = out / "nb-a32.stripped"
+    run([str(strip), "-o", str(stripped), str(out / "nb-a32")], cwd=ROOT)
+    return stripped
 
 
 def gradlew() -> str:
@@ -1259,7 +1297,59 @@ def cmd_guest_sh(_args) -> int:
                 f"-- /system/bin/sh"], check=False).returncode
 
 
+A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc"]
+A32_DEV = "/data/local/tmp/a32t"
+
+
+def cmd_a32_test(args) -> int:
+    """Card Y3 (docs/specs/arm32-translation.md section 5): 32-bit test
+    programs, each run natively and under nb-a32 (inside its zone filter)
+    on a phone with AArch32; the outputs and exit codes must match. `extra`
+    narrows it to some programs."""
+    exe = ".exe" if os.name == "nt" else ""
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    clang = ndk_root() / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"clang{exe}"
+    out = ROOT / "build" / "a32-tests"
+    out.mkdir(parents=True, exist_ok=True)
+    names = args.extra or A32_TESTS
+    for n in names:
+        run([str(clang), "--target=armv7a-linux-androideabi29", "-mthumb", "-O2", "-static", "-Wall",
+             "-o", str(out / n), str(A32_DIR / "tests" / f"{n}.c")], cwd=ROOT)
+    a32 = build_a32()
+    sh(f"rm -rf {A32_DEV}; mkdir -p {A32_DEV}")
+    adb("push", str(a32), f"{A32_DEV}/nb-a32")
+    for n in names:
+        adb("push", str(out / n), f"{A32_DEV}/{n}")
+    sh(f"chmod 755 {A32_DEV}/*")
+    all_ok = True
+    for n in names:
+        runs = {}
+        # The zone filter shows that nb-a32 makes its syscalls from its zone
+        # only; t_proc runs native programs, which that filter would kill (in
+        # a container the shim's filter allows them).
+        zone = "" if n == "t_proc" else "--seccomp "
+        for mode, prefix in (("native", ""), ("translated", f"{A32_DEV}/nb-a32 {zone}")):
+            text = sh(f"cd {A32_DEV} && rm -rf tdir && {prefix}./{n} {A32_DEV}/tdir 2>&1; echo \"exit=$?\"",
+                      check=False, timeout=args.timeout)
+            runs[mode] = text.replace("\r", "").strip().splitlines()
+        same = runs["native"] == runs["translated"]
+        fails = [ln for ln in runs["translated"] if ln.endswith(" FAIL")]
+        ok = same and not fails and runs["native"][-1:] == ["exit=0"]
+        all_ok &= ok
+        print(f"{'ok' if ok else 'not ok'} - {n} ({len(runs['native'])} lines)")
+        if not ok:
+            import difflib
+            for ln in difflib.unified_diff(runs["native"], runs["translated"], "native", "translated", lineterm=""):
+                print(f"#   {ln}")
+            for ln in fails:
+                print(f"#   translated: {ln}")
+    print(f"=== a32: {'PASS' if all_ok else 'FAIL'}")
+    return 0 if all_ok else 1
+
+
 def cmd_test(args) -> int:
+    if args.program == "a32":
+        return cmd_a32_test(args)
     modes = ["shell", "app"] if args.mode == "both" else [args.mode]
     abis = list(ABIS) if args.abi == "both" else [args.abi]
     all_ok = True

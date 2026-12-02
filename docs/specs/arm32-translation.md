@@ -121,9 +121,18 @@ So:
 - The guest's seccomp filter becomes a table in `nb-a32`: an `SVC` from
   the shim's zone (`[0xBF00_0000, 0xC000_0000)`) is made for real, after
   compat conversion. An `SVC` from anywhere else that the filter would trap
-  (`TRAPS_A32`, `CONDS_A32` in `nb-shim/src/trap.rs`, moved to `nb-abi` so
-  both use one list) is delivered to the shim as the kernel would: a
-  `SIGSYS` with `SYS_SECCOMP` and a `ucontext`. The rest is made directly.
+  is delivered to the shim as the kernel would: a `SIGSYS` with
+  `SYS_SECCOMP` and a `ucontext`. The rest is made directly.
+- **The filter itself is the shim's** (card Y1): the arm32 loader installs
+  its usual program, which covers both architectures (`install_filter`
+  builds the arm64 and the arm32 rules whatever it is compiled for).
+  `nb-a32` hands that program to the kernel, where its arm64 rules apply to
+  native 64-bit programs and to `nb-a32` itself (whose zone is a second
+  untrapped range of the arm64 rules, `ZONE_BASE_A32`), and keeps a copy
+  that it runs, as the kernel would, on every guest `SVC` (`seccomp_data`
+  with `AUDIT_ARCH_ARM`, the guest's pc and arguments). One program, the
+  kernel's exact decisions. Across `execve` the copy travels to the next
+  `nb-a32` in a memfd (the loader does not install it again).
   The libc fast path (rom-build.md section 6) works unchanged: `__nb_svc`
   finds the entry table at `0xBF40_0000` in the arena.
 
@@ -202,24 +211,37 @@ size field says "no pointer inside" pass through; others fail with
 
 ### 3.5 Signals
 
-- `nb-a32` holds every host signal. The guest's dispositions, mask and
-  alternate stack are kept by `nb-a32` (the kernel only sees the
-  translator's own).
-- **Asynchronous** (`kill`, `tgkill`, timers, `SIGCHLD`): recorded, the
-  thread's `Jit` is halted (`HaltExecution`), and at the block boundary
-  `nb-a32` builds a Linux arm32 `rt_sigframe` (`ucontext` with guest
-  registers, the VFP/NEON block, the guest mask) on the guest stack or
-  alternate stack, and runs the handler. `sigreturn`/`rt_sigreturn` restore
-  it. Blocking syscalls are interrupted with the host's own signal and
-  restarted or fail with `EINTR` by the `SA_RESTART` rules.
-- **Synchronous**: a fault in translated code (fastmem miss, `UDF`, `BKPT`,
-  alignment) halts with a memory abort or exception callback at the exact
-  guest instruction and becomes the guest's `SIGSEGV`/`SIGBUS`/`SIGILL`/
-  `SIGTRAP` with the right `si_addr`. ART's fault handler then works, and
-  so do debuggerd's crash dumps.
-- **The shim's `SIGSYS`** (section 3.1) is a synchronous signal like the
-  others, with `si_syscall`, `si_arch` (`AUDIT_ARCH_ARM`) and `si_call_addr`
-  filled as the kernel does.
+- **Mirrored onto the host** (as built in Y5): the guest's dispositions and
+  blocked mask are the host thread's. A guest `SIG_DFL` or `SIG_IGN` is the
+  host's too (with `SA_NOCLDSTOP`/`SA_NOCLDWAIT` for `SIGCHLD`), and a
+  signal the guest blocks is blocked on the host. The kernel then queues,
+  ignores, picks the receiving thread and applies default actions exactly
+  as for a native process, and `sigwait`, `rt_sigtimedwait` and `signalfd`
+  (ART's signal catcher) work unchanged. Only a signal with a guest handler
+  reaches `nb-a32`'s host handler, which queues it for the thread and halts
+  its `Jit` (`HaltExecution`).
+- **Blocking calls** go through `safe()` (QEMU's `safe_syscall`): the call
+  is not made when a guest signal waits, and a signal that arrives between
+  that check and the `svc` moves the pc to an `EINTR` return, so it is
+  never lost while the call blocks. A call interrupted only by a host
+  wake-up is made again; otherwise `SA_RESTART` and the restartable-call
+  list decide between `EINTR` and making the `SVC` again after the handler.
+- **Frames**: the arm32 `rt_sigframe` (siginfo, `ucontext` with the VFP
+  block) or the old `sigframe`, on the guest stack or alternate stack;
+  `lr` is the guest's `SA_RESTORER` or the kernel's own return code in the
+  vectors page. `sigreturn` restores registers (the Thumb bit too), VFP,
+  mask and alternate stack.
+- **Synchronous faults**: the memory callbacks check the guest's own map
+  and protections; a refused access stops translated code with the pc on
+  the instruction (Dynarmic's `check_halt_on_memory_access`, Armbat's fork)
+  and becomes `SIGSEGV` (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr`, FSR's
+  write bit), forced as the kernel forces faults. `UDF` and undefined
+  instructions become `SIGILL`, `BKPT` `SIGTRAP`. Dynarmic removed loads
+  whose value is unused, faults and all; patched (section 6).
+- **The shim's `SIGSYS`** comes from running the filter (section 3.1), with
+  `si_syscall`, `si_arch` and `si_call_addr` as the kernel fills them.
+- The host's own synchronous signals (SEGV, BUS, ILL, FPE, TRAP) stay with
+  Dynarmic and `nb-a32`; a crash in `nb-a32` itself is reported and kills.
 
 ### 3.6 Threads, fork and exec
 
@@ -243,18 +265,20 @@ size field says "no pointer inside" pass through; others fail with
 ### 3.7 Where `nb-a32` lives
 
 - **A static, non-PIE arm64 executable** (`libnb_a32.so` in
-  `nativeLibraryDir`): Rust (`no_std` + `alloc`) for the compat layer,
-  signals and memory; C++ Dynarmic with NDK static libc and libc++. The
-  guest never touches the host's TPIDR_EL0 or stack, so `nb-a32` may use a
-  host libc, unlike the shim.
+  `nativeLibraryDir`), in C++ like Dynarmic (decided after Y0: one
+  language, and the guest never touches the host's TPIDR_EL0 or stack, so
+  `nb-a32` may use the NDK's static libc and libc++, unlike the shim).
+  `nb.py build` builds it with the SDK's CMake (`build_a32`).
 - **Its own zone** at `0x30_0000_0000` (64 MiB: code, data, the
   per-thread stacks). The guest seccomp filter, inherited across exec, must
   allow syscalls from it: the filter gets a third allowed instruction
   range (SP1 section 1). Translated code itself never makes a syscall, so
   the code caches may lie anywhere.
-- The process state (SP1 section 4) gains `translate32: u32` and the host
-  path of `nb-a32`. The supervisor sets it from the app's decision
-  (section 3.8).
+- The process state (SP1 section 4, version 4) gains `translate32` and
+  `a32`, the host path of `nb-a32`. `nb-run run --translate32` sets them
+  (the boot leaves a `translate32` marker in the container, which later
+  commands follow); the app passes it from its decision (section 3.8,
+  card Y7).
 
 ### 3.8 When to translate
 
@@ -333,3 +357,52 @@ Lessons for the cards:
   has `--root-owner` and an empty area file.
 - The kernel refuses `MADV_MERGEABLE` (4.4's linker asks for it):
   harmless.
+
+## 7. Results of Y1–Y6 (2026-12-02)
+
+`nb-a32` is `runtime/nb-a32/src`: `memory.cpp` (arena, guest map with
+protections, mmap family, vectors page, `/proc/self/maps`), `elf.cpp`,
+`filter.cpp` (the shim's BPF program, run per `SVC`, carried across exec),
+`signals.cpp` (section 3.5), `thread.cpp` (threads, robust lists, fork,
+exec, the JIT's callbacks), `syscalls.cpp` (section 3.4). Dynarmic changes
+are a patch series, `runtime/nb-a32/dynarmic-patches`, applied by
+`nb.py build` to the pinned submodule.
+
+- **Differential tests** (`nb.py test a32`, card Y3): `t_files`,
+  `t_signals`, `t_threads`, `t_proc` in `runtime/nb-a32/tests`, 110
+  checks, built as static armv7 Thumb-2 programs and run natively and under
+  `nb-a32` on the F3 (the first three inside the zone filter). The
+  outputs are identical. They cover stat64/statfs64/flock64, 64-bit offsets
+  in register pairs, `readv`, `getdents64`, `utimes`, time calls, mmap,
+  `mremap`, `madvise`, `MAP_FIXED_NOREPLACE`, `brk`, `/proc/self/maps`,
+  handlers with siginfo, masks, `sa_mask`, alternate stacks,
+  `EINTR`/`SA_RESTART`, `sigsuspend`, `sigwait`, `signalfd`,
+  `SA_RESETHAND`, SIGSEGV on null/read-only/`PROT_NONE` with `siglongjmp`,
+  pthreads, TLS, contended `ldrex`/`strex`, robust lists, `pthread_kill`,
+  200 short threads, `cacheflush`, the kuser helpers, fork/`waitid`/vfork,
+  exec of 32-bit and 64-bit programs, `SCM_RIGHTS`, `SO_RCVTIMEO`,
+  poll/select/epoll, eventfd, timerfd and POSIX timers, and atomics and a
+  futex on memory shared between processes.
+- **In a container** (card Y6): with `translate32` set, the 4.4 ROM's
+  32-bit `sh` starts under `nb-a32` (the supervisor's first spawn), and the
+  translated arm32 loader and shim run it: path translation, a 32-bit
+  program through the shim's exec (under `nb-a32`), a 64-bit one (native
+  loader), pipes and subshells, `/proc/self/exe` (`tools/guest/a32.sh`).
+- Native runs unchanged: `e4` 22/22 on the 4.4 ROM, `VmJobsTest` boots
+  phones from the 7.1, 9 and 5.1 ROMs.
+
+Found on the way:
+
+- Dynarmic drops a load whose value is unused (its dead-code pass counts
+  memory reads as free of side effects), and with it the fault. ART probes
+  its stack that way. Patch 0001 makes reads side effects.
+- `lseek`: an arm64 kernel checks overflow against its 64-bit `off_t`, so a
+  32-bit caller gets the low word of a large offset, not `EOVERFLOW`.
+- `mremap` in place: the arena's own reservation has to go first; moving
+  with `MREMAP_FIXED` to the same address is `EINVAL`.
+- `__kuser_cmpxchg` has 32 bytes: it ends with a branch to the barrier
+  helper, as in the kernel.
+
+Open for Y8: `/proc/<pid>/cmdline` of translated processes shows
+`nb-a32`'s arguments (the shim strips them for its own views); ptrace;
+ART's null checks end to end.

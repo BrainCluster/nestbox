@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true  # nb-a32's Dynarmic and Boost
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
       # The pinned tools (release.md section 4): the same ones give the same APK.
       - uses: actions/setup-java@v4

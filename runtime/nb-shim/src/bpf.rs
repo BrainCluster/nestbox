@@ -59,6 +59,9 @@ pub struct ArchSpec<'a> {
     /// Syscalls made from `[zone_base, zone_base + zone_size)` are never trapped.
     pub zone_base: u64,
     pub zone_size: u32,
+    /// A second range that is never trapped either: `nb-a32`'s zone, for
+    /// the 64-bit side (card Y1, arm32-translation.md section 3.7).
+    pub extra_zone: Option<(u64, u32)>,
     pub always: &'a [u32],
     pub conds: &'a [Cond<'a>],
 }
@@ -81,7 +84,10 @@ impl Emitter<'_> {
 }
 
 fn block_len(spec: &ArchSpec) -> usize {
-    let mut n = 7 + 1; // zone check + LD nr, final RET ALLOW
+    let mut n = 6 + 1 + 1; // zone check, LD nr, final RET ALLOW
+    if spec.extra_zone.is_some() {
+        n += 6;
+    }
     n += 2 * spec.always.len();
     for c in spec.conds {
         n += match c {
@@ -93,16 +99,23 @@ fn block_len(spec: &ArchSpec) -> usize {
     n
 }
 
-fn emit_block(e: &mut Emitter, spec: &ArchSpec) {
-    let lo = spec.zone_base as u32;
-    let hi = (spec.zone_base >> 32) as u32;
-    // if ip in zone: ALLOW
+// if ip in [base, base + size): ALLOW. Six instructions.
+fn emit_zone(e: &mut Emitter, base: u64, size: u32) {
+    let lo = base as u32;
+    let hi = (base >> 32) as u32;
     e.push(LD_ABS, 0, 0, OFF_IP_HI);
     e.push(JEQ, 0, 4, hi);
     e.push(LD_ABS, 0, 0, OFF_IP_LO);
     e.push(JGE, 0, 2, lo);
-    e.push(JGE, 1, 0, lo.wrapping_add(spec.zone_size));
+    e.push(JGE, 1, 0, lo.wrapping_add(size));
     e.push(RET, 0, 0, RET_ALLOW);
+}
+
+fn emit_block(e: &mut Emitter, spec: &ArchSpec) {
+    emit_zone(e, spec.zone_base, spec.zone_size);
+    if let Some((base, size)) = spec.extra_zone {
+        emit_zone(e, base, size);
+    }
     e.push(LD_ABS, 0, 0, OFF_NR);
 
     for &nr in spec.always {
@@ -229,6 +242,7 @@ mod tests {
                 audit_arch: AUDIT_ARCH_AARCH64,
                 zone_base: ZONE_BASE_ARM64,
                 zone_size: ZONE_SIZE as u32,
+                extra_zone: None,
                 always: &[56, 79, 221],
                 conds: &[
                     Cond::ArgIn {
@@ -249,6 +263,7 @@ mod tests {
                 audit_arch: AUDIT_ARCH_ARM,
                 zone_base: ZONE_BASE_ARM,
                 zone_size: ZONE_SIZE as u32,
+                extra_zone: None,
                 always: &[5, 322],
                 conds: &[Cond::ArgNonZero { nr: 346, arg: 4 }],
             },
@@ -261,6 +276,49 @@ mod tests {
 
     fn d(arch: u32, nr: u32, ip: u64, args: [u64; 6]) -> Data {
         Data { nr, arch, ip, args }
+    }
+
+    #[test]
+    fn extra_zone_is_allowed() {
+        // Card Y1: nb-a32's zone is a second untrapped range on arm64.
+        let specs = [ArchSpec {
+            audit_arch: AUDIT_ARCH_AARCH64,
+            zone_base: ZONE_BASE_ARM64,
+            zone_size: ZONE_SIZE as u32,
+            extra_zone: Some((nb_abi::ZONE_BASE_A32, nb_abi::ZONE_SIZE_A32 as u32)),
+            always: &[56],
+            conds: &[Cond::ArgNonZero { nr: 22, arg: 4 }],
+        }];
+        let mut p = vec![SockFilter::default(); 64];
+        let n = build(&specs, &mut p).unwrap();
+        p.truncate(n);
+        let a32 = nb_abi::ZONE_BASE_A32;
+        let end = a32 + nb_abi::ZONE_SIZE_A32;
+        for (ip, want) in [
+            (a32, RET_ALLOW),
+            (end - 4, RET_ALLOW),
+            (end, RET_TRAP),
+            (a32 - 4, RET_TRAP),
+            (ZONE_BASE_ARM64 + 8, RET_ALLOW),
+            (0x55_5555_0000, RET_TRAP),
+        ] {
+            assert_eq!(
+                run(&p, &d(AUDIT_ARCH_AARCH64, 56, ip, [0; 6])),
+                want,
+                "ip {ip:#x}"
+            );
+        }
+        assert_eq!(
+            run(&p, &d(AUDIT_ARCH_AARCH64, 22, a32 + 16, [0, 0, 0, 0, 1, 0])),
+            RET_ALLOW
+        );
+        assert_eq!(
+            run(
+                &p,
+                &d(AUDIT_ARCH_AARCH64, 22, 0x55_0000, [0, 0, 0, 0, 1, 0])
+            ),
+            RET_TRAP
+        );
     }
 
     #[test]
@@ -379,6 +437,7 @@ mod tests {
             audit_arch: 1,
             zone_base: 0,
             zone_size: 1,
+            extra_zone: None,
             always: &[1, 2, 3],
             conds: &[],
         };

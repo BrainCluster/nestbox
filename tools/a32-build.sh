@@ -6,6 +6,10 @@ SDK=/c/Users/BrainCluster/Android/Sdk
 NDK=$SDK/ndk/29.0.14206865
 CM=$SDK/cmake/3.31.6/bin
 OUT=build/a32-cmake
+for p in runtime/nb-a32/dynarmic-patches/*.patch; do
+  git -C runtime/nb-a32/third_party/dynarmic apply --reverse --check "$PWD/$p" 2>/dev/null ||
+    git -C runtime/nb-a32/third_party/dynarmic apply "$PWD/$p"
+done
 "$CM/cmake.exe" -S runtime/nb-a32 -B $OUT -G Ninja \
   -DCMAKE_MAKE_PROGRAM="$CM/ninja.exe" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \

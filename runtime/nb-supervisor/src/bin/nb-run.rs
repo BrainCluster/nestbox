@@ -541,6 +541,7 @@ mod android {
         let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
         let mut gpu = false;
         let mut su = false;
+        let mut translate32 = false;
         let mut block_ads = false;
         let mut display = None;
         let mut i = 1;
@@ -562,6 +563,10 @@ mod android {
                 // Apps in the guest may use su (card R7): the ROM's su
                 // reads ro.boot.nestbox.su.
                 "--su" => su = true,
+                // 32-bit guest programs run under nb-a32 (card Y1,
+                // arm32-translation.md section 3.8): phones without AArch32,
+                // or forced for testing.
+                "--translate32" => translate32 = true,
                 // Lookups of ad servers fail at once (the virtual phone's
                 // "Block ad servers" setting, network.md section 3.1).
                 "--block-ads" => block_ads = true,
@@ -667,6 +672,22 @@ mod android {
         let pick = |names: &[&str]| names.iter().map(|n| native.join(n)).find(|p| p.exists());
         let loader64 = pick(&["libnb_loader.so", "nb-loader"]).ok_or("64-bit loader not found")?;
         let loader32 = pick(&["libnb_loader_32.so", "nb-loader_32"]);
+        let a32 = pick(&["libnb_a32.so", "nb-a32"]);
+        // Translation is the boot's choice; a command that joins the running
+        // guest follows it (the marker the boot leaves).
+        let marker = dir.join("translate32");
+        if boot {
+            if translate32 {
+                ctx(fs::write(&marker, b"1\n"), "write", &marker)?;
+            } else {
+                let _ = fs::remove_file(&marker);
+            }
+        } else {
+            translate32 = marker.exists();
+        }
+        if translate32 && a32.is_none() {
+            return Err("--translate32: nb-a32 is not installed".into());
+        }
 
         // SAFETY: ProcState is plain data; all-zero is a valid value.
         let mut st: Box<ProcState> = unsafe { Box::new_zeroed().assume_init() };
@@ -692,6 +713,10 @@ mod android {
         if let Some(l) = &loader32 {
             short(&mut st.loader32, l.as_os_str().as_bytes(), "loader")?;
         }
+        if let Some(a) = &a32 {
+            short(&mut st.a32, a.as_os_str().as_bytes(), "nb-a32")?;
+        }
+        st.translate32 = translate32 as u32;
         st.profile = prof.bits;
         st.display = display;
         // The kernel a Treble image asks for (card E9): its release for
@@ -1293,7 +1318,15 @@ mod android {
             (Some(l), true) => l,
             _ => &loader64,
         };
-        let mut argv = vec![cpath(loader), c(&format!("{fd}:{}", guest_args[0]))];
+        // A 32-bit program on a translating host runs under nb-a32, which
+        // takes the 32-bit loader as its program (arm32-translation.md
+        // section 3.6).
+        let mut argv = Vec::new();
+        if is32 && translate32 {
+            argv.push(cpath(a32.as_ref().unwrap()));
+        }
+        argv.push(cpath(loader));
+        argv.push(c(&format!("{fd}:{}", guest_args[0])));
         argv.extend(guest_args.iter().map(|a| c(a)));
         let term = std::env::var("TERM").unwrap_or_else(|_| "xterm".into());
         let env = [

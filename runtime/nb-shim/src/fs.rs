@@ -485,8 +485,20 @@ fn guest_cmdline<'a>(who: &[u8], buf: &'a mut [u8; 8192]) -> Option<(&'a [u8], &
     if len <= 0 {
         return None;
     }
-    let data = &buf[..len as usize];
-    let a0 = data.iter().position(|&b| b == 0)?;
+    let mut data = &buf[..len as usize];
+    let mut a0 = data.iter().position(|&b| b == 0)?;
+    // A process under nb-a32 (card Y6): `nb-a32 [--filter FD] loader ...`.
+    let a32 = st().a32.as_bytes();
+    if !a32.is_empty() && &data[..a0] == a32 {
+        data = &data[a0 + 1..];
+        a0 = data.iter().position(|&b| b == 0)?;
+        if &data[..a0] == b"--filter" {
+            data = &data[a0 + 1..];
+            let fd_end = data.iter().position(|&b| b == 0)?;
+            data = &data[fd_end + 1..];
+            a0 = data.iter().position(|&b| b == 0)?;
+        }
+    }
     if !is_loader(&data[..a0]) {
         return None;
     }

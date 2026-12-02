@@ -495,6 +495,9 @@ pub fn install_filter() -> isize {
             audit_arch: AUDIT_ARCH_AARCH64,
             zone_base: ZONE_BASE_ARM64,
             zone_size: ZONE_SIZE as u32,
+            // nb-a32, which runs 32-bit guests on phones without AArch32
+            // (card Y1): its own syscalls are the guest's, already handled.
+            extra_zone: Some((nb_abi::ZONE_BASE_A32, nb_abi::ZONE_SIZE_A32 as u32)),
             always: TRAPS_A64,
             conds: CONDS_A64,
         },
@@ -502,6 +505,7 @@ pub fn install_filter() -> isize {
             audit_arch: AUDIT_ARCH_ARM,
             zone_base: ZONE_BASE_ARM,
             zone_size: ZONE_SIZE as u32,
+            extra_zone: None,
             always: TRAPS_A32,
             conds: CONDS_A32,
         },
