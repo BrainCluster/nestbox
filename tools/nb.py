@@ -1164,7 +1164,10 @@ def cmd_guest_keytest(_args) -> int:
     clip("set", pasted)
     check("the host can set the guest's clipboard", clip("get") == pasted)
     guest_input("key", 29, 47)  # Ctrl+V
-    check("Ctrl+V pastes it, non-ASCII included", wait_field(typed[:-1] + pasted))
+    # Android 4.4's TextView puts a space between a paste and the word
+    # before it (prepareSpacesAroundPaste; gone in 5.0).
+    sep = " " if int(guest_sh("getprop ro.build.version.sdk").strip() or 0) < 21 else ""
+    check("Ctrl+V pastes it, non-ASCII included", wait_field(typed[:-1] + sep + pasted))
 
     clip("set", "before_the_copy")
     guest_input("key", 29, 30)  # Ctrl+A
@@ -1172,7 +1175,7 @@ def cmd_guest_keytest(_args) -> int:
     time.sleep(1)
     copied = clip("get")
     print(f"# host clipboard after the copy: [{copied}]")
-    check("Ctrl+C in the guest reaches the host", copied == typed[:-1] + pasted)
+    check("Ctrl+C in the guest reaches the host", copied == typed[:-1] + sep + pasted)
 
     pkg = pkg_name(None)
     if "DisplayActivity" in sh("dumpsys window | grep mCurrentFocus", check=False) and \

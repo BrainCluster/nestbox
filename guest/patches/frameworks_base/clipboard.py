@@ -10,12 +10,20 @@ SDK's 7.1 images carry it; AOSP 7.1.2 does not. This puts the 8.0 class into
 on itself) needs them. Unlike 8.0, a copy goes to the host only once the
 app's clipboard write was allowed.
 
+Android 5.1 takes the same edits. Android 4.4 (card E4) keeps the file
+elsewhere, and its setPrimaryClip does all the work itself: the edits
+split the part after the checks out as setPrimaryClipInternal, the method
+later versions have, so the host's text takes the same path.
+
 Usage: clipboard.py FRAMEWORKS_BASE (a clean checkout of the file).
 """
 import sys
 from pathlib import Path
 
-REL = "services/core/java/com/android/server/clipboard/ClipboardService.java"
+PLACES = [
+    "services/core/java/com/android/server/clipboard/ClipboardService.java",
+    "services/java/com/android/server/ClipboardService.java",  # Android 4.4
+]
 
 MONITOR = '''
 // Nestbox (card R7): from Android 8.0's ClipboardService. Android Emulator
@@ -93,21 +101,42 @@ class HostClipboardMonitor implements Runnable {
 }
 '''
 
+FIELDS = (
+    "    private static final boolean IS_EMULATOR =\n"
+    "        SystemProperties.getBoolean(\"ro.kernel.qemu\", false);\n"
+    "    private HostClipboardMonitor mHostClipboardMonitor = null;\n")
+
+ALLOWED = """            if (mAppOps.noteOp(AppOpsManager.OP_WRITE_CLIPBOARD, callingUid,
+                    callingPackage) != AppOpsManager.MODE_ALLOWED) {
+                return;
+            }
+"""
+
+TO_HOST = """            if (mHostClipboardMonitor != null && clip != null
+                    && clip.getItemAt(0).getText() != null) {
+                mHostClipboardMonitor.setHostClipboard(clip.getItemAt(0).getText().toString());
+            }
+"""
+
+# Each edit: (old, new), or a list of alternatives, the first that matches
+# once applies.
 EDITS = [
     # Imports.
-    ("import android.os.ServiceManager;\n",
-     "import android.os.ServiceManager;\nimport android.os.SystemProperties;\n"),
+    [("import android.os.ServiceManager;\n",
+      "import android.os.ServiceManager;\nimport android.os.SystemProperties;\n"),
+     # Android 4.4
+     ("import android.os.RemoteException;\n",
+      "import android.os.RemoteException;\nimport android.os.SystemProperties;\n")],
     ("import java.util.HashSet;\n",
      "import java.io.IOException;\nimport java.io.RandomAccessFile;\nimport java.util.HashSet;\n"),
     # The class, before the service's javadoc.
     ("/**\n * Implementation of the clipboard for copy and paste.\n */\npublic class ClipboardService",
      MONITOR.lstrip("\n") + "\n/**\n * Implementation of the clipboard for copy and paste.\n */\npublic class ClipboardService"),
     # Fields.
-    ("    private final IUserManager mUm;\n",
-     "    private final IUserManager mUm;\n"
-     "    private static final boolean IS_EMULATOR =\n"
-     "        SystemProperties.getBoolean(\"ro.kernel.qemu\", false);\n"
-     "    private HostClipboardMonitor mHostClipboardMonitor = null;\n"),
+    [(anchor, anchor + FIELDS) for anchor in (
+        "    private final IUserManager mUm;\n",
+        "    private final IBinder mPermissionOwner;\n",  # Android 4.4
+    )],
     # Start the monitor at the end of the constructor's permission setup.
     ("        mPermissionOwner = permOwner;\n",
      "        mPermissionOwner = permOwner;\n"
@@ -127,34 +156,48 @@ EDITS = [
      "            t.setDaemon(true);\n"
      "            t.start();\n"
      "        }\n"),
-    # Send an allowed copy to the host.
-    ("""            if (mAppOps.noteOp(AppOpsManager.OP_WRITE_CLIPBOARD, callingUid,
-                    callingPackage) != AppOpsManager.MODE_ALLOWED) {
-                return;
-            }
-""", """            if (mAppOps.noteOp(AppOpsManager.OP_WRITE_CLIPBOARD, callingUid,
-                    callingPackage) != AppOpsManager.MODE_ALLOWED) {
-                return;
-            }
-            if (mHostClipboardMonitor != null && clip != null
-                    && clip.getItemAt(0).getText() != null) {
-                mHostClipboardMonitor.setHostClipboard(clip.getItemAt(0).getText().toString());
-            }
+    # Send an allowed copy to the host. Android 4.4 (tried first: the later
+    # text is a prefix of it): also split off setPrimaryClipInternal, which
+    # takes the lock itself; the monitor's callback holds it already.
+    [(ALLOWED + """            checkDataOwnerLocked(clip, callingUid);
+            clearActiveOwnersLocked();
+            PerUserClipboard clipboard = getClipboard();
+            clipboard.primaryClip = clip;
+""", ALLOWED + TO_HOST + """            checkDataOwnerLocked(clip, callingUid);
+            setPrimaryClipInternal(getClipboard(), clip);
+        }
+    }
+
+    // Nestbox (card E4): the rest of 4.4's setPrimaryClip, as later versions
+    // have it, for the host's clipboard too.
+    private void setPrimaryClipInternal(PerUserClipboard clipboard, ClipData clip) {
+        synchronized (this) {
+            clearActiveOwnersLocked();
+            clipboard.primaryClip = clip;
 """),
+     (ALLOWED, ALLOWED + TO_HOST)],
 ]
 
 
 def main() -> None:
-    f = Path(sys.argv[1]) / REL
+    base = Path(sys.argv[1])
+    found = [base / p for p in PLACES if (base / p).exists()]
+    if not found:
+        sys.exit(f"clipboard.py: none of {PLACES} exists")
+    f = found[0]
     s = f.read_text(encoding="utf-8")
     if "class HostClipboardMonitor" in s:
         sys.exit("clipboard.py: already patched; check out a clean copy first")
-    for old, new in EDITS:
-        if s.count(old) != 1:
-            sys.exit(f"clipboard.py: expected text not found once: {old[:60]!r}")
-        s = s.replace(old, new)
+    for edit in EDITS:
+        for old, new in edit if isinstance(edit, list) else [edit]:
+            if s.count(old) == 1:
+                s = s.replace(old, new)
+                break
+        else:
+            first = edit[0][0] if isinstance(edit, list) else edit[0]
+            sys.exit(f"clipboard.py: expected text not found once: {first[:60]!r}")
     f.write_text(s, encoding="utf-8")
-    print(f"clipboard.py: patched {REL}")
+    print(f"clipboard.py: patched {f.relative_to(base)}")
 
 
 if __name__ == "__main__":

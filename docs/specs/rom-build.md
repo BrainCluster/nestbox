@@ -466,7 +466,7 @@ ranchu). What differs from 5.1:
 | Sound | Nestbox's HAL (5.1's source: `popcount` for the channel helpers, 4.4's open signatures, no `get_presentation_position`, its own `dprintf`). 4.4 finds a HAL by `ro.hardware`, board or platform only (`ro.hardware.audio.primary` came with 5.0), so the module is `audio.primary.ranchu`; it fell back to AOSP's stub before. 4.4's policy asks for a 44.1 kHz output and does not ask again: the HAL opens Nestbox's 48 kHz stereo instead. |
 | GL | the AOSP 4.4.4 goldfish libraries, older than those in Google's image. `ro.zygote.disable_gl_preload=1`: zygote's GL preload loaded `libEGL_emulation`, which opened a renderer connection on zygote's main thread and kept it in that thread's TLS. Every app inherited it, so all apps' UI threads shared one connection, their commands and replies mixed: `EGL_BAD_ALLOC`, `EGL_BAD_CONTEXT`, failing shaders and Launcher crashes in about half the GPU boots. Google's image gets the same property from its profile. `pipestream44.py` also fixes `QemuPipeStream::readFully`, which asked each `read` for the whole length instead of the rest: harmless on the emulator, where a reply arrives in one piece, but not on a socket. |
 | Packages | 4.4's `generic_no_telephony.mk` itself lists TeleService and Bluetooth, and 4.4's build cannot drop inherited packages: `com.android.phone`, `com.android.smspush` and `com.android.bluetooth` remain (open). |
-| Patches | the network only; the fast path, su and the clipboard link are not ported yet. |
+| Patches | all three of 7.1's in their 4.4 forms (`patches4` in `build.sh`). The fast path: arm only; 4.4's libc still makes the old path calls (`open`, `stat`, `access`, `mkdir`...), so `fastpath.py` takes its own list for 4.4, and it also routes `sigprocmask` and `mprotect`, which only 4.4 traps (the old 32-bit signal set; Dalvik's JIT making code executable); they were 80% of the remaining traps. The helper is built with 4.4's asm macros (no CFI: 4.4's `ENTRY` opens an ARM EHABI frame) and is listed in `syscalls.mk`; the linker takes it too (as `__dl___nb_svc`). 96.8% of shim calls without a trap. `su`: the uid check (5.1's form); 4.4's mode table has su at 06755 already. The host clipboard link: the service is in `services/java` in 4.4, and its `setPrimaryClip` does all the work itself, so `clipboard.py` splits the part after the checks out as `setPrimaryClipInternal`, as later versions have it. |
 
 `mkrootfs.py` reads the ABI from `ro.product.cpu.abi`/`abi2` (4.4 has no
 `abilist`). `nb.py rom pack` names the package by ABI (`-arm`).
@@ -476,3 +476,9 @@ and in 20 of 20 GPU boots after the GL fix (one more boot had a
 ContactsProvider crash on the first boot after an import, a race in AOSP's
 `PhotoStore`), `installtest` 6/6, `audiotest` 11/11 (the tone at
 439 Hz on the phone), `additionstest` 5/6 (the packages above).
+With the ported patches: `e4` 22/22 in 6 of 7 GPU boots (the first boot
+after the import had another ContactsProvider first-boot crash, a
+duplicate MIME type row), `installtest` 6/6, `audiotest` 13/13,
+`keytest` 5/5 (4.4's TextView puts a space before a paste that would join
+a word; the test expects it), `additionstest` 6/7 after a `--su` boot
+(an app's uid becomes root) and 5/6 without (su hidden).

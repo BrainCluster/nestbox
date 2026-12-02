@@ -11,7 +11,8 @@ shell use it, and fs_config makes it 04750 root:shell. Here:
   the set-user-ID bit on exec (syscalls.md section 5).
 
 Usage: su.py AOSP (clean checkouts of both files: .c in Android 7.1, .cpp
-in Android 9; in Android 5.1 the mode table is a header, card E5).
+in Android 9; in Android 5.1 the mode table is a header, card E5; Android
+4.4's table, the same header, has su at 06755 already, card E4).
 """
 import sys
 from pathlib import Path
@@ -46,7 +47,10 @@ EDITS = [
     (["system/core/libcutils/fs_config.c", "system/core/libcutils/fs_config.cpp",
       "system/core/include/private/android_filesystem_config.h"], [
         [('    { 04750, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n',
-          '    { 06755, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n')],
+          '    { 06755, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },\n'),
+         # Android 4.4: already set-user-ID and open to all.
+         ('    { 06755, AID_ROOT,      AID_ROOT,      0, "system/xbin/su" },\n',
+          '    { 06755, AID_ROOT,      AID_ROOT,      0, "system/xbin/su" },\n')],
     ]),
 ]
 

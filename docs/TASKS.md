@@ -129,10 +129,12 @@ boots to the Launcher and `BOOT_COMPLETED` in software and GPU mode
   `ro.zygote.disable_gl_preload`, also in Google's image's profile), and
   4.4's goldfish `readFully` over-read on short reads (patched). e4 22/22
   (20 of 20 GPU boots), installtest 6/6, audiotest 11/11.
+  The 7.1 patches ported (2026-12-02): the fast path (96.8% of shim
+  calls without a trap), su (additionstest 6/7 with `--su`) and the host
+  clipboard (keytest 5/5).
 - Open: Google's 4.4 image still sees no network (container-layout.md
   2.6.1); the own ROM still has TeleService and Bluetooth (additionstest
-  5/6); fast path, su and clipboard are not ported to 4.4; `rom pack`
-  of the own ROM.
+  5/6); `rom pack` of the own ROM.
 
 ### M7 in progress (2026-11-30): Android 5.1 (E5 done)
 

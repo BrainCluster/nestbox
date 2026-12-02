@@ -234,7 +234,9 @@ nestbox5_tree() {
 # it needs API 21 (NetworkAgent). The network is the framework's Ethernet
 # tracker instead, given Nestbox's configuration (ethernet44.py). The GL
 # pipe stream reads only what is missing (pipestream44.py). The 7.1
-# patches (fast path, su, clipboard) are not ported to 4.4 yet.
+# patches in their 4.4 forms: the libc fast path (arm only; the helper is
+# listed in syscalls.mk), su (the uid check; su is 06755 in 4.4 already) and
+# the host clipboard link (the service is in services/java in 4.4).
 nestbox4_tree() {
     device_tree nbox4_arm
     bootanimation nbox4_arm
@@ -242,6 +244,14 @@ nestbox4_tree() {
 }
 
 patches4() {
+    local bionic=$AOSP/bionic
+    git -C "$bionic" checkout -q -- libc/arch-arm/syscalls libc/arch-arm/syscalls.mk
+    rm -f "$bionic"/libc/arch-arm/syscalls/__nb_svc.S
+    python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
+    git -C "$AOSP/frameworks/base" checkout -q --         services/java/com/android/server/ClipboardService.java
+    python3.8 "$HERE/patches/frameworks_base/clipboard.py" "$AOSP/frameworks/base"
+    git -C "$AOSP/system/extras" checkout -q -- su/su.c
+    python3.8 "$HERE/patches/system/su.py" "$AOSP"
     git -C "$AOSP/frameworks/base" checkout -q -- core/java/android/net/EthernetDataTracker.java
     python3.8 "$HERE/patches/frameworks_base/ethernet44.py" "$AOSP/frameworks/base"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/QemuPipeStream.cpp
