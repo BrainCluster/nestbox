@@ -117,12 +117,18 @@ void mirror(int sig) {
 void on_host(int sig, siginfo_t* info, void* ucv) {
     Thread* t = self;
     auto* uc = static_cast<ucontext_t*>(ucv);
+    // nb-a32 writing into a code page it protected (card Y10): unprotected
+    // now, the write is made again on return.
+    if (sig == SIGSEGV && info->si_code == SEGV_ACCERR && code_fault(reinterpret_cast<uint64_t>(info->si_addr)))
+        return;
     if (!t || is_sync(sig)) {
         // A fault in nb-a32 itself (Dynarmic passes on what is not its own).
-        char msg[96];
-        int n = snprintf(msg, sizeof msg, "nb-a32: host signal %d at pc %#llx, addr %p\n", sig,
-                         static_cast<unsigned long long>(uc->uc_mcontext.pc), info->si_addr);
-        raw(__NR_write, 2, reinterpret_cast<long>(msg), n);
+        // Into the container's log too (a32.log): stderr is often nowhere.
+        // Not signal-safe, but the process ends here anyway.
+        // nb-a32 is static at a fixed address: addr2line takes these as they are.
+        logf("host signal %d at pc %#llx, addr %p, lr %#llx\n", sig,
+             static_cast<unsigned long long>(uc->uc_mcontext.pc), info->si_addr,
+             static_cast<unsigned long long>(uc->uc_mcontext.regs[30]));
         terminate_with(sig);
     }
     uint32_t tail = t->q_tail.load(std::memory_order_relaxed);
@@ -227,11 +233,13 @@ bool setup_frame(Thread* t, int sig, const SigInfo32& info, bool forced) {
         a = actions[sig];
         if (forced && (a.handler <= 1 || (t->mask & bit(sig)))) {
             // force_sig(): an ignored or blocked fault kills.
+            logf("guest fault %d kills: pc %#x, addr %#x\n", sig, t->jit->Regs()[15], t->fault_addr);
             terminate_with(sig);
         }
         if (a.handler == 1) return false;
         if (a.handler == 0) {
             if (default_ignores(sig)) return false;
+            if (forced) logf("guest fault %d kills: pc %#x, addr %#x\n", sig, t->jit->Regs()[15], t->fault_addr);
             terminate_with(sig);
         }
         if (a.flags & SA_RESETHAND) {

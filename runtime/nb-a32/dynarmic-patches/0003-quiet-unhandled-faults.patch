@@ -1,0 +1,14 @@
+diff --git a/src/dynarmic/backend/exception_handler_posix.cpp b/src/dynarmic/backend/exception_handler_posix.cpp
+index 2d6d6ea6..4aeb9ca0 100644
+--- a/src/dynarmic/backend/exception_handler_posix.cpp
++++ b/src/dynarmic/backend/exception_handler_posix.cpp
+@@ -245,7 +245,8 @@ void SigHandler::SigAction(int sig, siginfo_t* info, void* raw_context) {
+         }
+     }
+ 
+-    fmt::print(stderr, "Unhandled {} at pc {:#018x}\n", sig == SIGSEGV ? "SIGSEGV" : "SIGBUS", CTX_PC);
++    // Nestbox: not printed. The next handler (nb-a32's) decides: faults on
++    // code pages it protected (card Y10) are expected and frequent.
+ 
+ #elif defined(MCL_ARCHITECTURE_RISCV)
+ 

@@ -2,6 +2,7 @@
 // before 2017). Real CPUs may run stale code then, so this runs only under
 // nb-a32 (`nb.py test a32`), which must always run the new code. Lines
 // starting with '#' are measurements, not checks.
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,18 @@ static double now_us(void) {
 static void put(uint16_t* code, int v) {
     code[0] = 0x2000 | (v & 0xff);
     code[1] = 0x4770;
+}
+
+struct Race {
+    fn_t fn;
+    int bad, run;
+};
+
+static void* race_runner(void* p) {
+    struct Race* r = p;
+    while (__atomic_load_n(&r->run, __ATOMIC_SEQ_CST))
+        if (r->fn() != 6) r->bad = 1;
+    return NULL;
 }
 
 int main(void) {
@@ -62,6 +75,31 @@ int main(void) {
     fn();
     for (int i = 0; i < 100; i++) data[0] = i;
     CHECK("data writes on a code page", fn() == 5 && data[0] == 99);
+
+    // One thread runs code from the page (each run after a write translates
+    // and protects it again) while another writes data to it: a write
+    // racing with the protection must not crash nb-a32 (the 4.4 boot).
+    put(code, 6);
+    __builtin___clear_cache((char*)code, (char*)code + 4);
+    struct Race r = {fn, 0, 1};
+    pthread_t th;
+    pthread_create(&th, NULL, race_runner, &r);
+    for (int i = 0; i < 200000; i++) data[1] = i;
+    CHECK("writes racing with translation", !r.bad && data[1] == 199999);
+    // nb-a32 itself writing a call's result there (it converts the 32-bit
+    // timespec) while the page is protected.
+    // (No guest stores to the page here: one would unprotect it.)
+    struct timespec* ts = (struct timespec*)(data + 4);
+    struct timespec before;
+    int got = 1;
+    for (int i = 0; i < 2000; i++) {
+        clock_gettime(CLOCK_MONOTONIC, &before);
+        usleep(50);  // the other thread translates and protects the page again
+        if (clock_gettime(CLOCK_MONOTONIC, ts) != 0 || ts->tv_sec < before.tv_sec) got = 0;
+    }
+    __atomic_store_n(&r.run, 0, __ATOMIC_SEQ_CST);
+    pthread_join(th, NULL);
+    CHECK("call results written to a code page", got && !r.bad);
 
     // The kernel writing code into the page (read from a pipe).
     int p[2];

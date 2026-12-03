@@ -51,7 +51,7 @@ std::string log_path;
 }  // namespace
 
 bool log_ready = false;
-bool smc_protect = false;
+bool smc_protect = true;
 bool trace_some = false;
 std::bitset<512> trace_only;
 
@@ -69,9 +69,10 @@ std::string find_log_path() {
     auto slash = r.rfind('/');
     if (slash == std::string::npos) return {};
     log_path = r.substr(0, slash) + "/log/a32.log";
-    // Card Y10: protection of writable code pages, when the container asks.
-    if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-smc").c_str()), F_OK) == 0)
-        smc_protect = true;
+    // Card Y10: protection of writable code pages, unless the container
+    // turns it off (pages protected until now are released as written).
+    if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-no-smc").c_str()), F_OK) == 0)
+        smc_protect = false;
     // Debugging: guest syscalls into the log while the container has an
     // `a32-trace` file: every one, or those whose numbers it lists.
     long tfd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-trace").c_str()),
@@ -235,7 +236,7 @@ int main(int argc, char** argv, char** envp) {
     if (i >= argc) die("usage: nb-a32 [options] PROGRAM [ARGS...]");
     while (!root.empty() && root.back() == '/') root.pop_back();
     trace = getenv("NB_A32_TRACE") != nullptr;
-    smc_protect = getenv("NB_A32_SMC") != nullptr;
+    if (const char* s = getenv("NB_A32_SMC")) smc_protect = strcmp(s, "0") != 0;  // card Y10, on by default
     char real[4096];
     self_exe = realpath("/proc/self/exe", real) ? real : argv[0];
 

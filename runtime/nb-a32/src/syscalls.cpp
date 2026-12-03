@@ -1232,6 +1232,12 @@ void do_syscall(Thread* t) {
     }
     auto saved = R;
     long r;
+    // Card Y10: a read into a code page would fail with EFAULT and be made
+    // again (below), but a datagram socket drops its message on the
+    // failure: release the buffer's code pages first for these calls.
+    if (space.n_code_pages.load(std::memory_order_relaxed) &&
+        (nr == 3 || nr == 180 || nr == 291 || nr == 292))
+        code_write(R[1], R[2] < (64u << 10) ? R[2] : (64u << 10));
     for (;;) {
         r = syscall32(t, nr, R);
         // The kernel wrote into a write-protected code page (card Y10):

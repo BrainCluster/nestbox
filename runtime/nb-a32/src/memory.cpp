@@ -140,10 +140,13 @@ bool Space::fetch(uint32_t a) {
     // own fetch. Writable code: protect before the translator reads it, so
     // that no write slips in between.
     if (smc_protect && (it->second.prot & PROT_WRITE) && !code_pages.count(a & ~(PAGE - 1))) {
+        // The bit first: whenever the host page is read-only its bit is
+        // set, so a fault on it always reaches code_fault.
         uint32_t page = a & ~(PAGE - 1);
-        raw(__NR_mprotect, hp(page), PAGE, PROT_READ);
         code_pages.insert(page);
+        mark_code(page, true);
         n_code_pages.fetch_add(1, std::memory_order_relaxed);
+        raw(__NR_mprotect, hp(page), PAGE, PROT_READ);
     }
     return true;
 }
@@ -151,6 +154,7 @@ bool Space::fetch(uint32_t a) {
 void Space::forget_code(uint32_t start, uint32_t end) {
     if (!n_code_pages.load(std::memory_order_relaxed)) return;
     for (auto it = code_pages.lower_bound(start); it != code_pages.end() && *it < end;) {
+        mark_code(*it, false);
         it = code_pages.erase(it);
         n_code_pages.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -169,19 +173,55 @@ bool release_code_pages() {
 void code_write(uint32_t a, uint32_t n) {
     if (!space.n_code_pages.load(std::memory_order_relaxed) || !n) return;
     uint32_t first = a & ~(PAGE - 1), last = (a + n - 1) & ~(PAGE - 1);
+    bool any = false;  // without the lock first: most writes miss
+    for (uint64_t p = first; p <= last && !any; p += PAGE) any = space.is_code_page(static_cast<uint32_t>(p));
+    if (!any) return;
     std::vector<uint32_t> hit;
     {
         std::lock_guard g(space.lock);
         for (uint64_t p = first; p <= last; p += PAGE) {
             auto it = space.code_pages.find(static_cast<uint32_t>(p));
             if (it == space.code_pages.end()) continue;
-            space.code_pages.erase(it);
-            space.n_code_pages.fetch_sub(1, std::memory_order_relaxed);
+            // Writable before the bit goes (see fetch).
             raw(__NR_mprotect, hp(static_cast<uint32_t>(p)), PAGE, PROT_READ | PROT_WRITE);
+            space.code_pages.erase(it);
+            space.mark_code(static_cast<uint32_t>(p), false);
+            space.n_code_pages.fetch_sub(1, std::memory_order_relaxed);
             hit.push_back(static_cast<uint32_t>(p));
         }
     }
     for (uint32_t p : hit) invalidate_all(p, PAGE);
+}
+
+bool code_fault(uint64_t addr) {
+    // In a signal handler: no locks, only the bitmap and raw syscalls. The
+    // page stays in code_pages until flush_code_faults, so no other thread
+    // protects it again before then; its writes until then are covered by
+    // the invalidation that follows them.
+    Thread* t = self;
+    if (!t || addr < ARENA || addr - ARENA >= (1ull << 32)) return false;
+    uint32_t page = static_cast<uint32_t>(addr - ARENA) & ~(PAGE - 1);
+    if (!space.is_code_page(page)) return false;
+    if (raw(__NR_mprotect, hp(page), PAGE, PROT_READ | PROT_WRITE) != 0) return false;
+    uint32_t n = t->n_faulted.load(std::memory_order_relaxed);
+    if (n < Thread::FAULTED) t->faulted[n] = page;
+    t->n_faulted.store(n + 1, std::memory_order_release);
+    if (t->jit) t->jit->HaltExecution(HALT_INVAL);
+    return true;
+}
+
+void flush_code_faults(Thread* t) {
+    uint32_t n = t->n_faulted.load(std::memory_order_acquire);
+    if (!n) return;
+    uint32_t pages[Thread::FAULTED];
+    uint32_t k = n < Thread::FAULTED ? n : Thread::FAULTED;
+    memcpy(pages, t->faulted, k * sizeof pages[0]);
+    t->n_faulted.store(0, std::memory_order_relaxed);
+    if (n > Thread::FAULTED) {
+        release_code_pages();
+        return;
+    }
+    for (uint32_t i = 0; i < k; i++) code_write(pages[i], PAGE);
 }
 
 long sys_mmap2(uint32_t addr, uint32_t len, int prot, int flags, int fd, uint32_t pgoff) {
@@ -300,11 +340,12 @@ long sys_mremap(uint32_t old, uint32_t old_len, uint32_t new_len, int flags, uin
     } else if (nsz < osz) {
         space.remove(old + nsz, old + osz);
     }
+    // Pages move with their host protection: a write-protected code page
+    // (card Y10) must be writable again where the guest may write (before
+    // its bit goes, see Space::fetch).
+    if (prot & PROT_WRITE) raw(__NR_mprotect, hp(to), nsz, prot & ~PROT_EXEC);
     space.forget_code(old, old + osz);
     space.forget_code(to, to + nsz);
-    // Pages move with their host protection: a write-protected code page
-    // (card Y10) must be writable again where the guest may write.
-    if (prot & PROT_WRITE) raw(__NR_mprotect, hp(to), nsz, prot & ~PROT_EXEC);
     space.add(to, to + nsz, prot);
     g.unlock();
     if (prot & PROT_EXEC) invalidate_all(old, osz);

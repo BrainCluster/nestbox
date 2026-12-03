@@ -92,6 +92,17 @@ public:
     // reaches Env::store, which drops their code (code_write).
     std::set<uint32_t> code_pages;
     std::atomic<uint32_t> n_code_pages{0};
+    // The same pages as bits, for the host fault handler (no lock there):
+    // nb-a32's own writes into them fault on the host (code_fault).
+    std::atomic<uint64_t> code_bits[(1ull << 32) / PAGE / 64] = {};
+    bool is_code_page(uint32_t a) const {
+        return code_bits[a / PAGE / 64].load(std::memory_order_relaxed) >> (a / PAGE % 64) & 1;
+    }
+    void mark_code(uint32_t page, bool on) {
+        uint64_t b = 1ull << (page / PAGE % 64);
+        if (on) code_bits[page / PAGE / 64].fetch_or(b, std::memory_order_relaxed);
+        else code_bits[page / PAGE / 64].fetch_and(~b, std::memory_order_relaxed);
+    }
     // Code fetch from `a` (lock not held): executable? Protects the page
     // first when it is also writable.
     bool fetch(uint32_t a);
@@ -121,10 +132,8 @@ void map_vectors();
 // /proc/self/maps as the guest sees it, in a memfd (or -errno).
 long guest_maps_fd();
 void invalidate_all(uint32_t start, uint32_t len);
-// Card Y10's page protection (Space::fetch), opt-in: NB_A32_SMC set, or an
-// `a32-smc` file in the container. With it on, fully translated Android 4.4
-// does not boot (spec section 10, open), so it is off by default, like
-// VPhoneOS's "Unity compatible mode".
+// Card Y10's page protection (Space::fetch), on unless NB_A32_SMC=0 or an
+// `a32-no-smc` file in the container turns it off.
 extern bool smc_protect;
 
 // Applies the ranges other threads queued for this one (its own thread).
@@ -136,6 +145,14 @@ void code_write(uint32_t a, uint32_t n);
 // Releases every code page (a syscall's kernel write into one failed with
 // EFAULT); true if there were any.
 bool release_code_pages();
+// Host fault handler: a write fault at host address `addr` hit a code page
+// nb-a32 protected (a store racing with another thread's translation of
+// that page, or nb-a32 writing a syscall's result or a signal frame).
+// Unprotects it, queues its code_write for the thread, and returns true:
+// the write is then made again.
+bool code_fault(uint64_t addr);
+// Makes the code_writes code_fault queued (run loop).
+void flush_code_faults(Thread* t);
 
 // ---------------------------------------------------------------------------
 // Threads (thread.cpp) and the JIT.
@@ -196,6 +213,11 @@ struct Thread {
     // Code ranges other threads asked this one to invalidate (HALT_INVAL).
     std::mutex inval_lock;
     std::vector<std::pair<uint32_t, uint32_t>> inval;
+    // Code pages code_fault unprotected on this thread, not yet code_written
+    // (a count past the array: release them all).
+    static constexpr uint32_t FAULTED = 16;
+    uint32_t faulted[FAULTED];
+    std::atomic<uint32_t> n_faulted{0};
     // The host thread, for threads sys_clone made (joined by reap_threads
     // before the Jit is freed); the process's first thread has none.
     pthread_t host{};

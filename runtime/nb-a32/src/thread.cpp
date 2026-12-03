@@ -274,6 +274,7 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
         if (Has(hr, HALT_FAULT)) t->jit->ClearHalt(HALT_FAULT);
         if (Has(hr, HALT_SIGNAL)) t->jit->ClearHalt(HALT_SIGNAL);
         if (Has(hr, HALT_INVAL)) t->jit->ClearHalt(HALT_INVAL);
+        flush_code_faults(t);
         apply_invalidations(t);
         if (Has(hr, HALT_SVC)) {
             t->jit->ClearHalt(HALT_SVC);

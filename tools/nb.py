@@ -1492,9 +1492,7 @@ def cmd_a32_test(args) -> int:
         # only; t_proc runs native programs, which that filter would kill (in
         # a container the shim's filter allows them).
         zone = "" if n == "t_proc" else "--seccomp "
-        # t_selfmod needs card Y10's protection, which is opt-in.
-        env = "env NB_A32_SMC=1 " if n in A32_TRANSLATED_ONLY else ""
-        modes = [("native", ""), ("translated", f"{env}{A32_DEV}/nb-a32 {zone}")]
+        modes = [("native", ""), ("translated", f"{A32_DEV}/nb-a32 {zone}")]
         if n in A32_TRANSLATED_ONLY:
             modes = modes[1:]
         for mode, prefix in modes:

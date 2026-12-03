@@ -452,8 +452,10 @@ Found on the way:
   `execve` reached the kernel.
 - Exited threads' Jits (32 MB code cache each) are freed by the next
   `clone` (`reap_threads`), after joining their host threads.
-- Diagnostics: `<container>/log/a32.log`; an `a32-trace` file in the
-  container traces every syscall, or the numbers it lists.
+- Diagnostics: `<container>/log/a32.log`, with `nb-a32`'s own crashes
+  (host signal, pc for `llvm-addr2line` on `build/a32-cmake/nb-a32`) and
+  guest faults that kill; an `a32-trace` file in the container traces every
+  syscall, or the numbers it lists.
 - A runaway test (an endless loop in the first `/proc/self/stat` code,
   growing memory) panicked the F3's kernel ("System is deadlocked on
   memory"): `nb.py test a32` runs every program under
@@ -557,9 +559,19 @@ a translator that keeps its translations does not.
   calls `nb-a32`'s memory callback instead (and compiles that access to
   call it from then on), which unprotects the page, drops the code
   translated from it in every thread, and makes the store (`code_write`).
+- `nb-a32`'s own writes into guest memory (a syscall's converted result, a
+  signal frame) and stores that race with another thread protecting the
+  page again fault on the host. Pages are also kept as bits in a bitmap
+  (`Space::code_bits`); `nb-a32`'s fault handler (`code_fault`, no locks)
+  unprotects a page whose bit is set, queues its `code_write` for the
+  thread's run loop (`flush_code_faults`), and returns, so the write is made
+  again. The bit is set before a page is protected and cleared after it is
+  writable again, so a fault on a protected page always finds it.
 - The kernel writing into a protected page (a `read()` into the JIT's
   buffer) fails with `EFAULT`: `nb-a32` then releases every code page and
-  makes the call again.
+  makes the call again. A datagram socket would drop its message on that
+  failure, so for `read`, `pread64`, `recv` and `recvfrom` the buffer's code
+  pages (its first 64 KiB) are released before the call.
 - `mmap`, `munmap`, `mprotect` and `mremap` forget the code pages of the
   ranges they change; `mremap` restores write access to pages it moved.
 - Invalidation across threads: a `Jit` is changed only by its own thread.
@@ -567,20 +579,25 @@ a translator that keeps its translations does not.
   range for the others with a halt (`HALT_INVAL`); they apply it before they
   run guest code again (before Y10 other threads' Jits were changed while
   they ran).
+- Dynarmic's fault handler no longer prints the faults it passes on
+  (patch 0003): these are expected now.
 
-**Opt-in, for now.** With the protection on, the fully translated 4.4 ROM
-does not come up (Dalvik's JIT keeps code in writable executable pages and
-patches it in place; system_server's package manager then fails with
-"Unable to find app for caller"); some write to such a page still escapes
-the scheme, not found yet. So it is off unless the process has
-`NB_A32_SMC` set or the container an `a32-smc` file, like VPhoneOS's
-"Unity compatible mode"; the app gets a setting for it once the 4.4 failure
-is understood. Without it, JITs that call `cacheflush` (Dalvik, ART, V8)
-work as before; old Mono does not.
+**On by default.** At first the fully translated 4.4 ROM did not come up
+with the protection on: system_server, then android.process.media died of
+SIGSEGV in `nb-a32` itself (`Env::store`'s copy into a page another thread
+had just protected again; found once `nb-a32` logged its own crashes to
+`a32.log`). With the fault handler above, on the F3: 4.4 fully translated
+passes e4 (software and GPU), installtest, audiotest and keytest; 7.1 with
+its 32-bit zygote translated passes m1-m5 and app32test. Cost: 4.4 boots in
+53.5 s with and without it; hello32's cold start is 3.85 s (3.75 s
+without), its per-frame work 13.5 ms (12.9 ms). `NB_A32_SMC=0` or an
+`a32-no-smc` file in the container turns it off.
 
 Test: `t_selfmod` (translated only: the CPU does not define the result
 without `cacheflush`) rewrites and calls code 2000 times without and with
-`cacheflush`, writes data next to code on one page, `read()`s code into a
+`cacheflush`, writes data next to code on one page (also from a second
+thread while the first keeps running that code), has `nb-a32` write a
+`clock_gettime` result into a protected code page, `read()`s code into a
 page, and flips W^X. Cost on the F3: a rewrite and a call take 20 µs
 without `cacheflush` and 23 µs with it (each retranslates the page's code);
 code in read-only executable pages, nearly all code, costs nothing.
