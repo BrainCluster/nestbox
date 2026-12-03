@@ -1,0 +1,105 @@
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 91a90629..eac738dc 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -82,10 +82,17 @@ void AddressSpace::FastDispatchClear() {
+     }
+ }
+ 
+-void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors) {
++void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors, bool free_now) {
+     UnprotectCodeMemory();
+     FastDispatchClear();
+ 
++    if (free_now) {
++        for (const CodePtr entry_point : deferred_free) {
++            FreeBlockInfo(entry_point);
++        }
++        deferred_free.clear();
++    }
++
+     for (const auto& descriptor : descriptors) {
+         const auto iter = block_entries.find(descriptor);
+         if (iter == block_entries.end()) {
+@@ -96,18 +103,47 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+         // and the currently executing block may have references to itself which need to be unlinked.
+         RelinkForDescriptor(descriptor, nullptr);
+ 
++        // Nestbox: the block's bookkeeping is freed now, not at the next
++        // ClearCache (kept, it grew with every block ever emitted: hundreds
++        // of MB per Jit with a large code cache and frequent invalidation,
++        // card Y10). Nothing enters the block again: links to it are undone
++        // above, the fast dispatch table is cleared, and the RSB is reset on
++        // every entry. Only a block invalidated from FastmemCallback may still
++        // be running, and fault again: its bookkeeping waits.
++        const CodePtr entry_point = iter->second;
+         block_entries.erase(iter);
++        if (free_now) {
++            FreeBlockInfo(entry_point);
++        } else {
++            deferred_free.push_back(entry_point);
++        }
+     }
+ 
+     ProtectCodeMemory();
+ }
+ 
++void AddressSpace::FreeBlockInfo(CodePtr entry_point) {
++    if (const auto info = block_infos.find(entry_point); info != block_infos.end()) {
++        for (const auto& [target, relocations] : info->second.block_relocations) {
++            if (auto refs = block_references.find(target); refs != block_references.end()) {
++                refs.value().erase(entry_point);
++                if (refs->second.empty()) {
++                    block_references.erase(refs);
++                }
++            }
++        }
++        block_infos.erase(info);
++    }
++    reverse_block_entries.erase(entry_point);
++}
++
+ void AddressSpace::ClearCache() {
+     FastDispatchClear();
+     block_entries.clear();
+     reverse_block_entries.clear();
+     block_infos.clear();
+     block_references.clear();
++    deferred_free.clear();
+     code.set_offset(prelude_info.end_of_prelude);
+ }
+ 
+@@ -352,7 +388,7 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+         if (patch_entry->second.recompile) {
+             const auto marker = patch_entry->second.marker;
+             fastmem_manager.MarkDoNotFastmem(marker);
+-            InvalidateBasicBlocks({std::get<0>(marker)});
++            InvalidateBasicBlocks({std::get<0>(marker)}, false);
+         }
+ 
+         return fc;
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index dd465ca4..7afbded4 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -39,7 +39,9 @@ public:
+ 
+     CodePtr GetOrEmit(IR::LocationDescriptor descriptor);
+ 
+-    void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors);
++    // free_now false (Nestbox): from FastmemCallback, where the block may
++    // still be running; its bookkeeping is freed by the next call.
++    void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors, bool free_now = true);
+ 
+     void ClearCache();
+ 
+@@ -79,6 +81,9 @@ protected:
+     EmittedBlockInfo Emit(IR::Block ir_block);
+     void Link(EmittedBlockInfo& block);
+     void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
++    void FreeBlockInfo(CodePtr entry_point);
++    std::vector<CodePtr> deferred_free;  // Nestbox, see InvalidateBasicBlocks
++
+     void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
+ 
+     FakeCall FastmemCallback(u64 host_pc);

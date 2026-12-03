@@ -786,7 +786,21 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
     case 216: return raw(__NR_setfsgid, int32_t(a));
     case 184: return raw(__NR_capget, P(a), P(b));
     case 185: return raw(__NR_capset, P(a), P(b));
-    case 136: return raw(__NR_personality, a);
+    case 136: {
+        // 32-bit bionic sets PER_LINUX32 at startup and aborts when that
+        // fails, as it does on kernels without 32-bit support (the F6):
+        // the personality type (low byte) is the guest's own, the flags
+        // are the host's. uname gives "armv8l" either way (case 122).
+        static std::atomic<uint32_t> guest_type{0};
+        long cur = raw(__NR_personality, 0xffffffff);
+        if (cur < 0) return cur;
+        uint32_t old = (static_cast<uint32_t>(cur) & ~0xffu) | guest_type.load();
+        if (a == 0xffffffff) return old;
+        long r = raw(__NR_personality, a & ~0xffu);
+        if (r < 0) return r;
+        guest_type.store(a & 0xff);
+        return old;
+    }
     case 26: return -EPERM;  // ptrace: not for translated processes yet
     case 114: {
         struct rusage ru;

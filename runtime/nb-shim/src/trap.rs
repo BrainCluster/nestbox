@@ -145,6 +145,9 @@ const TRAPS_A32: &[u32] = &[
     a32::FCHOWNAT,
     a32::FCHOWN32,
     a32::UTIMENSAT,
+    // Android 4.4's bionic calls the old utimes (installing an app's native
+    // libraries); handled below as utimensat.
+    a32::UTIMES,
     a32::TRUNCATE,
     a32::TRUNCATE64,
     a32::STATFS,

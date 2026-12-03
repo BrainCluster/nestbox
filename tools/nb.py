@@ -218,11 +218,18 @@ def build_a32() -> Path:
     if not (dyn / "CMakeLists.txt").exists():
         die("nb-a32's submodules are missing: git submodule update --init")
     # Nestbox's changes to Dynarmic, applied to the pinned checkout once.
-    for patch in sorted((A32_DIR / "dynarmic-patches").glob("*.patch")):
-        applied = subprocess.run(["git", "-C", str(dyn), "apply", "--reverse", "--check", str(patch)],
-                                 capture_output=True).returncode == 0
-        if not applied:
-            run(["git", "-C", str(dyn), "apply", str(patch)], cwd=ROOT)
+    # A series: a patch may change lines next to an earlier one's, so only
+    # the newest applied one reverses cleanly. The newest that reverses marks
+    # how far the series is applied; the rest are applied after it.
+    patches = sorted((A32_DIR / "dynarmic-patches").glob("*.patch"))
+    done = 0
+    for i in range(len(patches), 0, -1):
+        if subprocess.run(["git", "-C", str(dyn), "apply", "--reverse", "--check", str(patches[i - 1])],
+                          capture_output=True).returncode == 0:
+            done = i
+            break
+    for patch in patches[done:]:
+        run(["git", "-C", str(dyn), "apply", str(patch)], cwd=ROOT)
     exe = ".exe" if os.name == "nt" else ""
     cmake_bin = sdk_root() / "cmake" / "3.31.6" / "bin"
     ndk = ndk_root()
@@ -1015,7 +1022,13 @@ def cmd_guest_app32test(_args) -> int:
     check("it draws 60 frames", "drew 60 frames" in log)
     ps = guest_sh(f"ps | grep {HELLO32_PKG}")
     pid = ps.split()[1] if ps.split() else ""
-    host = root(f"cat /proc/{pid}/cmdline | tr '\\0' ' '", check=False) if pid.isdigit() else ""
+    host = ""
+    if pid.isdigit():
+        # Root where the phone has it; else the app's own user, which
+        # runs the guest's processes (the F6).
+        host = root(f"cat /proc/{pid}/cmdline | tr '\\0' ' '", check=False)
+        if "libnb" not in host:
+            host = sh(f"run-as {pkg_name(None)} sh -c \"cat /proc/{pid}/cmdline | tr '\\\\0' ' '\"", check=False)
     # The guest pid is the host pid (one kernel); on a translating phone the
     # process is nb-a32's.
     print(f"# host: {host[:120].strip()}")
@@ -1485,6 +1498,11 @@ def cmd_a32_test(args) -> int:
     for n in names:
         adb("push", str(out / n), f"{A32_DEV}/{n}")
     sh(f"chmod 755 {A32_DEV}/*")
+    # A 64-bit-only phone (the F6) runs no 32-bit code itself: translated
+    # runs only, checked by their own FAIL lines and exit status.
+    host32 = "armeabi-v7a" in sh("getprop ro.product.cpu.abilist", check=False)
+    if not host32:
+        print("# 64-bit-only phone: translated runs only")
     all_ok = True
     for n in names:
         runs = {}
@@ -1493,7 +1511,7 @@ def cmd_a32_test(args) -> int:
         # a container the shim's filter allows them).
         zone = "" if n == "t_proc" else "--seccomp "
         modes = [("native", ""), ("translated", f"{A32_DEV}/nb-a32 {zone}")]
-        if n in A32_TRANSLATED_ONLY:
+        if n in A32_TRANSLATED_ONLY or not host32:
             modes = modes[1:]
         for mode, prefix in modes:
             # Under a watchdog (tools/a32-guard.sh): a runaway program must
@@ -1503,7 +1521,7 @@ def cmd_a32_test(args) -> int:
                       f"{prefix}./{n} {A32_DEV}/tdir 2>&1; echo \"exit=$?\"",
                       check=False, timeout=args.timeout)
             runs[mode] = text.replace("\r", "").strip().splitlines()
-        if n in A32_TRANSLATED_ONLY:
+        if n in A32_TRANSLATED_ONLY or not host32:
             runs["native"] = runs["translated"]
             for ln in runs["translated"]:
                 if ln.startswith("#"):

@@ -462,7 +462,26 @@ Found on the way:
   `tools/a32-guard.sh`, which kills it at 1 GB, below 1.5 GB of available
   memory, or after the time limit.
 
-Open: the F6 runs (after Y10); ptrace (`debuggerd` cannot attach to a
+**On the F6 (2026-12-03, POCO F6, Android 16, no 32-bit support in the
+kernel):** with card Y10's protection on, every suite passes:
+`nb.py test a32` (translated runs only: the phone runs no 32-bit code
+itself), 4.4 fully translated (`e4` software and GPU 22/22,
+`installtest` 6/6, `audiotest` 13/13, `keytest` 5/5), 7.1 with the
+32-bit zygote translated (`m1`-`m5`, `app32test` 9/9). hello32's cold start
+is 2.8 s (3.85 s on the F3), its per-frame work 7.1 ms (13.5 ms).
+- 32-bit bionic sets the `PER_LINUX32` personality at startup and aborts
+  when that fails; a kernel without 32-bit support refuses it (`EINVAL`).
+  `nb-a32` keeps the personality type itself and passes only the flags to
+  the host (syscall 136).
+- The first 4.4 boot after `guest setup` once had ContactsProvider's
+  "column mimetype is not unique": two of its threads filling the new
+  database at once, a race in 4.4's own code (seen on real devices) that a
+  fast phone makes likelier; later boots were clean.
+- The F6 has no root: `app32test` reads the process's host command line as
+  the app's user, and `keytest` skips its phone-side checks unless the
+  app's display has the focus.
+
+Open: ptrace (`debuggerd` cannot attach to a
 translated process: no tombstones); ART's implicit null checks are covered
 by the boot (ART relies on them) but not by a dedicated test.
 
