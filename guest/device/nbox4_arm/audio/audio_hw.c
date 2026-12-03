@@ -70,6 +70,11 @@ static void nb_dprintf(int fd, const char *fmt, ...)
  * output. An estimate; AudioFlinger uses it for A/V sync.
  */
 #define OUT_LATENCY_MS 160
+/*
+ * How far out_write may run ahead of real time: four periods (about 85 ms),
+ * more than the phone takes at once (its deep-buffer output takes 40 ms).
+ */
+#define OUT_LEAD_FRAMES (4 * OUT_BUFFER_SIZE / OUT_FRAME)
 
 #define IN_PERIOD_MS 20
 
@@ -92,6 +97,10 @@ struct nbox_stream_out {
     audio_devices_t device;
     int fd; /* -1 in standby */
     uint64_t frames_written;
+    /* The pacing clock (out_write): when it started, frames since. */
+    int64_t clock_start_ns;
+    uint64_t clock_frames;
+    int clock_running;
 };
 
 struct nbox_stream_in {
@@ -167,6 +176,7 @@ static int out_standby(struct audio_stream *stream)
         close(out->fd);
         out->fd = -1;
     }
+    out->clock_running = 0;
     pthread_mutex_unlock(&out->lock);
     return 0;
 }
@@ -229,6 +239,50 @@ static uint32_t out_get_latency(const struct audio_stream_out *stream) { return 
 
 static int out_set_volume(struct audio_stream_out *stream, float left, float right) { return -ENOSYS; }
 
+static int64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/*
+ * Returns from write() at the pace the sound plays, one period at a time,
+ * as a sound card does. The phone's player takes the sound in bursts (40 ms
+ * at a time on a deep-buffer output); passing its back-pressure on made the
+ * guest's mixer run two periods back to back, and an app that refills its
+ * track when half of it is free (Android 4.4's AudioTrack) then had too
+ * little ready for the second: FMOD's music stuttered (Where's My Water).
+ * Up to OUT_LEAD_FRAMES ahead of real time; a write that blocked or came
+ * late moves the clock instead of being caught up with periods back to
+ * back. With no supervisor it keeps the mixer's time the same way.
+ */
+static void out_keep_time(struct nbox_stream_out *out, size_t frames)
+{
+    int64_t now = now_ns();
+    if (!out->clock_running) {
+        out->clock_running = 1;
+        out->clock_start_ns = now;
+        out->clock_frames = 0;
+    }
+    out->clock_frames += frames;
+    /* Whole minutes into the start time: the products below stay small. */
+    while (out->clock_frames >= (uint64_t)OUT_RATE * 60 + OUT_LEAD_FRAMES) {
+        out->clock_frames -= (uint64_t)OUT_RATE * 60;
+        out->clock_start_ns += (int64_t)60 * 1000000000;
+    }
+    int64_t ahead = out->clock_frames > OUT_LEAD_FRAMES ? out->clock_frames - OUT_LEAD_FRAMES : 0;
+    int64_t due = out->clock_start_ns + ahead * 1000000000 / OUT_RATE;
+    int64_t period_ns = (int64_t)(OUT_BUFFER_SIZE / OUT_FRAME) * 1000000000 / OUT_RATE;
+    if (now > due + period_ns) {
+        /* Behind: start the clock again from here. */
+        out->clock_start_ns = now - ahead * 1000000000 / OUT_RATE;
+    } else if (now < due) {
+        struct timespec t = {(time_t)((due - now) / 1000000000), (long)((due - now) % 1000000000)};
+        nanosleep(&t, NULL);
+    }
+}
+
 static ssize_t out_write(struct audio_stream_out *stream, const void *buffer, size_t bytes)
 {
     struct nbox_stream_out *out = (struct nbox_stream_out *)stream;
@@ -241,11 +295,8 @@ static ssize_t out_write(struct audio_stream_out *stream, const void *buffer, si
         out->fd = -1;
     }
     out->frames_written += bytes / OUT_FRAME;
-    int fd = out->fd;
     pthread_mutex_unlock(&out->lock);
-    /* No supervisor: keep the mixer's time anyway. */
-    if (fd < 0)
-        pace(bytes, OUT_RATE, OUT_FRAME);
+    out_keep_time(out, bytes / OUT_FRAME);
     return bytes;
 }
 

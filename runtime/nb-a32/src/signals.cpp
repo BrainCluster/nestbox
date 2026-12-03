@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -225,6 +226,26 @@ void read_ucontext(Thread* t, uint32_t uc, bool rt) {
     }
 }
 
+// A fault that kills the guest: its registers and the top of its stack in
+// a32.log, enough to find the caller of a leaf like memcpy (which uses lr
+// as a scratch register). The stack is read with process_vm_readv, which
+// fails instead of faulting on an unmapped page.
+static void log_guest_fault(Thread* t, int sig) {
+    const auto& R = t->jit->Regs();
+    logf("guest fault %d kills: pc %#x, addr %#x\n", sig, R[15], t->fault_addr);
+    logf("  r0 %08x r1 %08x r2 %08x r3 %08x r4 %08x r5 %08x r6 %08x r7 %08x\n",
+         R[0], R[1], R[2], R[3], R[4], R[5], R[6], R[7]);
+    logf("  r8 %08x r9 %08x r10 %08x r11 %08x r12 %08x sp %08x lr %08x cpsr %08x\n",
+         R[8], R[9], R[10], R[11], R[12], R[13], R[14], t->jit->Cpsr());
+    uint32_t w[16];
+    struct iovec local{w, sizeof w}, remote{g2h(R[13]), sizeof w};
+    if (raw(__NR_process_vm_readv, raw(__NR_getpid), reinterpret_cast<long>(&local), 1,
+            reinterpret_cast<long>(&remote), 1, 0) == static_cast<long>(sizeof w)) {
+        logf("  stack %08x %08x %08x %08x %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        logf("        %08x %08x %08x %08x %08x %08x %08x %08x\n", w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+    }
+}
+
 // Runs the guest handler for one signal on this thread.
 bool setup_frame(Thread* t, int sig, const SigInfo32& info, bool forced) {
     GuestSigaction a;
@@ -233,13 +254,13 @@ bool setup_frame(Thread* t, int sig, const SigInfo32& info, bool forced) {
         a = actions[sig];
         if (forced && (a.handler <= 1 || (t->mask & bit(sig)))) {
             // force_sig(): an ignored or blocked fault kills.
-            logf("guest fault %d kills: pc %#x, addr %#x\n", sig, t->jit->Regs()[15], t->fault_addr);
+            log_guest_fault(t, sig);
             terminate_with(sig);
         }
         if (a.handler == 1) return false;
         if (a.handler == 0) {
             if (default_ignores(sig)) return false;
-            if (forced) logf("guest fault %d kills: pc %#x, addr %#x\n", sig, t->jit->Regs()[15], t->fault_addr);
+            if (forced) log_guest_fault(t, sig);
             terminate_with(sig);
         }
         if (a.flags & SA_RESETHAND) {

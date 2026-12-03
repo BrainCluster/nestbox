@@ -189,8 +189,76 @@ bool is_self_proc(const char* p, const char* leaf) {
     return false;
 }
 
+// The guest's personality type (personality(2), low byte), emulated: the
+// host process keeps its own (case 136).
+static std::atomic<uint32_t> guest_personality{0};
+constexpr uint32_t PER_LINUX32_TYPE = 0x0008;
+
+// /proc/cpuinfo as an arm64 kernel shows it to a PER_LINUX32 process
+// (arch/arm64/kernel/cpuinfo.c, c_show): a model name line and the 32-bit
+// feature names. Programs of Android 4.4's time look for "vfp"/"neon" in
+// it (FMOD Ex will not start without them). Made from the host's; a kernel
+// without 32-bit support (the F6) cannot show it itself.
+static std::string compat_cpuinfo(const std::string& host) {
+    std::string out;
+    size_t pos = 0;
+    auto field = [](const std::string& line) {
+        size_t c = line.find(':');
+        return c == std::string::npos ? std::string() : line.substr(c + 1 + (c + 1 < line.size() && line[c + 1] == ' '));
+    };
+    while (pos < host.size()) {
+        size_t end = host.find('\n', pos);
+        if (end == std::string::npos) end = host.size();
+        std::string line = host.substr(pos, end - pos);
+        pos = end + 1;
+        if (line.rfind("processor", 0) == 0) {
+            out += line + '\n';
+            // The revision is in a later line of the same block.
+            size_t rev = host.find("CPU revision", pos), next = host.find("processor", pos);
+            std::string r = rev != std::string::npos && (next == std::string::npos || rev < next)
+                                ? field(host.substr(rev, host.find('\n', rev) - rev)) : "0";
+            out += "model name\t: ARMv8 Processor rev " + r + " (v8l)\n";
+        } else if (line.rfind("Features", 0) == 0) {
+            std::string f = " " + field(line) + " ", feat = "Features\t: half thumb fastmult";
+            auto has = [&](const char* n) { return f.find(std::string(" ") + n + " ") != std::string::npos; };
+            if (has("fp")) feat += " vfp";
+            feat += " edsp";
+            if (has("asimd")) feat += " neon";
+            if (has("fp")) feat += " vfpv3";
+            feat += " tls";
+            if (has("fp")) feat += " vfpv4";
+            feat += " idiva idivt";
+            if (has("fp")) feat += " vfpd32";
+            feat += " lpae";
+            for (const char* n : {"evtstrm", "aes", "pmull", "sha1", "sha2", "crc32"})
+                if (has(n)) feat += std::string(" ") + n;
+            out += feat + '\n';
+        } else if (line.rfind("Processor", 0) == 0 || line.rfind("model name", 0) == 0) {
+            // Older arm64 kernels' first line ("Processor : AArch64 ..."),
+            // replaced by the model name above.
+        } else {
+            out += line + '\n';
+        }
+    }
+    return out;
+}
+
 long open_g(int dirfd, uint32_t path, int flags, int mode) {
     const char* gp = static_cast<const char*>(g2h(path));
+    if (guest_personality.load() == PER_LINUX32_TYPE && strcmp(gp, "/proc/cpuinfo") == 0) {
+        long hfd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>("/proc/cpuinfo"), O_RDONLY | O_CLOEXEC);
+        if (hfd < 0) return hfd;
+        std::string host;
+        char buf[4096];
+        for (long n; (n = raw(__NR_read, hfd, reinterpret_cast<long>(buf), sizeof buf)) > 0;) host.append(buf, n);
+        raw(__NR_close, hfd);
+        std::string out = compat_cpuinfo(host);
+        long fd = raw(__NR_memfd_create, reinterpret_cast<long>("cpuinfo"), (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0);
+        if (fd < 0) return fd;
+        raw(__NR_write, fd, reinterpret_cast<long>(out.data()), out.size());
+        raw(__NR_lseek, fd, 0, SEEK_SET);
+        return fd;
+    }
     if (is_self_proc(gp, "maps")) {
         long fd = guest_maps_fd();
         if (fd >= 0 && (flags & O_CLOEXEC)) raw(__NR_fcntl, fd, F_SETFD, FD_CLOEXEC);
@@ -791,14 +859,13 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
         // fails, as it does on kernels without 32-bit support (the F6):
         // the personality type (low byte) is the guest's own, the flags
         // are the host's. uname gives "armv8l" either way (case 122).
-        static std::atomic<uint32_t> guest_type{0};
         long cur = raw(__NR_personality, 0xffffffff);
         if (cur < 0) return cur;
-        uint32_t old = (static_cast<uint32_t>(cur) & ~0xffu) | guest_type.load();
+        uint32_t old = (static_cast<uint32_t>(cur) & ~0xffu) | guest_personality.load();
         if (a == 0xffffffff) return old;
         long r = raw(__NR_personality, a & ~0xffu);
         if (r < 0) return r;
-        guest_type.store(a & 0xff);
+        guest_personality.store(a & 0xff);
         return old;
     }
     case 26: return -EPERM;  // ptrace: not for translated processes yet

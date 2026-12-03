@@ -473,6 +473,16 @@ is 2.8 s (3.85 s on the F3), its per-frame work 7.1 ms (13.5 ms).
   when that fails; a kernel without 32-bit support refuses it (`EINVAL`).
   `nb-a32` keeps the personality type itself and passes only the flags to
   the host (syscall 136).
+- Android 4.4's bionic does not set `PER_LINUX32`, so its programs saw the
+  64-bit `/proc/cpuinfo` (`Features: fp asimd ...`, no `vfp` or `neon`):
+  FMOD Ex, the sound library of many games of the time, then refuses to
+  start (`System::init` fails; Where's My Water crashed on Play with no
+  sound loaded). The 32-bit shim sets `PER_LINUX32` when a guest program
+  starts, and the kernel shows it the 32-bit `/proc/cpuinfo`. Under
+  `nb-a32` (the F6's kernel cannot) `nb-a32` writes that one itself for a
+  `PER_LINUX32` guest, from the host's: a model name line and the 32-bit
+  feature names, as `arch/arm64/kernel/cpuinfo.c` would (`t_files` checks
+  it, natively and translated).
 - The first 4.4 boot after `guest setup` once had ContactsProvider's
   "column mimetype is not unique": two of its threads filling the new
   database at once, a race in 4.4's own code (seen on real devices) that a

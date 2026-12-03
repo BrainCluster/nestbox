@@ -237,6 +237,7 @@ nestbox5_tree() {
 # (connectivity44.py). The GL
 # pipe stream reads only what is missing (pipestream44.py), and a GL
 # thread's freed state is not used again at its exit (threadinfo44.py).
+# GLES 1's glBufferData takes NULL data (bufferdata44.py).
 # Settings' status screen asks for a phone only where there is mobile data
 # (status44.py: the ROM has no TeleService). The 7.1
 # patches in their 4.4 forms: the libc fast path (arm only; the helper is
@@ -266,6 +267,8 @@ patches4() {
     python3.8 "$HERE/patches/device_goldfish/pipestream44.py" "$AOSP/device/generic/goldfish"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/ThreadInfo.cpp
     python3.8 "$HERE/patches/device_goldfish/threadinfo44.py" "$AOSP/device/generic/goldfish"
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/GLESv1_enc/gl_enc.cpp
+    python3.8 "$HERE/patches/device_goldfish/bufferdata44.py" "$AOSP/device/generic/goldfish"
     git -C "$AOSP/packages/apps/Settings" checkout -q -- \
         src/com/android/settings/deviceinfo/Status.java AndroidManifest.xml
     python3.8 "$HERE/patches/packages_apps_Settings/status44.py" "$AOSP/packages/apps/Settings"

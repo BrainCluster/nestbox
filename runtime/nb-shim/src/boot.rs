@@ -17,6 +17,9 @@ const PAGE: usize = 4096;
 const HDR_BUF: usize = 4096;
 
 const AT_NULL: usize = 0;
+/// The Linux personality type of a 32-bit process (personality(2)).
+#[cfg(target_arch = "arm")]
+const PER_LINUX32: isize = 0x0008;
 const AT_PHDR: usize = 3;
 const AT_PHENT: usize = 4;
 const AT_PHNUM: usize = 5;
@@ -399,6 +402,20 @@ pub unsafe fn loader_main(sp: *mut usize) -> ! {
                 die(b"cannot install the seccomp filter", 126);
             }
             (*st_mut()).filter_installed = 1;
+        }
+
+        // A 32-bit guest runs as PER_LINUX32, as 32-bit bionic sets from
+        // Android 5 on (4.4's does not): the kernel then shows it the 32-bit
+        // /proc/cpuinfo ("Features: ... vfp ... neon ..."), not the 64-bit
+        // one. FMOD Ex (Where's My Water) refuses to start without it. Under
+        // nb-a32 the call is emulated and nb-a32 writes that /proc/cpuinfo.
+        // The flags (high bits) are kept.
+        #[cfg(target_arch = "arm")]
+        {
+            let cur = sys!(nr::PERSONALITY, 0xffff_ffffusize);
+            if cur >= 0 && cur & 0xff != PER_LINUX32 {
+                sys!(nr::PERSONALITY, (cur as usize & !0xff) | PER_LINUX32 as usize);
+            }
         }
 
         let mut g = GuestPath::new();

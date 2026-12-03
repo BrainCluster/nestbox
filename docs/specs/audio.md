@@ -81,7 +81,20 @@ HAL reads whole: a shorter `recv` on a `SOCK_SEQPACKET` socket drops the
 rest of the packet.
 
 The HAL keeps the mixer's time when the supervisor is gone (it sleeps as
-long as the sound lasts), mutes input itself (`set_mic_mute`), and
+long as the sound lasts) and mutes input itself (`set_mic_mute`).
+
+Android 4.4's HAL (`nbox4_arm`) also paces output itself when connected:
+`write` returns one period (about 21 ms) at a time on a clock, at most four
+periods ahead of real time, and a write that blocked moves the clock
+rather than being caught up. Passing the player's back-pressure straight
+on made the guest's mixer run in the phone's bursts (two periods back to
+back for a 40 ms deep-buffer output); an app that refills its track when
+half of it is free, as 4.4's `AudioTrack` wakes it, then had too little
+ready for the second period, and that period was silent for it (Where's
+My Water's FMOD music: about 2% of periods; none since). The other ROMs'
+HALs still pass the back-pressure on.
+
+The HAL also
 reports a presentation position of frames written minus its latency
 (160 ms: the socket, the player's buffer and the phone's output; an
 estimate).

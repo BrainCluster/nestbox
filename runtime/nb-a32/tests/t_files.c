@@ -173,5 +173,19 @@ int main(int argc, char** argv) {
     CHECK("a mapping over the limit fails", big == MAP_FAILED && errno == ENOMEM);
     void* small = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK("a small one works", small != MAP_FAILED);
+
+    // As PER_LINUX32 (bionic sets it; set again here for older ones),
+    // /proc/cpuinfo is the 32-bit one: FMOD Ex looks for vfp and neon.
+    syscall(SYS_personality, 0x0008);
+    char info[8192] = "";
+    FILE* ci = fopen("/proc/cpuinfo", "r");
+    size_t got = ci ? fread(info, 1, sizeof info - 1, ci) : 0;
+    if (ci) fclose(ci);
+    info[got] = 0;
+    char* feat = strstr(info, "Features");
+    char* eol = feat ? strchr(feat, '\n') : NULL;
+    if (eol) *eol = 0;
+    CHECK("/proc/cpuinfo: 32-bit features", feat && strstr(feat, " vfp ") && strstr(feat, " neon ") &&
+                                                strstr(info, "model name") && !strstr(feat, "asimd"));
     return 0;
 }
