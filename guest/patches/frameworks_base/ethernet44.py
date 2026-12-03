@@ -84,6 +84,37 @@ replace(
 """,
 )
 
+# Apps see the network as Wi-Fi (TYPE_WIFI): the overlay lists Wi-Fi
+# ("wifi,1,1,..."), ConnectivityService makes this tracker for it
+# (connectivity44.py), and its NetworkInfo must carry that type, which
+# ConnectivityService uses to find the tracker.
+# Apps of 4.4's time expect a Wi-Fi network; some use
+# getNetworkInfo(TYPE_WIFI) without a null check (Where's My Water). As on
+# Wi-Fi, the extra information is the SSID in quotes, not the MAC address.
+replace(
+    """    private static final String NETWORKTYPE = "ETHERNET";
+""",
+    """    private static final String NETWORKTYPE = "WIFI";
+    private static final String NESTBOX_SSID = "\\"Nestbox\\"";
+""",
+)
+replace(
+    "        mNetworkInfo = new NetworkInfo(ConnectivityManager.TYPE_ETHERNET, 0, NETWORKTYPE, \"\");\n",
+    "        mNetworkInfo = new NetworkInfo(ConnectivityManager.TYPE_WIFI, 0, NETWORKTYPE, \"\");\n",
+)
+replace(
+    "        mNetworkInfo.setDetailedState(DetailedState.DISCONNECTED, null, mHwAddr);\n",
+    "        mNetworkInfo.setDetailedState(DetailedState.DISCONNECTED, null, NESTBOX_SSID);\n",
+)
+replace(
+    "                mNetworkInfo.setDetailedState(DetailedState.CONNECTED, null, mHwAddr);\n",
+    "                mNetworkInfo.setDetailedState(DetailedState.CONNECTED, null, NESTBOX_SSID);\n",
+)
+replace(
+    "                            mNetworkInfo.setExtraInfo(mHwAddr);\n",
+    "                            mNetworkInfo.setExtraInfo(NESTBOX_SSID);\n",
+)
+
 # LinkAddress and RouteInfo are in the tracker's own package.
 with open(path, "w", encoding="utf-8", newline="") as f:
     f.write(s)

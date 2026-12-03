@@ -44,19 +44,19 @@ check "no service is restarting" '! getprop | grep -q "^\[init.svc.*\]: \[restar
 check "the guest's adbd does not run" '! running /sbin/adbd'
 
 # Google's image: one CPU (the uniprocessor profile). Nestbox's own ROM
-# is built for several and finds its network as Ethernet (rom-build.md
-# section 10).
+# is built for several and finds its network through the Ethernet tracker,
+# which apps see as Wi-Fi (rom-build.md section 10).
 if [ "$(getprop ro.product.brand)" = Nestbox ]; then
     echo "# Nestbox's own ROM"
     check "it runs on several CPUs" \
         'grep Cpus_allowed_list /proc/self/status | grep -qE "[-,]"'
     waited=0
-    while ! dumpsys connectivity | grep -q "Active network: ETHERNET" && [ $waited -lt 30 ]; do
+    while ! dumpsys connectivity | grep -q "Active network: WIFI" && [ $waited -lt 30 ]; do
         sleep 1
         waited=$((waited + 1))
     done
-    check "the framework's active network is Ethernet" \
-        'dumpsys connectivity | grep -q "Active network: ETHERNET"'
+    check "the framework's active network is Wi-Fi" \
+        'dumpsys connectivity | grep -q "Active network: WIFI"'
     check "eth0 has Nestbox's address" \
         'dumpsys connectivity | grep "InterfaceName: eth0" | grep -q "10.0.2.15/24"'
 else

@@ -232,7 +232,9 @@ nestbox5_tree() {
 
 # Nestbox's Android 4.4 device tree and patches (card E4). No NestboxNet:
 # it needs API 21 (NetworkAgent). The network is the framework's Ethernet
-# tracker instead, given Nestbox's configuration (ethernet44.py). The GL
+# tracker instead, given Nestbox's configuration and shown to apps as Wi-Fi
+# (ethernet44.py); Wi-Fi and mobile network info is never null
+# (connectivity44.py). The GL
 # pipe stream reads only what is missing (pipestream44.py), and a GL
 # thread's freed state is not used again at its exit (threadinfo44.py).
 # Settings' status screen asks for a phone only where there is mobile data
@@ -258,6 +260,8 @@ patches4() {
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     git -C "$AOSP/frameworks/base" checkout -q -- core/java/android/net/EthernetDataTracker.java
     python3.8 "$HERE/patches/frameworks_base/ethernet44.py" "$AOSP/frameworks/base"
+    git -C "$AOSP/frameworks/base" checkout -q -- services/java/com/android/server/ConnectivityService.java
+    python3.8 "$HERE/patches/frameworks_base/connectivity44.py" "$AOSP/frameworks/base"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/QemuPipeStream.cpp
     python3.8 "$HERE/patches/device_goldfish/pipestream44.py" "$AOSP/device/generic/goldfish"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/OpenglSystemCommon/ThreadInfo.cpp
