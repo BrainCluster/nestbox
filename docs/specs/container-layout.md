@@ -11,6 +11,8 @@ Status: accepted for M1. The ROM package signature part is used from M5 (card K5
     rootfs.tar.zst           the package payload, kept for creating new containers
   containers/<container-id>/
     container.json           config (section 2)
+    rom.json                 copy of the ROM's manifest (section 2.1)
+    precompiled              the ROM's precompiled files in root/ (section 4.1)
     root/                    the guest's "/"            = ProcState.root
     links/                   hard-link store (SP3)      = ProcState.links
     run/                     supervisor sockets         = ProcState.sock_dir
@@ -436,6 +438,33 @@ containers/<id>` (it reads `.tar.zst` and plain `.tar`), then writes
    symlinks required by SP3 section 4.
 5. Create device placeholders for every entry of the device table.
 6. Write `container.json`.
+
+### 4.1 The ROM's precompiled code
+
+Android 14's ART Service deletes, in its cleanup (the phone's overnight
+maintenance), every `oat/<isa>/*.odex`, `*.vdex` and `*.art` in an app's
+data that it does not know: its rule for apps' own compiled code. A
+virtual phone's system is in Nestbox's data, so the guest loses the
+precompiled code of its framework and system apps. Their jars and APKs
+have no `classes.dex` left beside it, and system_server stops on its
+first class: the zygote restarts forever (seen 2026-12-04 on the F6,
+Android 16, with Google's 7.1 image). The boot image in
+`system/framework/<isa>/` is not in an `oat/` directory and stays.
+
+`nb-run extract` writes `precompiled`: those files of the ROM
+(`rompkg::precompiled_path`), one path per line, relative to `root/`.
+Before every boot `nb-run run --boot` checks them. If one is missing, or
+the container has no list yet (made before 2026-12-04), it reads the
+installed ROM's rootfs once, restores the missing files with their owner
+and mode, and writes the list; `supervisor.log` says how many. It
+restores only from the very rootfs the container was made from (the
+same `rootfs.sha256` in both manifests): code compiled against another
+build's boot image would not load. Otherwise, and for containers without
+a ROM, it warns and boots as before.
+
+Files the guest compiles itself (apps it installed, in `/data/app/*/oat`)
+are deleted the same way. The guest compiles them again or runs them
+from their APKs.
 
 Deleting a container removes its directory with `nb-run delete` (`rmtree.rs`).
 It never follows a symlink: absolute guest links point into the host, and

@@ -384,7 +384,11 @@ pub unsafe fn execve(
     // (PROFILE_LEGACY_MMAP): an unlimited stack at exec selects it, in the
     // kernel and likewise in nb-a32; the loader restores the limit.
     let legacy = !is64 && s.profile & nb_abi::PROFILE_LEGACY_MMAP != 0;
-    let old_stack = if legacy { sys::set_stack_soft(u64::MAX) } else { None };
+    let old_stack = if legacy {
+        sys::set_stack_soft(u64::MAX)
+    } else {
+        None
+    };
     // SAFETY: program path, argv and envp are valid NUL-terminated arrays.
     let r = unsafe { sys!(nr::EXECVE, program, new_argv, envp) };
     // Only reached on failure.

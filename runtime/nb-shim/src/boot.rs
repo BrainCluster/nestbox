@@ -420,7 +420,10 @@ pub unsafe fn loader_main(sp: *mut usize) -> ! {
         {
             let cur = sys!(nr::PERSONALITY, 0xffff_ffffusize);
             if cur >= 0 && cur & 0xff != PER_LINUX32 {
-                sys!(nr::PERSONALITY, (cur as usize & !0xff) | PER_LINUX32 as usize);
+                sys!(
+                    nr::PERSONALITY,
+                    (cur as usize & !0xff) | PER_LINUX32 as usize
+                );
             }
         }
 

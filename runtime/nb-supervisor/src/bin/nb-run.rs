@@ -223,6 +223,136 @@ mod android {
     /// the profile, boot properties and environment from it.
     const ROM_COPY: &str = "rom.json";
 
+    /// The ROM's precompiled files in the container, one guest path per
+    /// line relative to root/ (rompkg::precompiled_path): what
+    /// repair_precompiled checks before a boot.
+    const PRECOMPILED: &str = "precompiled";
+
+    /// A rootfs archive: zstd-compressed for ROMs (container-layout.md
+    /// section 3), plain tar for development images.
+    fn open_rootfs(tar_path: &Path) -> Res<tar::Archive<Box<dyn Read>>> {
+        let file = ctx(fs::File::open(tar_path), "open", tar_path)?;
+        let buffered = io::BufReader::with_capacity(1 << 20, file);
+        let reader: Box<dyn Read> = if tar_path.extension().is_some_and(|e| e == "zst") {
+            Box::new(
+                ruzstd::decoding::StreamingDecoder::new(buffered)
+                    .map_err(|e| format!("{}: not a zstd archive: {e}", tar_path.display()))?,
+            )
+        } else {
+            Box::new(buffered)
+        };
+        Ok(tar::Archive::new(reader))
+    }
+
+    /// A regular file from the archive at `dst`, with its mode and owner.
+    fn write_entry(e: &mut impl Read, dst: &Path, meta: &Meta) -> Res<()> {
+        let mut out = ctx(fs::File::create(dst), "create", dst)?;
+        io::copy(e, &mut out).map_err(|x| format!("write {}: {x}", dst.display()))?;
+        let rm = real_mode(meta.mode, false) as u32;
+        ctx(
+            fs::set_permissions(dst, fs::Permissions::from_mode(rm)),
+            "chmod",
+            dst,
+        )?;
+        set_meta(dst, meta)
+    }
+
+    fn entry_meta(h: &tar::Header) -> Meta {
+        Meta {
+            kind: META_KIND_REAL,
+            mode: (h.mode().unwrap_or(0o644) & 0o7777) as u16,
+            uid: h.uid().unwrap_or(0) as u32,
+            gid: h.gid().unwrap_or(0) as u32,
+            rdev: 0,
+            nlink: 0,
+        }
+    }
+
+    fn write_list(dir: &Path, names: &[PathBuf]) -> Res<()> {
+        let mut text = String::new();
+        for n in names {
+            text.push_str(&n.to_string_lossy());
+            text.push('\n');
+        }
+        let tmp = dir.join(format!("{PRECOMPILED}.tmp"));
+        ctx(fs::write(&tmp, text), "write", &tmp)?;
+        ctx(fs::rename(&tmp, dir.join(PRECOMPILED)), "rename", &tmp)
+    }
+
+    /// Restores the ROM's precompiled files that are missing from the
+    /// container (rompkg::precompiled_path: Android 14's ART Service
+    /// deletes them in its cleanup, and the guest's system then fails to
+    /// start). Fast when the list says nothing is missing; otherwise one
+    /// pass over the installed ROM's rootfs, which must be the very one
+    /// the container was made from: code compiled for another build of the
+    /// boot image would not load. Returns how many files it restored.
+    fn repair_precompiled(dir: &Path) -> Res<u32> {
+        use nb_supervisor::rompkg;
+        let root = dir.join("root");
+        if let Ok(list) = fs::read_to_string(dir.join(PRECOMPILED))
+            && list
+                .lines()
+                .filter(|l| !l.is_empty())
+                .all(|l| fs::symlink_metadata(root.join(l)).is_ok())
+        {
+            return Ok(0);
+        }
+        // Development containers have no ROM to restore from.
+        let Ok(copy) = fs::read(dir.join(ROM_COPY)) else {
+            return Ok(0);
+        };
+        let Ok(mine) = rompkg::parse_manifest(&copy) else {
+            return Ok(0);
+        };
+        // files/containers/<id> and files/roms/<rom id>.
+        let rom_dir = match dir.parent().and_then(Path::parent) {
+            Some(files) => files.join("roms").join(&mine.id),
+            None => return Ok(0),
+        };
+        let installed = fs::read(rom_dir.join("rom.json"))
+            .ok()
+            .and_then(|b| rompkg::parse_manifest(&b).ok());
+        match installed {
+            Some(m) if m.rootfs.sha256.eq_ignore_ascii_case(&mine.rootfs.sha256) => {}
+            _ => {
+                return Err(format!(
+                    "the installed ROM {} is not the build this virtual phone was made from; \
+                     cannot check its precompiled files",
+                    mine.id
+                ));
+            }
+        }
+        let mut ar = open_rootfs(&rom_dir.join("rootfs.tar.zst"))?;
+        let (mut names, mut restored) = (Vec::new(), 0u32);
+        let entries = ar.entries().map_err(|e| format!("read archive: {e}"))?;
+        for entry in entries {
+            let mut e = entry.map_err(|e| format!("read archive: {e}"))?;
+            if !matches!(
+                e.header().entry_type(),
+                tar::EntryType::Regular | tar::EntryType::Continuous
+            ) {
+                continue;
+            }
+            let name = e.path().map_err(|e| format!("bad name: {e}"))?.into_owned();
+            let Some(rel) = rompkg::precompiled_path(&name) else {
+                continue;
+            };
+            let dst = safe_join(&root, &rel)?;
+            if fs::symlink_metadata(&dst).is_err() {
+                // ART Service leaves the directories.
+                if let Some(parent) = dst.parent() {
+                    ctx(fs::create_dir_all(parent), "mkdir", parent)?;
+                }
+                let meta = entry_meta(e.header());
+                write_entry(&mut e, &dst, &meta)?;
+                restored += 1;
+            }
+            names.push(rel);
+        }
+        write_list(dir, &names)?;
+        Ok(restored)
+    }
+
     pub fn extract(tar_path: &str, dir: &str, rom: Option<&str>) -> Res<()> {
         // Checked before anything is unpacked: a ROM this runtime cannot
         // boot makes no container.
@@ -251,20 +381,9 @@ mod android {
         // SAFETY: umask has no preconditions.
         unsafe { libc::umask(0) };
 
-        let file = ctx(fs::File::open(tar_path), "open", Path::new(tar_path))?;
-        let buffered = io::BufReader::with_capacity(1 << 20, file);
-        // ROMs keep their rootfs zstd-compressed (container-layout.md
-        // section 3); development images are plain tar.
-        let reader: Box<dyn Read> = if tar_path.ends_with(".zst") {
-            Box::new(
-                ruzstd::decoding::StreamingDecoder::new(buffered)
-                    .map_err(|e| format!("{tar_path}: not a zstd archive: {e}"))?,
-            )
-        } else {
-            Box::new(buffered)
-        };
-        let mut ar = tar::Archive::new(reader);
+        let mut ar = open_rootfs(Path::new(tar_path))?;
         let (mut files, mut dirs, mut links) = (0u32, 0u32, 0u32);
+        let mut precompiled = Vec::new();
         let entries = ar.entries().map_err(|e| format!("read archive: {e}"))?;
         for entry in entries {
             let mut e = entry.map_err(|e| format!("read archive: {e}"))?;
@@ -294,16 +413,10 @@ mod android {
                     dirs += 1;
                 }
                 T::Regular | T::Continuous => {
-                    let mut out = ctx(fs::File::create(&dst), "create", &dst)?;
-                    io::copy(&mut e, &mut out)
-                        .map_err(|x| format!("write {}: {x}", dst.display()))?;
-                    let rm = real_mode(mode, false) as u32;
-                    ctx(
-                        fs::set_permissions(&dst, fs::Permissions::from_mode(rm)),
-                        "chmod",
-                        &dst,
-                    )?;
-                    set_meta(&dst, &meta)?;
+                    write_entry(&mut e, &dst, &meta)?;
+                    if let Some(rel) = nb_supervisor::rompkg::precompiled_path(&name) {
+                        precompiled.push(rel);
+                    }
                     files += 1;
                 }
                 T::Symlink => {
@@ -399,6 +512,7 @@ mod android {
             let copy = dir.join(ROM_COPY);
             ctx(fs::write(&copy, bytes), "write", &copy)?;
         }
+        write_list(&dir, &precompiled)?;
         println!(
             "extracted {files} files, {dirs} directories, {links} symlinks into {}",
             root.display()
@@ -622,6 +736,16 @@ mod android {
         // What the ROM says about the guest (card E0). A command that joins
         // a running guest takes su from the running boot's command line.
         let rom = container_rom(&dir)?;
+        if boot {
+            // The ROM's precompiled code, which the phone's ART Service may
+            // have deleted (repair_precompiled). The guest may still boot
+            // without it (its apps run slower), so a failure only warns.
+            match repair_precompiled(&dir) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("nb-run: restored {n} precompiled files from the ROM"),
+                Err(e) => eprintln!("nb-run: precompiled files not checked: {e}"),
+            }
+        }
         if !boot && let Ok(c) = fs::read_to_string(dir.join("cmdline")) {
             su = c
                 .split_whitespace()

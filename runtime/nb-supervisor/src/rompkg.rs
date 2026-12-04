@@ -144,6 +144,32 @@ pub fn valid_id(id: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
+/// A ROM file that is precompiled code in an `oat/<isa>/` directory
+/// (`*.odex`, `*.vdex`, `*.art`), as a path relative to the guest's root;
+/// None for any other file. Android 14's ART Service deletes such files
+/// anywhere in an app's data when its cleanup does not know them, and a
+/// virtual phone's whole system is in Nestbox's data, so `nb-run` restores
+/// them from the ROM before a boot (container-layout.md section 4.1).
+pub fn precompiled_path(name: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let parts: Vec<&std::ffi::OsStr> = name
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    let n = parts.len();
+    if n < 3 || parts[n - 3] != "oat" {
+        return None;
+    }
+    let file = Path::new(parts[n - 1]);
+    match file.extension().and_then(|e| e.to_str()) {
+        Some("odex" | "vdex" | "art") => Some(parts.iter().collect()),
+        _ => None,
+    }
+}
+
 /// Parses and checks a manifest.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImportError> {
     let m: Manifest = serde_json::from_slice(bytes)
@@ -394,6 +420,22 @@ mod tests {
     const SIGNATURE_TEXT: &str = include_str!("../fixtures/rom.json.minisig");
     /// What `fixtures/rom.json`'s rootfs size and checksum describe.
     const ROOTFS_BYTES: &[u8] = b"not really a zstd archive, but the checksum is what counts\n";
+
+    #[test]
+    fn precompiled_paths() {
+        let p = |s: &str| precompiled_path(Path::new(s)).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(
+            p("./system/framework/oat/arm64/services.odex").as_deref(),
+            Some("system/framework/oat/arm64/services.odex")
+        );
+        assert!(p("system/priv-app/SystemUI/oat/arm64/SystemUI.vdex").is_some());
+        assert!(p("system/app/Foo/oat/arm/Foo.art").is_some());
+        // The boot image is not in an oat directory: ART Service keeps it.
+        assert_eq!(p("system/framework/arm64/boot.oat"), None);
+        assert_eq!(p("system/framework/arm64/boot.art"), None);
+        assert_eq!(p("system/framework/oat/arm64/services.jar"), None);
+        assert_eq!(p("oat/arm64"), None);
+    }
 
     fn package(parts: &[(&str, &[u8])]) -> Vec<u8> {
         let mut b = tar::Builder::new(Vec::new());

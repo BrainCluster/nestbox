@@ -211,7 +211,6 @@ impl Sensors {
         unsafe { libc::epoll_ctl(self.ep, libc::EPOLL_CTL_ADD, fd, &mut ev) };
     }
 
-
     /// Takes over a guest's `qemud:sensors` connection, already watched by
     /// the loop.
     pub fn attach_guest(&mut self, fd: RawFd) {
