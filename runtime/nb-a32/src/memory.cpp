@@ -456,6 +456,8 @@ long guest_maps_fd() {
                 pos = end;
                 continue;
             }
+            // The main thread's stack ends at STACK_TOP, as its own line.
+            if (pos < STACK_TOP && end > STACK_TOP) end = STACK_TOP;
             char p[5] = {prot & PROT_READ ? 'r' : '-', prot & PROT_WRITE ? 'w' : '-', prot & PROT_EXEC ? 'x' : '-',
                          perms[3], 0};
             char buf[1200];
@@ -465,6 +467,10 @@ long guest_maps_fd() {
             char rest[1024] = "";
             sscanf(line + consumed, "%lx %1023[^\n]", &off, rest);
             off += pos - glo;
+            // The line with the initial stack pointer is "[stack]", as the
+            // kernel names it: bionic up to 5.1 finds the main thread's
+            // stack by that name (pthread_getattr_np, which ART calls).
+            if (pos <= guest_start_stack && guest_start_stack < end) snprintf(rest, sizeof rest, "00:00 0          [stack]");
             snprintf(buf, sizeof buf, "%08x-%08x %s %08lx %s\n", static_cast<uint32_t>(pos),
                      static_cast<uint32_t>(end), p, off, rest);
             out += buf;

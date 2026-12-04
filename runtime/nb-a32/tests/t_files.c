@@ -153,16 +153,21 @@ int main(int argc, char** argv) {
     void* br = sbrk(0);
     CHECK("brk grows", sbrk(1 << 20) == br && sbrk(0) == (char*)br + (1 << 20));
     FILE* maps = fopen("/proc/self/maps", "r");
-    int has_stack = 0, lines = 0;
+    int has_stack = 0, named = 0, lines = 0;
     char line[512];
     while (maps && fgets(line, sizeof line, maps)) {
         lines++;
         unsigned lo, hi;
-        if (sscanf(line, "%x-%x", &lo, &hi) == 2 && lo <= (unsigned)(uintptr_t)&line && (unsigned)(uintptr_t)&line < hi)
-            has_stack = 1;
+        int here = sscanf(line, "%x-%x", &lo, &hi) == 2 && lo <= (unsigned)(uintptr_t)&line &&
+                   (unsigned)(uintptr_t)&line < hi;
+        if (here) has_stack = 1;
+        // bionic up to 5.1 looks for the line ending in " [stack]".
+        size_t n = strlen(line);
+        if (here && n > 9 && strcmp(line + n - 9, " [stack]\n") == 0) named = 1;
     }
     if (maps) fclose(maps);
     CHECK("/proc/self/maps has the stack", has_stack && lines > 3);
+    CHECK("/proc/self/maps names it [stack]", named);
 
     // RLIMIT_AS, as 7.1's mediaextractor sets it (under nb-a32 it is kept
     // for the guest's mappings; nb-a32 itself is not limited).
