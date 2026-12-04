@@ -20,6 +20,10 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
+#include <ctype.h>
+#include <string.h>
+#include <string>
+
 static inline void* SafePointerFromUInt(GLuint value) {
   return (void*)(uintptr_t)value;
 }
@@ -125,5 +129,31 @@ void GLESv2Decoder::s_glDrawElementsOffset(void *self, GLenum mode, GLsizei coun
 void GLESv2Decoder::s_glShaderString(void *self, GLuint shader, const GLchar* string, GLsizei len)
 {
     GLESv2Decoder *ctx = (GLESv2Decoder *)self;
+    // Nestbox: the guest's encoder turns external samplers into 2D ones
+    // (it binds external textures as 2D textures here) and deletes the
+    // shader's "#extension GL_OES_EGL_image_external" line, but it rewrites
+    // only declarations followed by a name. Android 11's Skia also writes
+    // "precision mediump samplerExternalOES;", which then reached the
+    // driver without its extension and failed to compile: hardware bitmaps
+    // (the launcher's icons) were not drawn. Rewrite what is left the same
+    // way; a second precision statement for sampler2D is allowed.
+    static const char kExternal[] = "samplerExternalOES";
+    static const char kSampler2D[] = "sampler2D         ";
+    static_assert(sizeof(kExternal) == sizeof(kSampler2D), "same length");
+    if (string && strstr(string, kExternal)) {
+        std::string src(string);
+        auto ident = [](char ch) { return isalnum((unsigned char)ch) || ch == '_'; };
+        for (size_t at = src.find(kExternal); at != std::string::npos;
+             at = src.find(kExternal, at + 1)) {
+            size_t end = at + sizeof(kExternal) - 1;
+            if ((at > 0 && ident(src[at - 1])) || (end < src.size() && ident(src[end]))) {
+                continue;
+            }
+            src.replace(at, sizeof(kExternal) - 1, kSampler2D);
+        }
+        const GLchar* s = src.c_str();
+        ctx->glShaderSource(shader, 1, &s, NULL);
+        return;
+    }
     ctx->glShaderSource(shader, 1, &string, NULL);
 }

@@ -512,7 +512,7 @@ const SO_PEERCRED: usize = 17;
 
 /// Reads the virtual credentials of another guest process straight from its
 /// state area, which sits at a fixed address in every guest process (SP1).
-fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
+pub(crate) fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
     let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
     let size = core::mem::size_of::<nb_abi::Creds>();
     let offset = nb_abi::STATE_OFFSET + core::mem::offset_of!(nb_abi::ProcState, creds);
@@ -600,7 +600,10 @@ fn peer_creds_mem(pid: i32, addr: u64) -> Option<nb_abi::Creds> {
 }
 
 /// `getsockopt(SO_PEERCRED)`: report the peer's guest uid and gid instead of
-/// the host app's.
+/// the host app's, and the container's init as pid 1, as `/proc/1` shows it
+/// (card E11: Android 11's init treats a `selinux.restorecon_recursive` set
+/// by any pid but 1 as a request, so its own "done" answer started the
+/// restorecon again, for good, and vold waited for it with user 0 locked).
 ///
 /// # Safety
 /// Guest pointers must be valid per the syscall's contract.
@@ -618,6 +621,9 @@ pub unsafe fn getsockopt(a: &[usize; 6]) -> isize {
         if let Some(c) = peer_creds(pid) {
             ucred.add(1).write_unaligned(c.euid);
             ucred.add(2).write_unaligned(c.egid);
+        }
+        if pid > 1 && pid == st().init_pid {
+            ucred.write_unaligned(1);
         }
     }
     r

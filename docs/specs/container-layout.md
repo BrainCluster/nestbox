@@ -154,9 +154,15 @@ the kernel's configuration.
 The kernel the guest sees is Nestbox's, so it is the one the image asks
 for. `nb_supervisor::vintf` reads the image's matrix,
 `system/etc/vintf/compatibility_matrix.<level>.xml` for the vendor
-manifest's `target-level` (otherwise `system/compatibility_matrix.xml`),
-and takes the newest kernel version it names. It then collects the options
-of every entry for that version whose conditions hold on an arm64 kernel:
+manifest's `<kernel target-level>`, or its `target-level` when it has none
+(otherwise `system/compatibility_matrix.xml`). Since Android 11 the kernel
+is checked against the matrix of its own level: the emulator's vendor is
+level 3 with a level 5 kernel (card E11). It takes the newest kernel
+version the matrix names in the phone kernel's major.minor series, or the
+newest of all when the series is not listed, so that a guest which tunes
+itself by `uname` sees the real kernel's features. It then collects the
+options of every entry for that version whose conditions hold on an arm64
+kernel:
 
 - `ProcState.kernel_release` (state version 3): the shim's `uname` returns
   that release (`4.14.42` for Android 9); the other fields are the host's.
@@ -164,7 +170,7 @@ of every entry for that version whose conditions hold on an arm64 kernel:
   to `/proc/config.gz` (zlib's `gzopen` reads a plain file as it is).
 
 An image without a matrix (Android 7.1) has neither: `uname` is the host's,
-and there is no `/proc/config.gz`. Unit tests: `vintf` (3), one of them on
+and there is no `/proc/config.gz`. Unit tests: `vintf` (5), one of them on
 Android 9's matrix (`fixtures/compatibility_matrix.3.xml`).
 
 ### 2.3 The guest's battery

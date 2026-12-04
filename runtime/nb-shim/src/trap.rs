@@ -75,6 +75,8 @@ const TRAPS_A64: &[u32] = &[
     a64::SETFSUID,
     a64::SETFSGID,
     a64::SETGROUPS,
+    a64::SCHED_SETSCHEDULER,
+    a64::SCHED_SETATTR,
     a64::RT_SIGACTION,
     a64::RT_SIGPROCMASK,
     a64::SIGALTSTACK,
@@ -181,6 +183,8 @@ const TRAPS_A32: &[u32] = &[
     a32::SETFSUID32,
     a32::SETFSGID32,
     a32::SETGROUPS32,
+    a32::SCHED_SETSCHEDULER,
+    a32::SCHED_SETATTR,
     a32::RT_SIGACTION,
     // 32-bit bionic's sigaction() uses the old call (its sigset_t is too
     // small for rt_sigaction); it must not replace the SIGSYS handler either.
@@ -1444,6 +1448,33 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             | alias::SETRESGID
             | alias::SETFSUID
             | alias::SETFSGID => set_ids(n, a),
+
+            // Real-time policies, which an app may not take (card E11):
+            // bionic's 64-bit pthread_create fails when the policy its
+            // attributes ask for is refused, and Android 11's Bluetooth
+            // stack asks for SCHED_FIFO in every timer_create(SIGEV_THREAD)
+            // and aborted without its timers. The thread keeps the normal
+            // policy.
+            nr::SCHED_SETSCHEDULER | nr::SCHED_SETATTR => {
+                let r = raw(n as usize, a);
+                let policy = if n == nr::SCHED_SETSCHEDULER {
+                    a[1] as u32
+                } else if a[1] != 0 {
+                    // struct sched_attr { u32 size; u32 sched_policy; ... }
+                    (a[1] as *const u32).add(1).read_unaligned()
+                } else {
+                    0
+                };
+                const SCHED_FIFO: u32 = 1;
+                const SCHED_RR: u32 = 2;
+                const SCHED_RESET_ON_FORK: u32 = 0x4000_0000;
+                let policy = policy & !SCHED_RESET_ON_FORK;
+                if r == -(EPERM as isize) && (policy == SCHED_FIFO || policy == SCHED_RR) {
+                    0
+                } else {
+                    r
+                }
+            }
 
             nr::CAPGET => capget(a[0] as *mut u32, a[1] as *mut u32),
             nr::CAPSET => capset(a[0] as *const u32, a[1] as *const u32),

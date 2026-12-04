@@ -7,8 +7,9 @@
 //! with your device". The guest runs on the phone's kernel, which is
 //! usually newer than any the image lists (Android 9 lists 4.4, 4.9 and
 //! 4.14) and whose configuration an app cannot read. The kernel the guest
-//! sees is Nestbox's, so it is the one the image asks for: the newest
-//! version its matrix names, with a configuration that has every option the
+//! sees is Nestbox's, so it is the one the image asks for: a version its
+//! matrix names (the phone kernel's own major.minor when the matrix has it,
+//! otherwise the newest), with a configuration that has every option the
 //! matrix requires.
 //!
 //! Pure code apart from [`for_image`], unit-tested on the build machine.
@@ -30,18 +31,50 @@ pub fn for_image(root: &Path) -> Option<Kernel> {
     let manifest = ["vendor/etc/vintf/manifest.xml", "vendor/manifest.xml"]
         .iter()
         .find_map(|p| std::fs::read_to_string(root.join(p)).ok());
-    let level = manifest
-        .as_deref()
-        .and_then(|m| attr(m, "<manifest", "target-level"));
+    let level = manifest.as_deref().and_then(matrix_level);
     let mut paths = Vec::new();
     if let Some(l) = level {
         paths.push(format!("system/etc/vintf/compatibility_matrix.{l}.xml"));
     }
     paths.push("system/compatibility_matrix.xml".into());
+    let host = host_release()
+        .and_then(|r| parse_version(r.split('-').next()?))
+        .map(|v| (v.0, v.1));
     paths
         .iter()
         .find_map(|p| std::fs::read_to_string(root.join(p)).ok())
-        .and_then(|m| from_matrix(&m))
+        .and_then(|m| from_matrix_for(&m, host))
+}
+
+/// The phone kernel's `uname` release (an app may not read
+/// `/proc/sys/kernel/osrelease`).
+#[cfg(unix)]
+fn host_release() -> Option<String> {
+    // SAFETY: uname fills the zeroed struct; its fields are NUL-terminated.
+    unsafe {
+        let mut u: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut u) != 0 {
+            return None;
+        }
+        let r = std::ffi::CStr::from_ptr(u.release.as_ptr());
+        Some(r.to_string_lossy().into_owned())
+    }
+}
+
+#[cfg(not(unix))]
+fn host_release() -> Option<String> {
+    None
+}
+
+/// The level of the framework matrix whose kernels the device's kernel must
+/// meet: the device manifest's `<kernel target-level>` (Android 11: the
+/// emulator's vendor is level 3 with a level 5 kernel, and the kernel is
+/// checked against matrix 5), otherwise the manifest's own `target-level`.
+fn matrix_level(manifest: &str) -> Option<String> {
+    let kernel = manifest
+        .find("<kernel")
+        .and_then(|i| attr(&manifest[i..], "<kernel", "target-level"));
+    kernel.or_else(|| attr(manifest, "<manifest", "target-level"))
 }
 
 /// One `<kernel>` entry of a matrix.
@@ -80,8 +113,20 @@ impl Config {
 /// version, the options of every entry for it whose conditions hold (on an
 /// arm64 kernel).
 pub fn from_matrix(xml: &str) -> Option<Kernel> {
+    from_matrix_for(xml, None)
+}
+
+/// [`from_matrix`], preferring the newest version with the host kernel's
+/// major.minor, so that a guest which tunes itself by `uname` sees the
+/// features the real kernel has.
+pub fn from_matrix_for(xml: &str, host: Option<(u32, u32)>) -> Option<Kernel> {
     let entries = kernels(xml);
-    let version = entries.iter().map(|e| e.version).max()?;
+    let same = entries
+        .iter()
+        .map(|e| e.version)
+        .filter(|v| Some((v.0, v.1)) == host)
+        .max();
+    let version = same.or_else(|| entries.iter().map(|e| e.version).max())?;
     let mine: Vec<&Entry> = entries.iter().filter(|e| e.version == version).collect();
     let mut set = vec![Config {
         key: "CONFIG_ARM64".into(),
@@ -289,6 +334,23 @@ mod tests {
                 "CONFIG_RANGE=8",
             ]
         );
+    }
+
+    #[test]
+    fn the_host_kernels_series_when_listed() {
+        assert_eq!(from_matrix_for(MATRIX, Some((4, 9))).unwrap().release, "4.9.84");
+        assert_eq!(from_matrix_for(MATRIX, Some((4, 19))).unwrap().release, "4.14.42");
+    }
+
+    #[test]
+    fn the_kernels_own_level() {
+        let m = r#"<manifest version="2.0" type="device" target-level="3">
+    <hal format="hidl"><name>a</name></hal>
+    <kernel target-level="5"/>
+</manifest>"#;
+        assert_eq!(matrix_level(m).as_deref(), Some("5"));
+        let old = r#"<manifest version="1.0" type="device" target-level="3"><hal/></manifest>"#;
+        assert_eq!(matrix_level(old).as_deref(), Some("3"));
     }
 
     #[test]

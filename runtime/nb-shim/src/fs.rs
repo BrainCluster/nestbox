@@ -704,6 +704,87 @@ fn open_cmdline(who: &[u8], flags: u32) -> Option<isize> {
     }
 }
 
+/// Opens a memfd holding `/proc/<who>/status` with the guest's uids and
+/// gids in its `Uid:` and `Gid:` lines (card E11). The kernel shows the host
+/// app's; Android 11's ActivityManager checks a provider's process with
+/// `Process.getUidForPid` and, seeing system_server as uid 10077, took it
+/// for dead and detached the settings provider from every client.
+///
+/// `host` is the translated path (so `/proc/1` is the container's init);
+/// the process is the one the file's `Tgid:` line names. `None` for a
+/// process that is not a guest.
+fn open_status(host: *const u8, flags: u32) -> Option<isize> {
+    let mut buf = [0u8; 4096];
+    // SAFETY: valid path and buffer.
+    let len = unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, host, O_RDONLY | O_CLOEXEC);
+        if fd < 0 {
+            return None;
+        }
+        let r = sys!(nr::READ, fd, buf.as_mut_ptr(), buf.len());
+        sys!(nr::CLOSE, fd);
+        r
+    };
+    if len <= 0 || len as usize == buf.len() {
+        return None;
+    }
+    let data = &buf[..len as usize];
+    let field = |name: &[u8]| -> Option<&[u8]> {
+        data.split(|&b| b == b'\n')
+            .find_map(|l| l.strip_prefix(name))
+            .map(|v| v.trim_ascii())
+    };
+    let mut tgid: i32 = 0;
+    for &c in field(b"Tgid:")? {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        tgid = tgid.checked_mul(10)?.checked_add((c - b'0') as i32)?;
+    }
+    let c = crate::net::peer_creds(tgid)?;
+    let mut out = [0u8; 4096 + 128];
+    let mut n = 0;
+    let mut put = |s: &[u8]| {
+        out[n..n + s.len()].copy_from_slice(s);
+        n += s.len();
+    };
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        let ids = if line.starts_with(b"Uid:") {
+            Some((b"Uid:" as &[u8], [c.ruid, c.euid, c.suid, c.fsuid]))
+        } else if line.starts_with(b"Gid:") {
+            Some((b"Gid:" as &[u8], [c.rgid, c.egid, c.sgid, c.fsgid]))
+        } else {
+            None
+        };
+        match ids {
+            Some((tag, v)) => {
+                put(tag);
+                for id in v {
+                    let mut d = [0u8; 20];
+                    put(b"\t");
+                    put(fmt_dec(id as u64, &mut d));
+                }
+                put(b"\n");
+            }
+            None => put(line),
+        }
+    }
+    // SAFETY: plain syscalls on our own buffer.
+    unsafe {
+        let fd = sys!(
+            nr::MEMFD_CREATE,
+            c"status".as_ptr(),
+            if flags & O_CLOEXEC != 0 { 1 } else { 0 }
+        );
+        if fd < 0 {
+            return Some(fd);
+        }
+        sys!(nr::WRITE, fd, out.as_ptr(), n);
+        sys!(nr::LSEEK, fd, 0, 0, 0, 0);
+        Some(fd)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Syscall handlers. All are `unsafe` because they dereference guest pointers.
 // ---------------------------------------------------------------------------
@@ -716,6 +797,13 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
     if let Some((who, b"cmdline")) = proc_entry(g.bytes())
         && let Some(fd) = open_cmdline(who, flags)
+    {
+        return Ok(fd);
+    }
+    if let Some((_, leaf)) = proc_entry(g.bytes())
+        && (leaf == b"status" || (leaf.starts_with(b"task/") && leaf.ends_with(b"/status")))
+        && flags & 3 == O_RDONLY
+        && let Some(fd) = open_status(hp.ptr(), flags)
     {
         return Ok(fd);
     }
