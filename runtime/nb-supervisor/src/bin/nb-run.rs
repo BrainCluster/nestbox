@@ -1402,6 +1402,22 @@ mod android {
                 nb_supervisor::cpupin::pin_self(cpu);
             }
         }
+        // Android 4.4's memory layout for its 32-bit programs
+        // (PROFILE_LEGACY_MMAP): an unlimited stack at exec selects it, and
+        // the loader restores the limit.
+        if prof.bits & nb_abi::PROFILE_LEGACY_MMAP != 0 && !translate32 {
+            let mut lim = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: valid rlimit structure.
+            unsafe {
+                if libc::getrlimit(libc::RLIMIT_STACK, &mut lim) == 0 {
+                    lim.rlim_cur = lim.rlim_max;
+                    libc::setrlimit(libc::RLIMIT_STACK, &lim);
+                }
+            }
+        }
         // SAFETY: valid NUL-terminated arrays.
         unsafe { libc::execve(argv_p[0], argv_p.as_ptr(), env_p.as_ptr()) };
         Err(format!(

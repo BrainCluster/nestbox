@@ -75,6 +75,19 @@ execve(<loader for the target ABI>,
 The fd travels in `argv[1]` rather than the environment so that the loader can
 drop exactly two words from the initial stack (section 6).
 
+Memory layout of Android 4.4 and older (`PROFILE_LEGACY_MMAP`, set for ROMs
+below API 21): a native 32-bit guest program gets the kernel's legacy,
+bottom-up layout, its mappings from about 0x40000000 upwards, as the phones of
+its time had. A 64-bit kernel otherwise gives a 32-bit process the top-down
+layout, every mapping above 0xbf000000, and old code that takes addresses for
+signed numbers breaks: Unity 3's embedded linker (Temple Run, 2012) refuses
+any library at 0x80000000 or above ("no vspace available"). The kernel picks
+the layout at `execve` from the stack limit, so the exec that starts the
+loader (the shim's `execve`, `nb-run`'s first spawn) raises the soft
+`RLIMIT_STACK` to unlimited (the hard limit an app gets) and the loader sets
+it back to 8 MiB right after loading state (`LEGACY_STACK_LIMIT`). Not under
+nb-a32, which lays out its own guest memory.
+
 The loader then:
 
 1. Maps the zone areas, loads state.

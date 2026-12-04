@@ -270,6 +270,10 @@ impl Rom {
         if self.android_api < 21 {
             bits |= LEGACY_LOGGER;
         }
+        // Android 4.4's apps expect the bottom-up memory layout.
+        if self.android_api < 21 {
+            bits |= nb_abi::PROFILE_LEGACY_MMAP;
+        }
         // Init 7.1 sets ro.boot.X from androidboot.X, ro.hardware from
         // androidboot.hardware, and, with qemu=1, ro.kernel.X from X.
         let mut boot_words = Vec::new();
@@ -406,9 +410,11 @@ mod tests {
         assert!(rom.compat().binder7);
         let o = Options::default();
         assert_ne!(rom.boot(o).unwrap().bits & BINDER7, 0);
+        assert_ne!(rom.boot(o).unwrap().bits & nb_abi::PROFILE_LEGACY_MMAP, 0);
         rom.android_api = 21;
         assert!(!rom.compat().binder7);
         assert_eq!(rom.boot(o).unwrap().bits & BINDER7, 0);
+        assert_eq!(rom.boot(o).unwrap().bits & nb_abi::PROFILE_LEGACY_MMAP, 0);
     }
 
     #[test]

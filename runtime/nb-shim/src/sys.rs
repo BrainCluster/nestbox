@@ -113,6 +113,21 @@ pub fn is_err(r: isize) -> bool {
     (-4095..0).contains(&r)
 }
 
+/// Sets this process's soft stack limit (`prlimit64`, keeping the hard
+/// one); returns the old soft limit, or `None` if the call failed.
+pub fn set_stack_soft(soft: u64) -> Option<u64> {
+    let mut old = [0u64; 2];
+    // SAFETY: reading into our own buffer.
+    let r = unsafe { sys!(nr::PRLIMIT64, 0, nb_abi::RLIMIT_STACK, 0, old.as_mut_ptr()) };
+    if r < 0 {
+        return None;
+    }
+    let new = [soft.min(old[1]), old[1]];
+    // SAFETY: valid limit structure.
+    let r = unsafe { sys!(nr::PRLIMIT64, 0, nb_abi::RLIMIT_STACK, new.as_ptr(), 0) };
+    (r >= 0).then_some(old[0])
+}
+
 /// `mmap` that hides the arm32 `mmap2` page-offset convention.
 ///
 /// # Safety

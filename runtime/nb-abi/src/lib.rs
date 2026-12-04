@@ -220,6 +220,21 @@ pub const PROFILE_BINDER7: u32 = 1 << 7;
 /// emulator images): its code has no memory barriers, so every guest
 /// process runs on one core (card E4). `nb-run` pins the first process.
 pub const PROFILE_UNIPROCESSOR: u32 = 1 << 8;
+/// Android 4.4 and older: a 32-bit guest program gets the kernel's legacy,
+/// bottom-up memory layout (mappings from 0x40000000 up), as the phones of
+/// its time had, not the top-down one a 64-bit kernel gives 32-bit
+/// processes (mappings below 0xff000000). Old code takes addresses for
+/// signed numbers: Unity 3's embedded linker refuses any library mapped at
+/// 0x80000000 or above (Temple Run). The exec that starts the loader raises
+/// the soft stack limit to unlimited, which selects that layout; the loader
+/// sets it back ([`LEGACY_STACK_LIMIT`]). Set from the ROM's Android
+/// version.
+pub const PROFILE_LEGACY_MMAP: u32 = 1 << 9;
+/// The soft stack limit the loader restores after a legacy-layout exec:
+/// Android's.
+pub const LEGACY_STACK_LIMIT: u64 = 8 << 20;
+/// `RLIMIT_STACK`.
+pub const RLIMIT_STACK: u32 = 3;
 
 pub const COUNTER_TRAPS: usize = 0;
 pub const COUNTER_UNHANDLED: usize = 1;

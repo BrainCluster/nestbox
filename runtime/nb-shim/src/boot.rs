@@ -387,6 +387,12 @@ pub unsafe fn loader_main(sp: *mut usize) -> ! {
 
         load_state(fd);
         sys!(nr::UMASK, 0); // SP4 section 3: the guest's umask is emulated
+        // The exec that started us raised the stack limit to get Android
+        // 4.4's memory layout (PROFILE_LEGACY_MMAP); the layout stays.
+        #[cfg(target_arch = "arm")]
+        if st().profile & nb_abi::PROFILE_LEGACY_MMAP != 0 {
+            sys::set_stack_soft(nb_abi::LEGACY_STACK_LIMIT);
+        }
 
         map_entry_table();
         map_stats();

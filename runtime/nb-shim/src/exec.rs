@@ -380,9 +380,17 @@ pub unsafe fn execve(
     put(core::ptr::null());
 
     let program = if via_a32 { a32_c } else { loader_c };
+    // Android 4.4's memory layout for a native 32-bit program
+    // (PROFILE_LEGACY_MMAP): an unlimited stack at exec selects it; the
+    // loader restores the limit.
+    let legacy = !is64 && !via_a32 && s.profile & nb_abi::PROFILE_LEGACY_MMAP != 0;
+    let old_stack = if legacy { sys::set_stack_soft(u64::MAX) } else { None };
     // SAFETY: program path, argv and envp are valid NUL-terminated arrays.
     let r = unsafe { sys!(nr::EXECVE, program, new_argv, envp) };
     // Only reached on failure.
+    if let Some(old) = old_stack {
+        sys::set_stack_soft(old);
+    }
     // SAFETY: closing our own fds.
     unsafe {
         sys!(nr::CLOSE, fd);
