@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -239,6 +240,12 @@ int main(int argc, char** argv, char** envp) {
     if (const char* s = getenv("NB_A32_SMC")) smc_protect = strcmp(s, "0") != 0;  // card Y10, on by default
     char real[4096];
     self_exe = realpath("/proc/self/exe", real) ? real : argv[0];
+    // The kernel's rule for the legacy layout; the guest's loader restores
+    // the limit (nb_abi::PROFILE_LEGACY_MMAP).
+    {
+        struct rlimit l;
+        space.bottom_up = getrlimit(RLIMIT_STACK, &l) == 0 && l.rlim_cur == RLIM_INFINITY;
+    }
 
     if (mmap(g2h(0), ARENA_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) !=
         g2h(0))

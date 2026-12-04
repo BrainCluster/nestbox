@@ -264,6 +264,19 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     return t;
 }
 
+std::atomic<bool> sample_request{false};
+
+void take_sample(Thread* t) {
+    if (sample_request.exchange(false)) {
+        std::lock_guard g(proc().lock);
+        for (Thread* o : proc().threads)
+            if (o != t && o->jit) o->jit->HaltExecution(HALT_SAMPLE);
+    }
+    auto& r = t->jit->Regs();
+    logf("sample tid %d pc %08x%s lr %08x sp %08x r0 %08x r1 %08x r2 %08x r3 %08x\n", t->tid, r[15],
+         (t->jit->Cpsr() & 0x20) ? " thumb" : "", r[14], r[13], r[0], r[1], r[2], r[3]);
+}
+
 [[noreturn]] void run(Thread* t) {
     self = t;
     using Dynarmic::Has;
@@ -274,6 +287,10 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
         if (Has(hr, HALT_FAULT)) t->jit->ClearHalt(HALT_FAULT);
         if (Has(hr, HALT_SIGNAL)) t->jit->ClearHalt(HALT_SIGNAL);
         if (Has(hr, HALT_INVAL)) t->jit->ClearHalt(HALT_INVAL);
+        if (Has(hr, HALT_SAMPLE)) {
+            t->jit->ClearHalt(HALT_SAMPLE);
+            take_sample(t);
+        }
         flush_code_faults(t);
         apply_invalidations(t);
         if (Has(hr, HALT_SVC)) {

@@ -85,8 +85,10 @@ any library at 0x80000000 or above ("no vspace available"). The kernel picks
 the layout at `execve` from the stack limit, so the exec that starts the
 loader (the shim's `execve`, `nb-run`'s first spawn) raises the soft
 `RLIMIT_STACK` to unlimited (the hard limit an app gets) and the loader sets
-it back to 8 MiB right after loading state (`LEGACY_STACK_LIMIT`). Not under
-nb-a32, which lays out its own guest memory.
+it back to 8 MiB right after loading state (`LEGACY_STACK_LIMIT`). nb-a32,
+which lays out its translated guest's memory itself, follows the same rule:
+with the stack limit unlimited at its start, it places mappings from
+0x40000000 upwards (`Space::bottom_up`).
 
 The loader then:
 

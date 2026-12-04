@@ -455,7 +455,17 @@ Found on the way:
 - Diagnostics: `<container>/log/a32.log`, with `nb-a32`'s own crashes
   (host signal, pc for `llvm-addr2line` on `build/a32-cmake/nb-a32`) and
   guest faults that kill; an `a32-trace` file in the container traces every
-  syscall, or the numbers it lists.
+  syscall, or the numbers it lists. `kill -URG <pid>` (2026-12-04) logs
+  each thread's guest registers there (`sample tid N pc ... lr ... sp ...
+  r0-r3`), once per signal: the thread that takes it halts the others
+  (`HALT_SAMPLE`), and each logs when it next leaves translated code (a
+  thread blocked in a call, when the call returns). Repeat it to see where
+  a spinning thread loops. Only while the guest has no `SIGURG` handler of
+  its own (by default the signal is ignored).
+- Memory layout: with the stack limit unlimited at its start (Android 4.4's
+  guests, `PROFILE_LEGACY_MMAP`, address-space.md section 3), `nb-a32` places
+  mappings from 0x40000000 upwards, as the kernel's legacy layout does;
+  otherwise top-down from below the stack.
 - A runaway test (an endless loop in the first `/proc/self/stat` code,
   growing memory) panicked the F3's kernel ("System is deadlocked on
   memory"): `nb.py test a32` runs every program under

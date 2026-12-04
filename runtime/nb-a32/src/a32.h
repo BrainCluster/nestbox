@@ -36,6 +36,9 @@ constexpr uint32_t STACK_TOP = 0xFFFE'0000;
 constexpr uint32_t STACK_SIZE = 8u << 20;
 constexpr uint32_t MMAP_TOP = STACK_TOP - STACK_SIZE - (16u << 20);
 constexpr uint32_t MMAP_LOW = 0x0001'0000;
+// Where the kernel's legacy, bottom-up layout starts mappings for a 32-bit
+// process (TASK_UNMAPPED_BASE): Space::bottom_up.
+constexpr uint32_t MMAP_LEGACY_BASE = 0x4000'0000;
 constexpr uint64_t ZONE = 0x30'0000'0000ULL;  // this program (nb_abi::ZONE_BASE_A32)
 constexpr uint64_t ZONE_SIZE = 64ULL << 20;
 constexpr uint32_t SHIM_ZONE = 0xBF00'0000;   // the arm32 shim's zone (SP1)
@@ -80,6 +83,11 @@ class Space {
 public:
     std::mutex lock;
     std::map<uint32_t, Region> regions;  // start -> region
+    // The kernel's legacy layout (mappings from MMAP_LEGACY_BASE upwards),
+    // chosen as the kernel does: the stack limit was unlimited at exec.
+    // Android 4.4's guests get it (nb_abi::PROFILE_LEGACY_MMAP: Unity 3's
+    // linker refuses libraries at 0x80000000 or above).
+    bool bottom_up = false;
     uint32_t brk_start = 0, brk_cur = 0;
     // The guest's RLIMIT_AS (card Y8): applied to guest mappings here, never
     // to nb-a32, whose arena and code caches would not fit under a guest's
@@ -164,6 +172,14 @@ constexpr auto HALT_FAULT = Dynarmic::HaltReason::UserDefined3;
 // is only changed by its own thread.
 constexpr auto HALT_INVAL = Dynarmic::HaltReason::UserDefined4;
 constexpr auto HALT_MEM = Dynarmic::HaltReason::MemoryAbort;
+// A debugging sample (SIGURG to the process while the guest has no handler
+// for it): every thread logs its guest registers to a32.log.
+constexpr auto HALT_SAMPLE = Dynarmic::HaltReason::UserDefined5;
+// Set by the SIGURG handler; the thread that sees it halts the others.
+extern std::atomic<bool> sample_request;
+void on_sample(int sig, siginfo_t* info, void* ucv);
+// The run loop's part of a sample: logs this thread's registers.
+void take_sample(Thread* t);
 
 struct Thread;
 

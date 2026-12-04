@@ -1403,9 +1403,9 @@ mod android {
             }
         }
         // Android 4.4's memory layout for its 32-bit programs
-        // (PROFILE_LEGACY_MMAP): an unlimited stack at exec selects it, and
-        // the loader restores the limit.
-        if prof.bits & nb_abi::PROFILE_LEGACY_MMAP != 0 && !translate32 {
+        // (PROFILE_LEGACY_MMAP): an unlimited stack at exec selects it, in
+        // the kernel and likewise in nb-a32; the loader restores the limit.
+        if prof.bits & nb_abi::PROFILE_LEGACY_MMAP != 0 {
             let mut lim = libc::rlimit {
                 rlim_cur: 0,
                 rlim_max: 0,

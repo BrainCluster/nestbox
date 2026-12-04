@@ -340,6 +340,15 @@ void install_host_handlers() {
     // nb-a32's own crashes; Dynarmic chains to this for faults outside its
     // code.
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) host_action(sig, reinterpret_cast<uint64_t>(&on_host), 0);
+    // Debugging samples, while the guest leaves SIGURG alone (its default
+    // is to ignore it): `kill -URG <pid>` logs every thread's guest pc.
+    host_action(SIGURG, reinterpret_cast<uint64_t>(&on_sample), SA_RESTART);
+}
+
+void on_sample(int, siginfo_t*, void*) {
+    Thread* t = self;
+    sample_request.store(true);
+    if (t && t->jit) t->jit->HaltExecution(HALT_SAMPLE);
 }
 
 long sys_rt_sigaction(int sig, uint32_t act, uint32_t old, uint32_t size) {

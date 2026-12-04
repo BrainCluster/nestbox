@@ -3,7 +3,9 @@
 // with the protections it asked for.
 #include "a32.h"
 
+#include <algorithm>
 #include <errno.h>
+#include <iterator>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +61,19 @@ bool Space::is_free(uint32_t start, uint32_t end) const {
 }
 
 uint32_t Space::find(uint32_t len) const {
+    if (bottom_up) {
+        // The lowest gap from MMAP_LEGACY_BASE up; else top-down, as the
+        // kernel falls back.
+        uint64_t at = MMAP_LEGACY_BASE;
+        auto it = regions.upper_bound(MMAP_LEGACY_BASE);
+        if (it != regions.begin()) at = std::max<uint64_t>(at, std::prev(it)->second.end);
+        for (;; ++it) {
+            uint64_t next = it == regions.end() ? uint64_t(MMAP_TOP) : std::min<uint64_t>(it->first, MMAP_TOP);
+            if (next >= at && next - at >= len) return static_cast<uint32_t>(at);
+            if (it == regions.end() || it->first >= MMAP_TOP) break;
+            at = std::max<uint64_t>(at, it->second.end);
+        }
+    }
     uint64_t top = MMAP_TOP;
     for (auto it = regions.rbegin(); it != regions.rend(); ++it) {
         if (it->first >= top) continue;
