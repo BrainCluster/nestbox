@@ -639,6 +639,51 @@ fn open_procsys(rest: &[u8], flags: u32, writing: bool) -> Option<isize> {
     }
 }
 
+/// `epoll_ctl(EPOLL_CTL_ADD)` (trapped for that operation only). The kernel
+/// refuses regular files with EPERM; the `/proc` files the shim serves are
+/// memfds or files in the container directory, where the guest expects
+/// pollable proc files: Android 11's init watches `/proc/mounts`
+/// (`MountHandler`) and stops when it cannot. Those are taken and never
+/// report an event, as the guest's mounts do not change behind it.
+///
+/// # Safety
+/// The arguments are the guest's.
+pub unsafe fn epoll_add(a: &[usize; 6]) -> isize {
+    // SAFETY: the guest's arguments, passed on unchanged.
+    let r = unsafe { sys!(nr::EPOLL_CTL, a[0], a[1], a[2], a[3]) };
+    if r != err(EPERM) {
+        return r;
+    }
+    let mut d = [0u8; 20];
+    let digits = fmt_dec(a[2] as u64, &mut d);
+    let mut link = [0u8; 40];
+    let p = b"/proc/self/fd/";
+    link[..p.len()].copy_from_slice(p);
+    link[p.len()..p.len() + digits.len()].copy_from_slice(digits);
+    let mut host = [0u8; PATH_MAX + 1];
+    // SAFETY: valid NUL-terminated path and output buffer.
+    let n = unsafe {
+        sys!(
+            nr::READLINKAT,
+            AT_FDCWD,
+            link.as_ptr(),
+            host.as_mut_ptr(),
+            host.len()
+        )
+    };
+    if n <= 0 {
+        return r;
+    }
+    let host = &host[..n as usize];
+    let root = st().root.as_bytes();
+    let in_root = host.starts_with(root) && host.get(root.len()).is_none_or(|&c| c == b'/');
+    if host.starts_with(b"/memfd:") || (host.starts_with(b"/") && !in_root) {
+        0
+    } else {
+        r
+    }
+}
+
 /// Opens a memfd holding `/proc/<who>/cmdline` as the guest should see it.
 fn open_cmdline(who: &[u8], flags: u32) -> Option<isize> {
     let mut buf = [0u8; 8192];

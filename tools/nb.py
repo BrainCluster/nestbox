@@ -433,10 +433,14 @@ def cmd_guest_setup(args) -> int:
     tar = f"{DEVICE_TMP}/rootfs-{args.api}.tar"
     if "No such file" in sh(f"ls {tar}", check=False):
         die(f"{tar} missing on the phone; run: nb.py rootfs fetch|import")
+    # Only `main` is replaced: other containers are the user's (card K4).
+    # Another one (NB_CONTAINER) is made only when it does not exist yet.
+    if CONTAINER_ID != "main" and "No such file" not in sh(f"run-as {pkg} ls -d files/{CONTAINER}", check=False):
+        die(f"{CONTAINER} exists; guest setup replaces only main")
     print("copying rootfs into the app ...")
-    # Only the `main` container: others are the user's (card K4).
     sh(f"run-as {pkg} sh -c 'mkdir -p files; chmod -R u+rwx files/containers/main 2>/dev/null; "
-       f"rm -rf files/containers/main; cat > files/rootfs.tar' < {tar}", timeout=600)
+       + ("rm -rf files/containers/main; " if CONTAINER_ID == "main" else "")
+       + f"cat > files/rootfs.tar' < {tar}", timeout=600)
     print("extracting inside the app sandbox ...")
     out, code = app_exec("libnb_run.so", ["extract", "rootfs.tar", CONTAINER], 600, tag="extract")
     print(out.strip())
@@ -521,6 +525,18 @@ GUEST_PROFILES = {
         # Codec2 (the image prefers it: debug.stagefright.ccodec=4) needs
         # /dev/ion, which the sandbox does not have: its users crashed.
         "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0"},
+    },
+    # Android 11 (card E11): as Android 9, with its APEX modules flattened
+    # (unpack_super_images): init bind-mounts them instead of apexd.
+    "30": {
+        "android_api": 30,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        # The first API level below 28 tells bpfloader and netd that the
+        # kernel has no BPF for them (an app cannot load BPF programs), and
+        # bpfloader, which reboots the guest when it fails, does nothing.
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0",
+                       "ro.apex.updatable": "false", "ro.product.first_api_level": "27"},
     },
 }
 
@@ -1688,6 +1704,8 @@ SYS_IMAGES = {
     # Android 9 (card E9): system-as-root, with a vendor partition; both
     # images are GPT disks of one partition.
     "28": ("arm64-v8a-28_r02", "arm64-v8a"),
+    # Android 11 (card E11).
+    "30": ("arm64-v8a-30_r02", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 
@@ -1850,6 +1868,11 @@ def cmd_rootfs_fetch(args) -> int:
         print(f"downloading {name}.zip ...")
         urllib.request.urlretrieve(SYS_IMG_URL.format(name=name), zpath)
     with zipfile.ZipFile(zpath) as z:
+        with z.open(f"{subdir}/system.img") as f:
+            head = f.read(1 << 20)
+        if head[512:520] == b"EFI PART" and b"s\x00u\x00p\x00e\x00r\x00" in head:
+            unpack_super_images(z, subdir, dl / name, api)
+            return 0
         if f"{subdir}/vendor.img" in z.namelist():
             unpack_sar_images(z, subdir, dl / name, api)
             return 0
@@ -1979,6 +2002,155 @@ def unpack_sar_images(z, subdir: str, out_dir: Path, name: str) -> None:
         f"mount -t ext4 -o loop,ro {dev}/vendor.ext4 {stage}/vendor; "
         f"tar -cf {tar} -C {stage} .; "
         f"umount {stage}/vendor; umount {stage}; rm -rf {stage} {dev}; chmod 644 {tar}; ls -la {tar}"
+    )
+    print(root(script, timeout=1800))
+    out = ROOTFS_DIR / f"rootfs-{name}.tar"
+    ROOTFS_DIR.mkdir(parents=True, exist_ok=True)
+    adb("pull", tar, str(out), capture=False)
+    write_manifest(out)
+
+
+def gpt_partitions(f) -> dict[str, tuple[int, int]]:
+    """Name to (offset, size) of every partition of a GPT disk image."""
+    import struct
+
+    f.seek(0)
+    head = f.read(1 << 20)
+    if head[512:520] != b"EFI PART":
+        die("not a GPT disk image")
+    lba, count, size = struct.unpack("<QII", head[512 + 72:512 + 88])
+    out = {}
+    for i in range(count):
+        e = head[lba * 512 + i * size:lba * 512 + (i + 1) * size]
+        if len(e) < 128:
+            break
+        first, last = struct.unpack("<QQ", e[32:48])
+        if first:
+            out[e[56:128].decode("utf-16-le").rstrip("\x00")] = (first * 512, (last - first + 1) * 512)
+    return out
+
+
+def super_partitions(f, base: int) -> dict[str, list[tuple[int, int]]]:
+    """The logical partitions of an Android `super` partition at `base`
+    (dynamic partitions, Android 10 and later; liblp's metadata format, as
+    lpunpack reads it): name to its linear extents, (offset, size) in
+    bytes from the start of the image."""
+    import struct
+
+    # The geometry follows 4 KiB reserved bytes; the first metadata slot
+    # follows the geometry's two copies.
+    f.seek(base + 4096)
+    g = f.read(4096)
+    if struct.unpack("<I", g[:4])[0] != 0x616C4467:
+        die("no dynamic partition geometry in the super partition")
+    max_size = struct.unpack("<I", g[40:44])[0]
+    f.seek(base + 3 * 4096)
+    h = f.read(max_size)
+    magic, _major, _minor, hsize = struct.unpack("<IHHI", h[:12])
+    if magic != 0x414C5030:
+        die("no dynamic partition metadata in the super partition")
+    tables_size = struct.unpack("<I", h[44:48])[0]
+    descs = struct.unpack("<12I", h[80:128])
+    t = h[hsize:hsize + tables_size]
+
+    def table(i: int) -> list[bytes]:
+        off, n, sz = descs[3 * i:3 * i + 3]
+        return [t[off + k * sz:off + (k + 1) * sz] for k in range(n)]
+
+    extents = table(1)
+    out = {}
+    for p in table(0):
+        name = p[:36].rstrip(b"\x00").decode()
+        first, num = struct.unpack("<II", p[40:48])
+        parts = []
+        for e in extents[first:first + num]:
+            sectors, kind, sector, _source = struct.unpack("<QIQI", e[:24])
+            if kind != 0:
+                die(f"partition {name}: extent type {kind} is not linear")
+            parts.append((base + sector * 512, sectors * 512))
+        out[name] = parts
+    return out
+
+
+def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
+    """An image with dynamic partitions (the emulator's from Android 11 on:
+    system.img is a GPT disk with a `super` partition holding system,
+    system_ext, product and vendor) to rootfs/rootfs-<name>.tar: system is
+    the root and the others are mounted where Android mounts them, then
+    unpacked on the phone as root as in unpack_sar_images."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    disk = out_dir / subdir / "system.img"
+    if not disk.exists():
+        print("unzipping system.img ...")
+        z.extract(f"{subdir}/system.img", out_dir)
+    dev = f"{DEVICE_TMP}/img{name}"
+    sh(f"mkdir -p {dev}")
+    with open(disk, "rb") as f:
+        logical = super_partitions(f, gpt_partitions(f)["super"][0])
+        if "system" not in logical:
+            die("no system partition in super")
+        for part, extents in logical.items():
+            ext = out_dir / f"{part}.ext4"
+            if not ext.exists():
+                print(f"cutting the {part} partition out of super ...")
+                with open(ext.with_suffix(".tmp"), "wb") as o:
+                    for off, size in extents:
+                        f.seek(off)
+                        while size > 0:
+                            chunk = f.read(min(size, 1 << 22))
+                            if not chunk:
+                                die(f"system.img ends early in {part}")
+                            o.write(chunk)
+                            size -= len(chunk)
+                ext.with_suffix(".tmp").replace(ext)
+            with open(ext, "rb") as e:
+                e.seek(1080)
+                if e.read(2) != b"\x53\xef":
+                    die(f"{part} is not ext4")
+            print(f"pushing {part}.ext4 ...")
+            adb("push", str(ext), f"{dev}/{part}.ext4", capture=False)
+    stage = f"{DEVICE_TMP}/stage{name}"
+    tar = f"{DEVICE_TMP}/rootfs-{name}.tar"
+    others = [p for p in logical if p != "system"]
+    # Each on its own directory in the root (Android 11 mounts vendor,
+    # product and system_ext there; the root's /system/<name> links to it).
+    mounts = "".join(
+        f"[ -d {stage}/{p} ] || {{ echo 'no /{p} directory in the system image'; exit 1; }}; "
+        f"mount -t ext4 -o loop,ro {dev}/{p}.ext4 {stage}/{p}; "
+        for p in others
+    )
+    unmounts = "".join(f"umount {stage}/{p} 2>/dev/null || true; " for p in others)
+    # APEX (card E11): the sandbox has no loop devices for apexd, so each
+    # /system/apex/<file>.apex is unpacked into /apex/<name>, its name from
+    # apex_manifest.pb (field 1; com.android.art.debug.apex holds
+    # com.android.art). They are there before init starts, and /system/apex
+    # is left empty: init's bind mounts (flattened APEX, ro.apex.updatable
+    # false, which the profile sets) would become symlinks in the shim, and
+    # the linker checks a library's real path against /apex/<name>.
+    flat = f"{DEVICE_TMP}/flat{name}"
+    pay = f"{DEVICE_TMP}/apexpay{name}"
+    flatten = (
+        f"cp -a {stage}/. {flat}/; "
+        f"for a in {flat}/system/apex/*.apex; do "
+        f"rm -rf {pay}; mkdir -p {pay}/mnt; "
+        f"unzip -q -o $a apex_payload.img apex_manifest.pb -d {pay}; "
+        f"[ $(od -An -tx1 -N1 {pay}/apex_manifest.pb | tr -d ' ') = 0a ] || {{ echo \"$a: no name in apex_manifest.pb\"; exit 1; }}; "
+        f"len=$(od -An -tu1 -j1 -N1 {pay}/apex_manifest.pb | tr -d ' '); "
+        f"n=$(dd if={pay}/apex_manifest.pb bs=1 skip=2 count=$len 2>/dev/null); d={flat}/apex/$n; mkdir -p $d; "
+        f"mount -t ext4 -o loop,ro {pay}/apex_payload.img {pay}/mnt; "
+        f"cp -a {pay}/mnt/. $d/; umount {pay}/mnt; "
+        f"[ -f $d/apex_manifest.pb ] || cp {pay}/apex_manifest.pb $d/; "
+        f"rm -rf $d/lost+found; chown 0:0 $d; chmod 755 $d; rm -f $a; "
+        f"echo apex $n; done; rm -rf {pay}; "
+    )
+    print("unpacking on device ...")
+    script = (
+        f"set -e; {unmounts}umount {stage} 2>/dev/null || true; "
+        f"rm -rf {stage} {flat}; mkdir -p {stage} {flat}; "
+        f"mount -t ext4 -o loop,ro {dev}/system.ext4 {stage}; {mounts}"
+        f"{flatten}"
+        f"tar -cf {tar} -C {flat} .; "
+        f"{unmounts}umount {stage}; rm -rf {stage} {flat} {dev}; chmod 644 {tar}; ls -la {tar}"
     )
     print(root(script, timeout=1800))
     out = ROOTFS_DIR / f"rootfs-{name}.tar"

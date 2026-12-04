@@ -255,11 +255,20 @@ const CLONE_VFORK: usize = 0x4000;
 #[cfg(target_arch = "arm")]
 const SIGCHLD_NR: usize = 17;
 
+/// `epoll_ctl`'s EPOLL_CTL_ADD.
+const EPOLL_CTL_ADD: &[u32] = &[1];
+
 const CONDS_A64: &[Cond] = &[
     Cond::ArgIn {
         nr: a64::PRCTL,
         arg: 0,
         values: PRCTL_TRAPPED,
+    },
+    // Adding a descriptor: the shim's /proc files (`fs::epoll_add`).
+    Cond::ArgIn {
+        nr: a64::EPOLL_CTL,
+        arg: 1,
+        values: EPOLL_CTL_ADD,
     },
     // Setting a limit (Android 9's init raises RLIMIT_RTPRIO for services):
     // see `set_limit`.
@@ -376,6 +385,11 @@ const CONDS_A32: &[Cond] = &[
         nr: a32::PRCTL,
         arg: 0,
         values: PRCTL_TRAPPED,
+    },
+    Cond::ArgIn {
+        nr: a32::EPOLL_CTL,
+        arg: 1,
+        values: EPOLL_CTL_ADD,
     },
     Cond::ArgNonZero {
         nr: a32::PRLIMIT64,
@@ -1436,6 +1450,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::SIGALTSTACK => sigaltstack(a),
             nr::MPROTECT => mprotect_exec(a),
             nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, true),
+            nr::EPOLL_CTL => crate::fs::epoll_add(a),
             nr::PPOLL => with_clean_mask(n, a, 3, true),
             nr::PSELECT6 => pselect6(a),
 

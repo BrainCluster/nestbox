@@ -609,31 +609,49 @@ mod android {
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
     }
 
-    /// `<dir>/vendor-build.prop`: the image's `/vendor/build.prop`, the last
-    /// property file init loads (Android 8 and later), with the ROM's boot
-    /// properties that are not `ro.` added, so that they override the
-    /// image's (Android 9's sets `debug.stagefright.ccodec=4`). Bound over
+    /// `<dir>/vendor-build.prop`: the image's `/vendor/build.prop`, one of
+    /// the last property files init loads (Android 8 and later), with the
+    /// ROM's boot properties in it: a line of the image that sets one gets
+    /// the ROM's value, and those that are not `ro.` and not there are
+    /// added. Both override the image's (Android 9's sets
+    /// `debug.stagefright.ccodec=4`; from Android 11 init lets a later file
+    /// change an `ro.` property too, and Android 11's vendor sets
+    /// `ro.apex.updatable` and `ro.product.first_api_level`). Bound over
     /// the original when written (the bindings below).
     fn write_vendor_build_prop(dir: &Path, props: &[(String, String)]) -> Res<()> {
         let path = dir.join("vendor-build.prop");
         let _ = fs::remove_file(&path);
-        let late: Vec<_> = props
-            .iter()
-            .filter(|(k, _)| !k.starts_with("ro."))
-            .collect();
         let Ok(image) = fs::read_to_string(dir.join("root/vendor/build.prop")) else {
             return Ok(());
         };
-        if late.is_empty() {
-            return Ok(());
-        }
-        let mut text = image;
-        if !text.ends_with('\n') {
+        let value = |k: &str| props.iter().find(|(pk, _)| pk == k).map(|(_, v)| v);
+        let (mut text, mut changed) = (String::new(), false);
+        let mut seen = Vec::new();
+        for line in image.lines() {
+            let key = line.split_once('=').map(|(k, _)| k.trim()).filter(|k| !k.starts_with('#'));
+            match key.and_then(|k| value(k).map(|v| (k, v))) {
+                Some((k, v)) => {
+                    seen.push(k.to_string());
+                    let new = format!("{k}={v}");
+                    changed |= new != line;
+                    text.push_str(&new);
+                }
+                None => text.push_str(line),
+            }
             text.push('\n');
         }
-        text.push_str("# Nestbox: the ROM's boot properties\n");
-        for (k, v) in late {
-            text.push_str(&format!("{k}={v}\n"));
+        let late: Vec<_> = props
+            .iter()
+            .filter(|(k, _)| !k.starts_with("ro.") && !seen.contains(k))
+            .collect();
+        if !changed && late.is_empty() {
+            return Ok(());
+        }
+        if !late.is_empty() {
+            text.push_str("# Nestbox: the ROM's boot properties\n");
+            for (k, v) in late {
+                text.push_str(&format!("{k}={v}\n"));
+            }
         }
         ctx(fs::write(&path, text), "write", &path)
     }
@@ -736,6 +754,17 @@ mod android {
         // What the ROM says about the guest (card E0). A command that joins
         // a running guest takes su from the running boot's command line.
         let rom = container_rom(&dir)?;
+        // Init's second stage, as callers ask for it (`/init
+        // --second-stage`, Android 8 and 9), is `/system/bin/init
+        // second_stage` from Android 10 on, where /init is only the first
+        // stage (card E11).
+        let second_stage: Vec<String>;
+        let guest_args = if rom.android_api >= 29 && guest_args == ["/init", "--second-stage"] {
+            second_stage = vec!["/system/bin/init".into(), "second_stage".into()];
+            &second_stage[..]
+        } else {
+            guest_args
+        };
         if boot {
             // The ROM's precompiled code, which the phone's ART Service may
             // have deleted (repair_precompiled). The guest may still boot
@@ -1165,6 +1194,28 @@ mod android {
             // Android 9 and later keep it here (card E9).
             ("/system/bin/adbd".into(), disabled.clone()),
         ];
+        if rom.android_api >= 30 {
+            // Android 11's bpfloader loads every program in /system/etc/bpf
+            // and, when one fails (an app cannot load BPF programs), makes
+            // init reboot the guest. With none it only reports them loaded;
+            // netd and the rest find no BPF on a device whose first API
+            // level is below 28, which the ROM's profile sets (card E11).
+            let no_bpf = dir.join("no-bpf");
+            ctx(fs::create_dir_all(&no_bpf), "create", &no_bpf)?;
+            bound.push(("/system/etc/bpf".into(), no_bpf));
+            // linkerconfig writes the linker's namespaces (APEX libraries
+            // included) to /linkerconfig/bootstrap and /linkerconfig/default,
+            // and init binds the one for its mount namespace onto
+            // /linkerconfig. The shim binds only onto empty directories, so
+            // the file the linker reads is bound here, to the bootstrap
+            // one: it is written first, before init starts services such as
+            // lmkd, and with the APEX modules in /apex from the start
+            // (`nb.py rootfs fetch`) both are the same.
+            bound.push((
+                "/linkerconfig/ld.config.txt".into(),
+                dir.join("root/linkerconfig/bootstrap/ld.config.txt"),
+            ));
+        }
         if goldfish {
             // Android 9's emulator network script starts a DHCP client on
             // the emulator's eth0, which the guest does not have (its network
