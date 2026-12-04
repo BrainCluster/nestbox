@@ -206,9 +206,17 @@ device_tree() {
     rsync -a --delete "$HERE/device/$1/" "$AOSP/device/nestbox/$1/"
 }
 
+# A HAL shared by several of Nestbox's devices (guest/hal/NAME) into device
+# DEVICE's tree as NAME/: Nestbox's sensors HAL for 4.4, 5.1 and 7.1 (card
+# D5; Android 9 has the emulator's).
+shared_hal() {
+    rsync -a --delete "$HERE/hal/$1/" "$AOSP/device/nestbox/$2/$1/"
+}
+
 # Nestbox's Android 7.1 device tree, network app and patches into the tree.
 nestbox_tree() {
     device_tree nbox_arm64
+    shared_hal sensors nbox_arm64
     bootanimation nbox_arm64
     guest_net
     patches
@@ -225,6 +233,7 @@ nestbox9_tree() {
 # Nestbox's Android 5.1 device tree, network app and patches (card E5).
 nestbox5_tree() {
     device_tree nbox5_arm64
+    shared_hal sensors nbox5_arm64
     bootanimation nbox5_arm64
     guest_net
     patches5
@@ -245,6 +254,7 @@ nestbox5_tree() {
 # the host clipboard link (the service is in services/java in 4.4).
 nestbox4_tree() {
     device_tree nbox4_arm
+    shared_hal sensors nbox4_arm
     bootanimation nbox4_arm
     patches4
 }

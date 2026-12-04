@@ -1,11 +1,12 @@
 # Nestbox's virtual phone: AOSP 7.1 with the emulator's (goldfish) HALs,
 # whose devices Nestbox serves: the GL and qemud pipe, the framebuffer; and
-# Nestbox's own audio HAL (audio/, card R6). Android's hardware name stays
+# Nestbox's own audio HAL (audio/, card R6) and sensors HAL (sensors/,
+# guest/hal/sensors, card D5). Android's hardware name stays
 # "ranchu", the name Nestbox boots every ROM with (androidboot.hardware=
 # ranchu), so init reads this device's init.ranchu.rc and fstab.ranchu.
 #
-# Unlike the emulator: no sensors HAL (it waits for the emulator's sensor
-# list and crashes system_server; card D5), no qemud, qemu-props or
+# Unlike the emulator: Nestbox's sensors HAL, not the emulator's (no
+# gyroscope, a 2.8 m/s^2 accelerometer); no qemud, qemu-props or
 # emulator setup script, no mounts; and (card R7) no telephony, Bluetooth
 # or NFC: aosp_base rather than aosp_base_telephony, and NestboxNet
 # overrides what core.mk still brings (guest-net/Android.mk).
@@ -45,13 +46,16 @@ PRODUCT_PACKAGES += \
     fingerprint.ranchu \
     fingerprintd \
     audio.primary.nbox \
+    sensors.nbox \
     vibrator.goldfish \
     power.goldfish
 
 LOCAL_PATH := device/nestbox/nbox_arm64
 
-# The hardware name stays ranchu; the audio HAL is chosen by its own name.
+# The hardware name stays ranchu; the audio and sensors HALs are chosen by
+# their own names.
 PRODUCT_PROPERTY_OVERRIDES += ro.hardware.audio.primary=nbox
+PRODUCT_PROPERTY_OVERRIDES += ro.hardware.sensors=nbox
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \

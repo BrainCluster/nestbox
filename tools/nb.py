@@ -416,7 +416,10 @@ def run_app_mode(program: str, abi: str, extra: list[str], timeout: int,
 # guest (development container inside the app sandbox)
 # --------------------------------------------------------------------------
 
-CONTAINER = "containers/main"
+# The container the guest commands work on: main, or NB_CONTAINER (the id
+# of another virtual phone, e.g. one made from a ROM package).
+CONTAINER_ID = os.environ.get("NB_CONTAINER", "main")
+CONTAINER = f"containers/{CONTAINER_ID}"
 
 
 def native_dir(pkg: str) -> str:
@@ -548,9 +551,11 @@ def vm_service(pkg: str, action: str, check=True) -> None:
     root directly, otherwise through the debug build's test runner activity,
     which passes it on (phones without root)."""
     if has_root():
-        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.{action}", check=check)
+        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.{action} "
+             f"--es container {CONTAINER_ID}", check=check)
     else:
-        sh(f"am start -W -n {pkg}/{BASE_PKG}.TestRunnerActivity --es vm {action}", check=check)
+        sh(f"am start -W -n {pkg}/{BASE_PKG}.TestRunnerActivity --es vm {action} "
+           f"--es container {CONTAINER_ID}", check=check)
 
 
 def guest_stop(pkg: str) -> None:

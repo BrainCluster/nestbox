@@ -1,8 +1,9 @@
 # Nestbox's Android 4.4 virtual phone (card E4): AOSP 4.4 for the
 # emulator (aosp_arm) built for several CPUs, with the emulator's GL
 # libraries, whose pipe Nestbox serves, and Nestbox's own audio HAL
-# (audio/, card R6) and sensors HAL (sensors/, card D5). The hardware name is "ranchu", the name Nestbox boots
-# every own ROM with.
+# (audio/, card R6) and sensors HAL (sensors/, guest/hal/sensors, card
+# D5). The hardware name is "ranchu", the name Nestbox boots every own ROM
+# with.
 #
 # Like the 5.1 ROM: no telephony, Bluetooth or NFC, no camera, qemud or
 # emulator setup script. 4.4's aosp_base.mk chain lists TeleService,

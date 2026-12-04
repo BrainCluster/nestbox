@@ -941,7 +941,7 @@ New cards from this work:
 
 **Z8 — Early-boot race for handle 0** `[S]` — Decide between holding synchronous transactions to handle 0 while no context manager exists (SP6 section 5 would change), and delaying `zygote` until `batteryproperties` is registered. *Done when:* ten boots in a row show one `Entered the Android system server` each.
 
-**D5 — Sensors** `[S]` (G1) — *2026-12-03 (sensors.md): the phone's accelerometer, gyroscope and magnetometer through the emulator's `qemud:sensors` protocol; Nestbox's own HAL for the 4.4 ROM; the emulator's HAL no longer hidden; `guest sensortest` 15/15 on the F3 (4.4, 2026-12-04). Open: Nestbox's HAL in the 5.1 and 7.1 ROMs (ROM builds)* — Answer the emulator's `qemud:sensors` pipe service with an empty or synthetic sensor list, and stop hiding `sensors.ranchu.so`. *Done when:* `dumpsys sensorservice` lists the sensors and `system_server` stays up.
+**D5 — Sensors** `[S]` (G1) — *2026-12-03 (sensors.md): the phone's accelerometer, gyroscope and magnetometer through the emulator's `qemud:sensors` protocol; Nestbox's own HAL (`guest/hal/sensors`) in the 4.4, 5.1 and 7.1 ROMs; the emulator's HAL no longer hidden; `guest sensortest` 15/15 on the F3 for 4.4, 5.1 and 7.1 (2026-12-04)* — Answer the emulator's `qemud:sensors` pipe service with an empty or synthetic sensor list, and stop hiding `sensors.ranchu.so`. *Done when:* `dumpsys sensorservice` lists the sensors and `system_server` stays up.
 
 ### M2 (2026-11-25)
 

@@ -65,7 +65,7 @@ framebuffer), so the emulator's HALs work unchanged.
 | Kernel, boot loader, recovery | none, none, built | none |
 | `fstab.ranchu` | `/system`, `/cache`, `/data` on virtio disks, SD card | one tmpfs entry: `mount_all` must mount something before init imports `/system/etc/init` and starts the main services (`nonencrypted`) |
 | `init.ranchu.rc` | debugfs, `goldfish-setup` (network script), `qemu-props`, console logcat | pipe links, `mount_all`, the properties of `on boot`, `fingerprintd` |
-| Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | none on 5.1 and 7.1 yet; the 4.4 ROM has Nestbox's own `sensors.ranchu` with the phone's accelerometer, gyroscope and magnetometer (card D5, sensors.md) |
+| Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | Nestbox's own HAL instead (`guest/hal/sensors`, card D5, sensors.md): `sensors.nbox` on 5.1 and 7.1, chosen with `ro.hardware.sensors=nbox`; `sensors.ranchu` on 4.4. The phone's accelerometer, gyroscope and magnetometer |
 | `qemud`, `qemu-props` | built | not built |
 | Variant | `eng` | `userdebug`, framework compiled ahead of time |
 | Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images, with Nestbox's default icons (section 7) |

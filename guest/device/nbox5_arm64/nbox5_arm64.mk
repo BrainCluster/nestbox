@@ -1,11 +1,12 @@
 # Nestbox's Android 5.1 virtual phone (card E5): AOSP 5.1 for the emulator
 # (aosp_arm64) with the emulator's GL libraries, whose pipe Nestbox serves,
-# and Nestbox's own audio HAL (audio/, card R6). The hardware name stays
+# and Nestbox's own audio HAL (audio/, card R6) and sensors HAL (sensors/,
+# guest/hal/sensors, card D5). The hardware name stays
 # "ranchu", the name Nestbox boots every ROM with.
 #
 # Like the 7.1 ROM: no telephony, Bluetooth or NFC (aosp_base rather than
 # aosp_base_telephony; NestboxNet overrides what core.mk still brings), no
-# sensors, camera, qemud or emulator setup script. GL: gralloc.goldfish
+# camera, qemud or emulator setup script. GL: gralloc.goldfish
 # when the guest renders through Nestbox's renderer, else it loads
 # gralloc.default itself (software, into the framebuffer). The home screen
 # is core.mk's Launcher2, as in the SDK image.
@@ -38,10 +39,12 @@ PRODUCT_PACKAGES += \
     gps.goldfish \
     power.goldfish \
     vibrator.goldfish \
-    audio.primary.nbox
+    audio.primary.nbox \
+    sensors.nbox
 
-# The audio HAL is chosen by its own name.
+# The audio and sensors HALs are chosen by their own names.
 PRODUCT_PROPERTY_OVERRIDES += ro.hardware.audio.primary=nbox
+PRODUCT_PROPERTY_OVERRIDES += ro.hardware.sensors=nbox
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/init.ranchu.rc:root/init.ranchu.rc \

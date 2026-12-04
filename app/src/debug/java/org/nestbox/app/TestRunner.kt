@@ -74,7 +74,12 @@ class TestRunnerActivity : Activity() {
                 "STOP" -> VmService.ACTION_STOP
                 else -> null
             }
-            if (action != null) startForegroundService(Intent(this, VmService::class.java).setAction(action))
+            if (action != null) {
+                val start = Intent(this, VmService::class.java).setAction(action)
+                // The virtual phone (default: main), as nb.py's NB_CONTAINER.
+                intent.getStringExtra(VmService.EXTRA_CONTAINER)?.let { start.putExtra(VmService.EXTRA_CONTAINER, it) }
+                startForegroundService(start)
+            }
             // The guest's screen, also not exported.
             if (it == "DISPLAY") {
                 startActivity(Intent(this, DisplayActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

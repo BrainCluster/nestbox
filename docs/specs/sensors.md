@@ -1,12 +1,12 @@
 # Motion sensors
 
 Status: card D5, 2026-12-03: accelerometer, gyroscope and magnetometer
-from the phone. Android 4.4 (Nestbox's ROM) tested on the F3; the other
-ROMs are listed in section 5.
+from the phone. Nestbox's 4.4, 5.1 and 7.1 ROMs tested on the F3; the
+other ROMs are listed in section 5.
 Code: `runtime/nb-abi/src/devipc.rs` (`SENSORS_SOCK`, `sensors`),
 `runtime/nb-supervisor/src/sensors.rs`, `gfpipe.rs` (hands the
 connections over), `nb-run` (`--sensors`), `app/.../SensorBridge.kt`,
-`DisplayActivity.kt`, `VmService.kt`, `guest/device/nbox4_arm/sensors/`
+`DisplayActivity.kt`, `VmService.kt`, `guest/hal/sensors/`
 (the HAL).
 
 ## 1. Path
@@ -63,8 +63,12 @@ waiting, and readings are dropped whole.
 
 ## 3. Nestbox's HAL
 
-`sensors.ranchu` (`guest/device/nbox4_arm/sensors/sensors_nbox.c`), for
-Nestbox's ROMs up to 7.1, which had no sensors HAL. The emulator's HAL of
+`guest/hal/sensors/sensors_nbox.c`, for Nestbox's ROMs up to 7.1, which
+had no sensors HAL; `guest/build.sh` copies it into the 4.4, 5.1 and 7.1
+device trees. On 4.4 it is `sensors.ranchu` (4.4 finds a HAL by the
+hardware's name only); from 5.0 `sensors.nbox`, chosen with
+`ro.hardware.sensors=nbox` as the audio HAL is, which also keeps the 7.1
+tree's own emulator `sensors.ranchu` out. The emulator's HAL of
 those versions has no gyroscope, and its accelerometer claims a range of
 2.8 m/s², which a game that scales tilt by `getMaximumRange()` gets
 wrong. Nestbox's:
@@ -112,8 +116,8 @@ display is.
 
 | ROM | HAL | sensors |
 |---|---|---|
-| Nestbox 4.4 | Nestbox's | all three |
-| Nestbox 5.1, 7.1 | none yet: needs Nestbox's HAL built in (a ROM build) | none |
+| Nestbox 4.4 | Nestbox's (`sensors.ranchu`) | all three |
+| Nestbox 5.1, 7.1 | Nestbox's (`sensors.nbox`) | all three |
 | Nestbox 9 | the emulator's `sensors.ranchu` (8.0 and later layout) | all three; accelerometer range 2.8 m/s² |
 | Google's 4.4, 5.1, 7.1 | the emulator's | accelerometer, magnetometer |
 | Google's 9 | the emulator's | all three |
@@ -135,7 +139,9 @@ while the guest app does, and after it keeps at most the accelerometer
 
 Results, 2026-12-04, F3, Nestbox 4.4: 15 of 15, about 50 Hz per sensor,
 readings 6 to 23 ms old; again after restarting the guest under an open
-display.
+display. 2026-12-04, F3, Nestbox 5.1 and 7.1 (new phones from the
+rebuilt ROMs): 15 of 15 each, 48 to 50 Hz per sensor, readings 7 to 22 ms
+old.
 
 ## 7. Not done
 
