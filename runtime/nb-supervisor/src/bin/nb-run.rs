@@ -656,6 +656,62 @@ mod android {
         ctx(fs::write(&path, text), "write", &path)
     }
 
+    /// A change to one of the image's own binaries: at `offset` in the
+    /// guest file `guest`, the bytes `old` become `new`.
+    struct Patch {
+        guest: &'static str,
+        offset: usize,
+        old: &'static [u8],
+        new: &'static [u8],
+        name: &'static str,
+    }
+
+    const PATCHES_30: &[Patch] = &[
+        // Android 11's ranchu mapper sends a buffer's pixels to the host as
+        // a guest physical address (rcUpdateColorBufferDMA after
+        // bindDmaDirectly), for the host to read the guest's memory. The
+        // renderer cannot: the memory is a memfd in the guest process
+        // (/dev/goldfish_address_space, card E11). The call takes the
+        // function pointer of rcUpdateColorBuffer instead (0xc8 in the
+        // encoder, not 0x118), which has the same arguments but the last
+        // and sends the pixels in the stream. The image's YUV buffers then
+        // get the wrong size; the renderer has no YUV formats either.
+        Patch {
+            guest: "/vendor/lib64/hw/android.hardware.graphics.mapper@3.0-impl-ranchu.so",
+            offset: 0x4ea8,
+            old: &[0x0a, 0x8c, 0x40, 0xf9],
+            new: &[0x0a, 0x64, 0x40, 0xf9],
+            name: "mapper@3.0-impl-ranchu.so",
+        },
+    ];
+
+    /// Writes the patched copy of each binary whose bytes are the expected
+    /// ones to `<dir>/patched` and returns the bindings for them. A binary
+    /// that differs (another build of the image) is left alone.
+    fn patched_binaries(dir: &Path, patches: &[Patch]) -> Res<Vec<(String, PathBuf)>> {
+        let out = dir.join("patched");
+        let mut bound = Vec::new();
+        for p in patches {
+            let src = guest_to_host(&dir.join("root"), p.guest.as_bytes());
+            let Ok(mut data) = fs::read(&src) else {
+                continue;
+            };
+            let end = p.offset + p.old.len();
+            if data.get(p.offset..end) != Some(p.old) {
+                eprintln!("nb-run: {} is not the expected build; not patched", p.guest);
+                continue;
+            }
+            data[p.offset..end].copy_from_slice(p.new);
+            ctx(fs::create_dir_all(&out), "create", &out)?;
+            let dst = out.join(p.name);
+            if fs::read(&dst).ok().as_deref() != Some(&data[..]) {
+                ctx(fs::write(&dst, &data), "write", &dst)?;
+            }
+            bound.push((p.guest.to_string(), dst));
+        }
+        Ok(bound)
+    }
+
     fn short(p: &mut ShortPath, v: &[u8], what: &str) -> Res<()> {
         if p.set(v) {
             Ok(())
@@ -937,25 +993,26 @@ mod android {
         // Plain files of the fake selinuxfs: permissive, and with no class
         // definitions, so every access check is "unknown class, allowed".
         // The transaction files are emulated by the shim.
+        // Written only when they differ: a command run in a booted guest
+        // (`nb.py guest run`) comes through here too, and a rewrite empties
+        // the file for a moment. The status page is mapped by every guest
+        // process that checks access (Android 11's servicemanager); one
+        // that read it then died of SIGBUS (card E11).
+        let status = [0u8; 4096];
         for (name, value) in [
-            ("enforce", "0"),
-            ("policyvers", "30"),
-            ("mls", "1"),
-            ("deny_unknown", "0"),
-            ("reject_unknown", "0"),
-            ("checkreqprot", "0"),
+            ("enforce", &b"0"[..]),
+            ("policyvers", b"30"),
+            ("mls", b"1"),
+            ("deny_unknown", b"0"),
+            ("reject_unknown", b"0"),
+            ("checkreqprot", b"0"),
+            ("status", &status[..]),
         ] {
-            ctx(
-                fs::write(selinuxfs.join(name), value),
-                "write",
-                &selinuxfs.join(name),
-            )?;
+            let p = selinuxfs.join(name);
+            if fs::read(&p).ok().as_deref() != Some(value) {
+                ctx(fs::write(&p, value), "write", &p)?;
+            }
         }
-        ctx(
-            fs::write(selinuxfs.join("status"), [0u8; 4096]),
-            "write",
-            &selinuxfs.join("status"),
-        )?;
         ctx(
             fs::create_dir_all(selinuxfs.join("class")),
             "create",
@@ -1202,19 +1259,30 @@ mod android {
             // level is below 28, which the ROM's profile sets (card E11).
             let no_bpf = dir.join("no-bpf");
             ctx(fs::create_dir_all(&no_bpf), "create", &no_bpf)?;
-            bound.push(("/system/etc/bpf".into(), no_bpf));
+            bound.push(("/system/etc/bpf".into(), no_bpf.clone()));
+            // vold aborts FUSE connections it left behind by listing this
+            // directory, and dies when it may not (an app may not); there
+            // are none to abort.
+            bound.push(("/sys/fs/fuse/connections".into(), no_bpf));
             // linkerconfig writes the linker's namespaces (APEX libraries
             // included) to /linkerconfig/bootstrap and /linkerconfig/default,
             // and init binds the one for its mount namespace onto
             // /linkerconfig. The shim binds only onto empty directories, so
-            // the file the linker reads is bound here, to the bootstrap
-            // one: it is written first, before init starts services such as
-            // lmkd, and with the APEX modules in /apex from the start
-            // (`nb.py rootfs fetch`) both are the same.
-            bound.push((
-                "/linkerconfig/ld.config.txt".into(),
-                dir.join("root/linkerconfig/bootstrap/ld.config.txt"),
-            ));
+            // the binding is made here, to the bootstrap one: it is written
+            // first, before init starts services such as lmkd, and with the
+            // APEX modules in /apex from the start (`nb.py rootfs fetch`)
+            // both are the same. It also holds the configs of the programs
+            // in APEX modules (/linkerconfig/<module>/ld.config.txt: statsd).
+            // The longest binding wins, so the two directories themselves
+            // stay where linkerconfig writes them.
+            let lc = dir.join("root/linkerconfig");
+            for sub in ["bootstrap", "default"] {
+                let d = lc.join(sub);
+                ctx(fs::create_dir_all(&d), "create", &d)?;
+                bound.push((format!("/linkerconfig/{sub}"), d));
+            }
+            bound.push(("/linkerconfig".into(), lc.join("bootstrap")));
+            bound.extend(patched_binaries(&dir, PATCHES_30)?);
         }
         if goldfish {
             // Android 9's emulator network script starts a DHCP client on

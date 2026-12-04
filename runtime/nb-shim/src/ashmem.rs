@@ -88,7 +88,7 @@ pub fn is_memfd(fd: i32, prefix_wanted: &[u8]) -> bool {
     n >= prefix_wanted.len() as isize && link.starts_with(prefix_wanted)
 }
 
-fn size_of(fd: i32) -> isize {
+pub(crate) fn size_of(fd: i32) -> isize {
     #[cfg(target_arch = "aarch64")]
     const NR_FSTAT: u32 = nr::FSTAT;
     #[cfg(target_arch = "arm")]

@@ -39,6 +39,13 @@ struct renderControl_server_context_t {
 	rcCreateClientImage_server_proc_t rcCreateClientImage;
 	rcDestroyClientImage_server_proc_t rcDestroyClientImage;
 	rcSelectChecksumCalculator_server_proc_t rcSelectChecksumCalculator;
+	rcCreateSyncKHR_server_proc_t rcCreateSyncKHR;
+	rcClientWaitSyncKHR_server_proc_t rcClientWaitSyncKHR;
+	rcFlushWindowColorBufferAsync_server_proc_t rcFlushWindowColorBufferAsync;
+	rcDestroySyncKHR_server_proc_t rcDestroySyncKHR;
+	rcSetPuid_server_proc_t rcSetPuid;
+	rcUpdateColorBufferDMA_server_proc_t rcUpdateColorBufferDMA;
+	rcCreateColorBufferDMA_server_proc_t rcCreateColorBufferDMA;
 	 virtual ~renderControl_server_context_t() {}
 	int initDispatchByName( void *(*getProc)(const char *name, void *userData), void *userData);
 };

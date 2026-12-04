@@ -329,6 +329,16 @@ const CONDS_A64: &[Cond] = &[
     Cond::ArgIn {
         nr: a64::IOCTL,
         arg: 1,
+        values: crate::gfas::IOCTLS,
+    },
+    Cond::ArgIn {
+        nr: a64::IOCTL,
+        arg: 1,
+        values: crate::ion::IOCTLS,
+    },
+    Cond::ArgIn {
+        nr: a64::IOCTL,
+        arg: 1,
         values: fbdev::IOCTLS,
     },
     Cond::ArgIn {
@@ -444,6 +454,16 @@ const CONDS_A32: &[Cond] = &[
         nr: a32::IOCTL,
         arg: 1,
         values: ashmem::IOCTLS,
+    },
+    Cond::ArgIn {
+        nr: a32::IOCTL,
+        arg: 1,
+        values: crate::gfas::IOCTLS,
+    },
+    Cond::ArgIn {
+        nr: a32::IOCTL,
+        arg: 1,
+        values: crate::ion::IOCTLS,
     },
     Cond::ArgIn {
         nr: a32::IOCTL,
@@ -1470,9 +1490,12 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             }
             nr::SENDTO => net::sendto(a),
             // Trapped by request number: 'b' is binder, 'w' is ashmem,
-            // 'F' is the framebuffer, 'E' input.
+            // 'F' is the framebuffer, 'G' the goldfish address space, 'I' ion,
+            // 'E' input.
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x77 => ashmem::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x46 => fbdev::ioctl(a),
+            nr::IOCTL if (a[1] >> 8) & 0xff == 0x47 => crate::gfas::ioctl(a),
+            nr::IOCTL if (a[1] >> 8) & 0xff == 0x49 => crate::ion::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x45 => crate::dev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x62 => binder::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x89 => net::ifreq_ioctl(a),

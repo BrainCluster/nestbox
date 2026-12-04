@@ -87,6 +87,42 @@ object GuestFiles {
         if (romHasNet(context, id)) File(netDir, "oat").deleteRecursively()
         copyApk(context, NET_ASSET, netDir)
         copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
+        writeFile(File(Vm.containerDir(context, id), PRIVAPP_FILE), PRIVAPP_XML.toByteArray())
+    }
+
+    /**
+     * The privileged permissions of the guest apps above. From Android 8 a
+     * privileged app's permissions must also be listed in such a file; on
+     * Android 11 (card E11, `ro.control_privapp_permissions=enforce`)
+     * system_server stops at boot otherwise. Older versions skip the tag.
+     */
+    private const val PRIVAPP_FILE = "root/system/etc/permissions/privapp-permissions-nestbox.xml"
+    private val PRIVAPP_XML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <!-- Written by the Nestbox app before every boot. -->
+        <permissions>
+            <privapp-permissions package="org.nestbox.guest.net">
+                <permission name="android.permission.CONNECTIVITY_INTERNAL"/>
+            </privapp-permissions>
+        </permissions>
+    """.trimIndent() + "\n"
+
+    /** Writes [bytes] to [target], readable by every guest uid, unless it holds them already. */
+    private fun writeFile(target: File, bytes: ByteArray) {
+        try {
+            if (target.isFile && target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) {
+                return
+            }
+            val dir = target.parentFile ?: return
+            if (!dir.isDirectory) return // not a system this file belongs in
+            val tmp = File(dir, "${target.name}.tmp")
+            tmp.writeBytes(bytes)
+            tmp.setReadable(true, false)
+            if (!tmp.renameTo(target)) throw IllegalStateException("rename failed")
+            Log.i(Vm.TAG, "installed ${target.path}")
+        } catch (e: Exception) {
+            Log.e(Vm.TAG, "cannot write ${target.name}", e)
+        }
     }
 
     /** The app's copy of a guest APK into [dir], unless it is there already. */

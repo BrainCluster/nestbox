@@ -535,8 +535,12 @@ GUEST_PROFILES = {
         # The first API level below 28 tells bpfloader and netd that the
         # kernel has no BPF for them (an app cannot load BPF programs), and
         # bpfloader, which reboots the guest when it fails, does nothing.
+        # App data isolation would have the zygote mount a tmpfs over
+        # /data/user and /data/data in each app and link /data/user/0 again,
+        # which the sandbox cannot; the app then aborts.
         "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0",
-                       "ro.apex.updatable": "false", "ro.product.first_api_level": "27"},
+                       "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
+                       "persist.zygote.app_data_isolation": "false"},
     },
 }
 

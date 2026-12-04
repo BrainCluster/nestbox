@@ -456,6 +456,70 @@ static void rcSelectChecksumCalculator(uint32_t protocol, uint32_t reserved) {
     ChecksumCalculatorThreadInfo::setVersion(protocol);
 }
 
+// Nestbox: the calls a later protocol added (opcodes 10029 to 10035, from
+// emu-2.4), for Android 11's guest libraries (card E11). A call the decoder
+// does not know stops it, and the guest then waits for its answer forever.
+// Fence sync and DMA are only used when the host offers them
+// (ANDROID_EMU_native_sync_v2, ANDROID_EMU_dma_v1), which this one does not.
+
+static void rcCreateSyncKHR(EGLenum type, EGLint* attribs, uint32_t num_attribs,
+                            int destroy_when_signaled, uint64_t* glsync_out,
+                            uint64_t* syncthread_out)
+{
+    *glsync_out = 0;
+    *syncthread_out = 0;
+}
+
+static EGLint rcClientWaitSyncKHR(uint64_t sync, EGLint flags, uint64_t timeout)
+{
+    return EGL_CONDITION_SATISFIED_KHR;
+}
+
+static void rcFlushWindowColorBufferAsync(uint32_t windowSurface)
+{
+    rcFlushWindowColorBuffer(windowSurface);
+}
+
+static int rcDestroySyncKHR(uint64_t sync)
+{
+    return 0;
+}
+
+static void rcSetPuid(uint64_t puid)
+{
+}
+
+// The guest sends a guest physical address instead of the pixels, which
+// this renderer cannot read. Android 11's mapper calls rcUpdateColorBuffer
+// instead (nb-run patches it).
+static int rcUpdateColorBufferDMA(uint32_t colorbuffer, GLint x, GLint y,
+                                  GLint width, GLint height, GLenum format,
+                                  GLenum type, void* pixels, uint32_t pixels_size)
+{
+    static bool said;
+    if (!said) {
+        said = true;
+        fprintf(stderr, "rcUpdateColorBufferDMA: not supported\n");
+    }
+    return -1;
+}
+
+// Android 11's gralloc: GL_RGB is an RGBX_8888 buffer here (older guests
+// meant RGB565, which this one asks for as GL_RGB565); the YUV framework
+// formats are not converted.
+static uint32_t rcCreateColorBufferDMA(uint32_t width, uint32_t height,
+                                       GLenum internalFormat, int frameworkFormat)
+{
+    FrameBuffer *fb = FrameBuffer::getFB();
+    if (!fb) {
+        return 0;
+    }
+    if (internalFormat == GL_RGB) {
+        internalFormat = GL_RGBA;
+    }
+    return fb->createColorBuffer(width, height, internalFormat);
+}
+
 void initRenderControlContext(renderControl_decoder_context_t *dec)
 {
     dec->rcGetRendererVersion = rcGetRendererVersion;
@@ -487,4 +551,11 @@ void initRenderControlContext(renderControl_decoder_context_t *dec)
     dec->rcCreateClientImage = rcCreateClientImage;
     dec->rcDestroyClientImage = rcDestroyClientImage;
     dec->rcSelectChecksumCalculator = rcSelectChecksumCalculator;
+    dec->rcCreateSyncKHR = rcCreateSyncKHR;
+    dec->rcClientWaitSyncKHR = rcClientWaitSyncKHR;
+    dec->rcFlushWindowColorBufferAsync = rcFlushWindowColorBufferAsync;
+    dec->rcDestroySyncKHR = rcDestroySyncKHR;
+    dec->rcSetPuid = rcSetPuid;
+    dec->rcUpdateColorBufferDMA = rcUpdateColorBufferDMA;
+    dec->rcCreateColorBufferDMA = rcCreateColorBufferDMA;
 }

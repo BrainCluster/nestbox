@@ -10,6 +10,11 @@
 //!   (`SCM_RIGHTS` on a one-byte packet) and closed here, so guest and
 //!   renderer talk directly. Connections that arrive before the renderer
 //!   has connected wait in a queue.
+//! - `refcount`, with GPU rendering (Android 11's gralloc, card E11): the
+//!   guest writes the handle of a color buffer it created and keeps the
+//!   connection open, in every process the buffer reaches, until it frees
+//!   the buffer; when the last copy closes, the hub closes the color buffer
+//!   (`rcCloseColorBuffer`) over a renderer connection of its own.
 //! - `clipboard`: handed to clipboard sharing (`clip`).
 //! - `qemud:fingerprintlisten` and `qemud:gps`: their guest
 //!   clients are threads that wait for events from the host and retry at
@@ -37,7 +42,12 @@ enum State {
     Naming(Vec<u8>),
     /// Named; incoming data is dropped.
     Sink,
+    /// A `refcount` connection: the color buffer handle, as it arrives.
+    Refcount(Vec<u8>),
 }
+
+/// `OP_rcCloseColorBuffer` of the render control protocol.
+const OP_RC_CLOSE_COLOR_BUFFER: u32 = 10014;
 
 pub struct Hub {
     listener: RawFd,
@@ -49,6 +59,8 @@ pub struct Hub {
     renderer: RawFd,
     /// `opengles` connections waiting for the renderer.
     waiting: VecDeque<RawFd>,
+    /// The hub's own connection to the renderer (`refcount`), or -1.
+    rc: RawFd,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
     pub trace: bool,
@@ -104,6 +116,7 @@ impl Hub {
             conns: HashMap::new(),
             renderer: -1,
             waiting: VecDeque::new(),
+            rc: -1,
             clip: crate::clip::Clip::new(clip_listener, ep),
             sensors,
             trace: false,
@@ -144,6 +157,46 @@ impl Hub {
                 self.unwatch(self.renderer);
                 self.drop_renderer();
             }
+        }
+    }
+
+    /// Closes color buffer `handle` in the renderer, as a guest would.
+    fn close_color_buffer(&mut self, handle: u32) {
+        for _ in 0..2 {
+            if self.rc < 0 {
+                let mut sv = [-1; 2];
+                // SAFETY: valid output array.
+                let r = unsafe {
+                    libc::socketpair(
+                        libc::AF_UNIX,
+                        libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                        0,
+                        sv.as_mut_ptr(),
+                    )
+                };
+                if r < 0 {
+                    return;
+                }
+                // Every connection opens with four bytes of client flags.
+                // SAFETY: our own socket, a valid buffer.
+                unsafe { libc::send(sv[0], [0u8; 4].as_ptr().cast(), 4, libc::MSG_NOSIGNAL) };
+                self.rc = sv[0];
+                self.waiting.push_back(sv[1]);
+                self.feed_renderer();
+            }
+            let mut pkt = [0u8; 12];
+            pkt[0..4].copy_from_slice(&OP_RC_CLOSE_COLOR_BUFFER.to_le_bytes());
+            pkt[4..8].copy_from_slice(&12u32.to_le_bytes());
+            pkt[8..12].copy_from_slice(&handle.to_le_bytes());
+            // SAFETY: our own socket, a valid buffer.
+            let n = unsafe { libc::send(self.rc, pkt.as_ptr().cast(), 12, libc::MSG_NOSIGNAL) };
+            if n == 12 {
+                return;
+            }
+            // That renderer is gone: start over with the current one.
+            // SAFETY: closing a descriptor the hub owns.
+            unsafe { libc::close(self.rc) };
+            self.rc = -1;
         }
     }
 
@@ -257,6 +310,8 @@ impl Hub {
                             "clipboard sharing"
                         } else if service == b"qemud:sensors" {
                             "motion sensors"
+                        } else if service == b"refcount" && self.gl_listener >= 0 {
+                            "color buffer reference"
                         } else if hold {
                             "held open"
                         } else {
@@ -277,6 +332,10 @@ impl Hub {
                     self.waiting.push_back(fd);
                     self.feed_renderer();
                     break;
+                }
+                if service == b"refcount" && self.gl_listener >= 0 {
+                    self.conns.insert(fd, State::Refcount(Vec::new()));
+                    continue;
                 }
                 if service == b"clipboard" {
                     // Still watched; from here on clip reads it.
@@ -303,11 +362,19 @@ impl Hub {
                 break;
             }
             if r <= 0 {
-                self.conns.remove(&fd);
+                if let Some(State::Refcount(h)) = self.conns.remove(&fd)
+                    && let Ok(h) = <[u8; 4]>::try_from(&h[..])
+                {
+                    self.close_color_buffer(u32::from_le_bytes(h));
+                }
                 // SAFETY: closing a descriptor the hub owns; this also
                 // removes it from the epoll set.
                 unsafe { libc::close(fd) };
                 break;
+            }
+            if let Some(State::Refcount(h)) = self.conns.get_mut(&fd) {
+                let more = (4 - h.len().min(4)).min(r as usize);
+                h.extend_from_slice(&buf[..more]);
             }
         }
         true

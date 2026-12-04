@@ -725,11 +725,17 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if g.bytes() == b"/dev/ashmem" {
         return Ok(crate::ashmem::open(flags));
     }
+    if crate::ion::is_device(g.bytes()) {
+        return Ok(crate::ion::open(flags));
+    }
     // The emulator's devices, for the ROMs made for it (card E0). Without
     // the profile they are ordinary paths, and do not exist.
     let goldfish = st().profile & nb_abi::PROFILE_GOLDFISH != 0;
     if goldfish && crate::gfpipe::is_device(g.bytes()) {
         return Ok(crate::gfpipe::open(flags));
+    }
+    if goldfish && crate::gfas::is_device(g.bytes()) {
+        return Ok(crate::gfas::open(flags));
     }
     if goldfish && g.bytes() == b"/dev/eac" {
         return Ok(crate::dev::open_eac(flags));
@@ -766,6 +772,24 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
                 )
             });
         }
+    }
+    // The host's trace buffer. Android 11's atrace opens it in every process
+    // (an app may write it, but may not stat it), and the zygote, which
+    // stats each descriptor it passes to a child, then aborts (card E11).
+    // The guest's trace events go nowhere.
+    if matches!(
+        g.bytes(),
+        b"/sys/kernel/tracing/trace_marker" | b"/sys/kernel/debug/tracing/trace_marker"
+    ) {
+        // SAFETY: valid NUL-terminated path.
+        return Ok(unsafe {
+            sys!(
+                nr::OPENAT,
+                AT_FDCWD,
+                c"/dev/null".as_ptr(),
+                flags & !(O_CREAT | O_EXCL)
+            )
+        });
     }
     if let Some(leaf) = g.bytes().strip_prefix(b"/sys/fs/selinux/") {
         if let Some(fd) = open_selinux_transaction(leaf, flags) {
@@ -1168,7 +1192,25 @@ pub unsafe fn symlinkat(target: *const u8, dirfd: i32, p: *const u8) -> R {
         let n = path::normalize(t, &mut gt.buf).map_err(err)?;
         xlate_abs(&gt.buf[..n.len], &mut ht)?;
         // SAFETY: valid host paths.
-        Ok(unsafe { sys!(nr::SYMLINKAT, ht.ptr(), AT_FDCWD, hp.ptr()) })
+        let r = unsafe { sys!(nr::SYMLINKAT, ht.ptr(), AT_FDCWD, hp.ptr()) };
+        // Android 11's zygote isolates the data of every child zygote (the
+        // WebView's): it mounts a tmpfs over /data/user, which here changes
+        // nothing, and links /data/user/0 to /data/data again, which then
+        // exists. The link it wants is the one there: report it made
+        // (card E11). Anywhere else EEXIST stands (lock files rely on it).
+        if r == -(EEXIST as isize) && g.bytes() == b"/data/user/0" && &gt.buf[..n.len] == b"/data/data" {
+            let mut link = [0u8; 4096];
+            // SAFETY: valid host path and buffer.
+            let len = unsafe { sys!(nr::READLINKAT, AT_FDCWD, hp.ptr(), link.as_mut_ptr(), link.len()) };
+            let plain = |p: &[u8]| -> usize { if p.ends_with(b"/.") { p.len() - 2 } else { p.len() } };
+            if len > 0 {
+                let (l, h) = (&link[..len as usize], ht.bytes());
+                if l[..plain(l)] == h[..plain(h)] {
+                    return Ok(0);
+                }
+            }
+        }
+        Ok(r)
     } else {
         // SAFETY: target is a valid guest string; host path is valid.
         Ok(unsafe { sys!(nr::SYMLINKAT, target, AT_FDCWD, hp.ptr()) })
@@ -1352,6 +1394,16 @@ pub unsafe fn xattr(n: u32, a: &[usize; 6], path_based: bool, is_get: bool) -> R
     }
     // SAFETY: arguments other than path and name are the guest's own.
     let r = unsafe { raw(n as usize, &b) };
+    // The kernel keeps no user attributes on a symlink, where the label is
+    // stored: labelling one (Android 11's zygote relabels /data/user/0, a
+    // mount point here, card E11) succeeds and changes nothing.
+    // SAFETY: a[1] was validated by xattr_name.
+    if n == nr::LSETXATTR
+        && r == err(EPERM)
+        && unsafe { cstr_eq(a[1] as *const u8, b"security.selinux") }
+    {
+        return Ok(0);
+    }
     // Unlabelled files report a default SELinux label instead of ENODATA.
     // SAFETY: a[1] was validated by xattr_name; value buffer per contract.
     unsafe {

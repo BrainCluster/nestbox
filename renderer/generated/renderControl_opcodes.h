@@ -32,7 +32,14 @@
 #define OP_rcCreateClientImage 					10026
 #define OP_rcDestroyClientImage 					10027
 #define OP_rcSelectChecksumCalculator 					10028
-#define OP_last 					10029
+#define OP_rcCreateSyncKHR 					10029
+#define OP_rcClientWaitSyncKHR 					10030
+#define OP_rcFlushWindowColorBufferAsync 					10031
+#define OP_rcDestroySyncKHR 					10032
+#define OP_rcSetPuid 					10033
+#define OP_rcUpdateColorBufferDMA 					10034
+#define OP_rcCreateColorBufferDMA 					10035
+#define OP_last 					10036
 
 
 #endif

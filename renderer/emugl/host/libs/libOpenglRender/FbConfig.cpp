@@ -108,6 +108,12 @@ FbConfig::FbConfig(EGLConfig hostConfig, EGLDisplay hostDisplay) :
         if (kConfigAttributes[i] == EGL_SURFACE_TYPE) {
             mAttribValues[i] |= EGL_WINDOW_BIT;
         }
+        // Nestbox: this protocol carries GLES 1.1 and 2.0 only. A config
+        // that says ES 3 makes Android 11's compositor ask for an ES 3
+        // context, which the guest's EGL then refuses (card E11).
+        if (kConfigAttributes[i] == EGL_RENDERABLE_TYPE) {
+            mAttribValues[i] &= ~0x40;  // EGL_OPENGL_ES3_BIT_KHR
+        }
     }
 }
 

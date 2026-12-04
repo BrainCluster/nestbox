@@ -39,6 +39,13 @@ int renderControl_server_context_t::initDispatchByName(void *(*getProc)(const ch
 	rcCreateClientImage = (rcCreateClientImage_server_proc_t) getProc("rcCreateClientImage", userData);
 	rcDestroyClientImage = (rcDestroyClientImage_server_proc_t) getProc("rcDestroyClientImage", userData);
 	rcSelectChecksumCalculator = (rcSelectChecksumCalculator_server_proc_t) getProc("rcSelectChecksumCalculator", userData);
+	rcCreateSyncKHR = (rcCreateSyncKHR_server_proc_t) getProc("rcCreateSyncKHR", userData);
+	rcClientWaitSyncKHR = (rcClientWaitSyncKHR_server_proc_t) getProc("rcClientWaitSyncKHR", userData);
+	rcFlushWindowColorBufferAsync = (rcFlushWindowColorBufferAsync_server_proc_t) getProc("rcFlushWindowColorBufferAsync", userData);
+	rcDestroySyncKHR = (rcDestroySyncKHR_server_proc_t) getProc("rcDestroySyncKHR", userData);
+	rcSetPuid = (rcSetPuid_server_proc_t) getProc("rcSetPuid", userData);
+	rcUpdateColorBufferDMA = (rcUpdateColorBufferDMA_server_proc_t) getProc("rcUpdateColorBufferDMA", userData);
+	rcCreateColorBufferDMA = (rcCreateColorBufferDMA_server_proc_t) getProc("rcCreateColorBufferDMA", userData);
 	return 0;
 }
 

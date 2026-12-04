@@ -41,6 +41,13 @@ typedef int (renderControl_APIENTRY *rcOpenColorBuffer2_server_proc_t) (uint32_t
 typedef uint32_t (renderControl_APIENTRY *rcCreateClientImage_server_proc_t) (uint32_t, EGLenum, GLuint);
 typedef int (renderControl_APIENTRY *rcDestroyClientImage_server_proc_t) (uint32_t);
 typedef void (renderControl_APIENTRY *rcSelectChecksumCalculator_server_proc_t) (uint32_t, uint32_t);
+typedef void (renderControl_APIENTRY *rcCreateSyncKHR_server_proc_t) (EGLenum, EGLint*, uint32_t, int, uint64_t*, uint64_t*);
+typedef EGLint (renderControl_APIENTRY *rcClientWaitSyncKHR_server_proc_t) (uint64_t, EGLint, uint64_t);
+typedef void (renderControl_APIENTRY *rcFlushWindowColorBufferAsync_server_proc_t) (uint32_t);
+typedef int (renderControl_APIENTRY *rcDestroySyncKHR_server_proc_t) (uint64_t);
+typedef void (renderControl_APIENTRY *rcSetPuid_server_proc_t) (uint64_t);
+typedef int (renderControl_APIENTRY *rcUpdateColorBufferDMA_server_proc_t) (uint32_t, GLint, GLint, GLint, GLint, GLenum, GLenum, void*, uint32_t);
+typedef uint32_t (renderControl_APIENTRY *rcCreateColorBufferDMA_server_proc_t) (uint32_t, uint32_t, GLenum, int);
 
 
 #endif

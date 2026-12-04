@@ -27,7 +27,11 @@ pub mod fbdev;
 #[cfg(target_os = "android")]
 pub mod fs;
 #[cfg(target_os = "android")]
+pub mod gfas;
+#[cfg(target_os = "android")]
 pub mod gfpipe;
+#[cfg(target_os = "android")]
+pub mod ion;
 #[cfg(target_os = "android")]
 pub mod net;
 #[cfg(target_os = "android")]
