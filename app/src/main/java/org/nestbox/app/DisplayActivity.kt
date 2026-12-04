@@ -22,6 +22,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
+import java.io.File
 import java.io.IOException
 
 /**
@@ -52,6 +53,7 @@ import java.io.IOException
 class DisplayActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var surface: SurfaceView
     private var link: GuestLink? = null
+    private var sensors: SensorBridge? = null
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
@@ -159,6 +161,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
                 return@withService
             }
             shown = s
+            // Readings only while the guest is shown (sensors.md).
+            sensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
             rotation = 0
             requested = -1
             // Held at the guest's orientation from the start: turning the
@@ -187,6 +191,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback {
         held.clear()
         link?.close()
         link = null
+        sensors?.close()
+        sensors = null
         shown = null
         super.onStop()
     }

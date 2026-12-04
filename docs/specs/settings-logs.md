@@ -16,6 +16,7 @@ in `container.json` under `settings` (container-layout.md section 2):
 | `su` | false | root for apps: `VmService` passes `--su` to nb-run, and apps in Nestbox's own ROM can use `su` (rom-build.md section 7); off, `su` is hidden. Root in the guest gives nothing on the phone |
 | `blockAds` | true | name lookups of known ad servers fail at once (network.md section 3.1): `VmService` passes `--block-ads` to nb-run; false: apps reach them as on a phone |
 | `translate32` | false | run the system's 32-bit code under `nb-a32` on a phone that runs it itself (arm32-translation.md section 3.8): `VmService` passes `--translate32` to nb-run. Shown only for systems with 32-bit code on phones with 32-bit support; 64-bit-only phones always translate, and the screen says so |
+| `sensors` | true | the guest has the phone's accelerometer, gyroscope and compass, with readings while its display is shown (sensors.md); false: VmService does not pass `--sensors` and the guest lists no motion sensors |
 | `microphone` | false | guest apps record from the phone's microphone while they record (audio.md section 4); turning it on asks for the permission, and a refusal saves it off. False, or without the permission: the guest records silence |
 
 The name can be changed too. Changes take effect at the next start. The

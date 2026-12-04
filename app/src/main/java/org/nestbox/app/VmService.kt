@@ -359,6 +359,9 @@ class VmService : Service() {
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"
         if (Library.settings(dir).blockAds) command += "--block-ads"
+        // The phone's motion sensors (sensors.md): the guest lists them;
+        // the display delivers readings while it is shown.
+        if (Library.settings(dir).sensors) SensorBridge.available(this)?.let { command += listOf("--sensors", it) }
         // 32-bit programs under nb-a32 (arm32-translation.md section 3.8).
         if (Vm.translate32(dir, canTranslate)) {
             Log.i(Vm.TAG, "guest $id: 32-bit code runs translated")

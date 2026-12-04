@@ -1,7 +1,7 @@
 //! Development launcher (cards U1 and U2).
 //!
 //!   nb-run extract <rootfs.tar> <container-dir> [--rom <rom.json>]
-//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su] [--block-ads]
+//!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su] [--block-ads] [--sensors accel,gyro,mag]
 //!              [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
@@ -532,6 +532,19 @@ mod android {
         }
     }
 
+    /// `--sensors`' list as `nb_abi::devipc::sensors` kinds.
+    fn parse_sensors(v: &str) -> Option<u32> {
+        use nb_abi::devipc::sensors as s;
+        v.split(',')
+            .filter(|w| !w.is_empty())
+            .try_fold(0u32, |m, w| match w {
+                "accel" => Some(m | 1 << s::ACCEL),
+                "gyro" => Some(m | 1 << s::GYRO),
+                "mag" => Some(m | 1 << s::MAG),
+                _ => None,
+            })
+    }
+
     pub fn run(args: &[String]) -> Res<()> {
         let dir = ctx(fs::canonicalize(&args[0]), "resolve", Path::new(&args[0]))?;
         let sep = args
@@ -543,6 +556,7 @@ mod android {
         let mut su = false;
         let mut translate32 = false;
         let mut block_ads = false;
+        let mut sensors = 0u32;
         let mut display = None;
         let mut i = 1;
         while i < sep {
@@ -570,6 +584,15 @@ mod android {
                 // Lookups of ad servers fail at once (the virtual phone's
                 // "Block ad servers" setting, network.md section 3.1).
                 "--block-ads" => block_ads = true,
+                // The phone's motion sensors that the app delivers on
+                // run/sensors (card D5, sensors.md): a comma list of
+                // accel, gyro, mag. Without it the guest has none.
+                "--sensors" => {
+                    i += 1;
+                    let v = args.get(i).map(String::as_str).unwrap_or("");
+                    sensors = parse_sensors(v)
+                        .ok_or_else(|| format!("--sensors needs accel,gyro,mag (got {v:?})"))?;
+                }
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
                 "--boot" => boot = true,
@@ -653,6 +676,15 @@ mod android {
                 rom.compat(),
                 sdcard.as_deref(),
                 block_ads,
+                sensors,
+                // Google's images up to 7.1 have the emulator's first HAL,
+                // without a gyroscope; Android 8's and Nestbox's number
+                // the gyroscope in.
+                if goldfish && rom.android_api < 26 {
+                    nb_supervisor::sensors::Layout::Old
+                } else {
+                    nb_supervisor::sensors::Layout::Gyro
+                },
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.
@@ -1010,18 +1042,6 @@ mod android {
             ("/system/bin/adbd".into(), disabled.clone()),
         ];
         if goldfish {
-            // The emulator's sensors HAL reads its sensor list from the
-            // emulator over a pipe and crashes system_server when nothing
-            // answers. With the libraries hidden the guest has no sensors
-            // (card D5 brings them back).
-            bound.push((
-                "/system/lib64/hw/sensors.ranchu.so".into(),
-                disabled.clone(),
-            ));
-            bound.push((
-                "/system/lib64/hw/sensors.goldfish.so".into(),
-                disabled.clone(),
-            ));
             // Android 9's emulator network script starts a DHCP client on
             // the emulator's eth0, which the guest does not have (its network
             // is Nestbox's, network.md): init restarted it every 5 s. The

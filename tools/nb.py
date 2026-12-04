@@ -1175,6 +1175,79 @@ def cmd_guest_audiotest(_args) -> int:
     return 0 if okc == len(results) else 1
 
 
+def cmd_guest_sensortest(_args) -> int:
+    """Card D5 against a running guest with testapps/hello installed (run
+    installtest first), started by the app (`guest boot --gpu`) with its
+    display shown and the phone lying still. Checks that the guest lists
+    the phone's accelerometer and magnetic field sensor (and gyroscope,
+    where the guest's HAL has one), that a guest app gets readings at the
+    rate it asked for with the values of a phone at rest and fresh
+    timestamps, and that the phone stops listening when the app is done.
+    TAP output."""
+    results = []
+
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        print(f"{'ok' if good else 'not ok'} {len(results)} - {name}")
+
+    api = int(guest_sh("getprop ro.build.version.sdk").strip() or 0)
+    own = guest_sh("getprop ro.product.name").strip().startswith("nbox")
+    # Google's images up to 7.1 have the emulator's first HAL, without a
+    # gyroscope (sensors.md).
+    gyro = own or api >= 26
+    listed = guest_sh("dumpsys sensorservice")
+    for ln in listed.splitlines():
+        if re.search(r"(?i)accelerometer|gyroscope|magnetic", ln):
+            print("# " + ln.strip()[:160])
+    check("the guest lists an accelerometer", re.search(r"(?i)accelerometer", listed) is not None)
+    check("the guest lists a magnetic field sensor", re.search(r"(?i)magnetic", listed) is not None)
+    if gyro:
+        check("the guest lists a gyroscope", re.search(r"(?i)gyroscope", listed) is not None)
+    shown = "DisplayActivity" in sh("dumpsys window | grep mCurrentFocus", check=False)
+    if not shown:
+        print("# the phone does not show the guest's display: no readings will come")
+    adb("logcat", "-c")
+    guest_sh("logcat -c")
+    guest_sh(
+        f"sh /system/bin/am start -W -n {HELLO_PKG}/.SensorActivity --ei seconds 3 | grep Status; t0=$(date +%s); "
+        "while ! logcat -d -s NestboxSensor:* | grep -q 'result: done' && [ $(($(date +%s) - t0)) -lt 20 ]; "
+        "do sleep 0.3; done", 60)
+    res = guest_sh("logcat -d -s NestboxSensor:* | grep result:")
+    got = {}
+    for ln in res.splitlines():
+        m = re.search(r"result: (\w+) (\d+) events, (\d+) Hz, mean \S+ \S+ \S+, magnitude ([\d.]+), "
+                      r"age (-?\d+) ms, range ([\d.]+)", ln)
+        if m:
+            got[m.group(1)] = (int(m.group(2)), int(m.group(3)), float(m.group(4)), int(m.group(5)),
+                               float(m.group(6)))
+        if "result:" in ln:
+            print("# " + ln[ln.find("result:"):])
+    # SENSOR_DELAY_GAME asks for 50 Hz; the phone may deliver a little less.
+    want = [("accelerometer", 8.5, 11.0), ("magnetic", 10.0, 150.0)]
+    if gyro:
+        want.append(("gyroscope", 0.0, 0.3))
+    for name, lo, hi in want:
+        n, hz, mag, age, rng = got.get(name, (0, 0, 0.0, -1, 0.0))
+        check(f"{name}: readings at 25 Hz or more", hz >= 25)
+        check(f"{name}: a phone at rest ({lo} to {hi})", n > 0 and lo <= mag <= hi)
+        check(f"{name}: fresh timestamps (0 to 200 ms old)", n > 0 and 0 <= age <= 200)
+        if own and name == "accelerometer":
+            # The emulator's HAL claims 2.8 m/s²; Nestbox's the phone's 16 g.
+            check("accelerometer: a range of at least 2 g", rng >= 19.6)
+    time.sleep(1)
+    phone = adb("logcat", "-d", "-s", "NestboxSensors:I")
+    check("the phone listened while the guest app did", "guest sensors accel" in phone)
+    # After it, at most the accelerometer: the guest's window manager may
+    # keep it for auto-rotation, as on a phone.
+    last = phone.rstrip().splitlines()[-1] if phone.strip() else ""
+    check("and stopped what it added after",
+          last.endswith("guest sensors off") or last.split("guest sensors ")[-1].startswith("accel every"))
+    print(f"1..{len(results)}")
+    okc = sum(results)
+    print(f"=== guest sensortest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+    return 0 if okc == len(results) else 1
+
+
 def cmd_guest_additionstest(_args) -> int:
     """Card R7 against a running guest of Nestbox's own ROM: the network
     agent is the ROM's, no telephony or Bluetooth, the boot animation and
@@ -2472,6 +2545,7 @@ def main() -> int:
     gsub.add_parser("uitest").set_defaults(fn=cmd_guest_uitest)
     gsub.add_parser("installtest").set_defaults(fn=cmd_guest_installtest)
     gsub.add_parser("audiotest").set_defaults(fn=cmd_guest_audiotest)
+    gsub.add_parser("sensortest").set_defaults(fn=cmd_guest_sensortest)
     gsub.add_parser("keytest").set_defaults(fn=cmd_guest_keytest)
     gsub.add_parser("app32test").set_defaults(fn=cmd_guest_app32test)
     gsub.add_parser("app32bench").set_defaults(fn=cmd_guest_app32bench)

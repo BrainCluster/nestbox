@@ -16,11 +16,10 @@
 //!   once, forever, when the pipe closes (the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
 //!   state thread in system_server, which then uses a whole core). These
 //!   connections are held open and never answered: no events.
-//! - `qemud:sensors`: the emulator's sensors HAL asks `list-sensors` and
-//!   reads a mask of the sensors the host has. It is answered 0, none, and
-//!   held open (card E9: on end of file Android 9's sensors HAL reports a
-//!   count of -1, which aborts it and then system_server). Real sensors are
-//!   card D5.
+//! - `qemud:sensors`: handed to the motion sensors (`sensors`, card D5).
+//!   Every connection is answered and held open, even without sensors
+//!   (card E9: on end of file Android 9's sensors HAL reports a count of
+//!   -1, which aborts it and then system_server).
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
@@ -38,8 +37,6 @@ enum State {
     Naming(Vec<u8>),
     /// Named; incoming data is dropped.
     Sink,
-    /// `qemud:sensors`: incoming data is read for `list-sensors`.
-    Sensors,
 }
 
 pub struct Hub {
@@ -53,21 +50,14 @@ pub struct Hub {
     /// `opengles` connections waiting for the renderer.
     waiting: VecDeque<RawFd>,
     pub clip: crate::clip::Clip,
+    pub sensors: crate::sensors::Sensors,
     pub trace: bool,
 }
 
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
-    matches!(
-        service,
-        b"qemud:fingerprintlisten" | b"qemud:gps" | b"qemud:sensors"
-    )
+    matches!(service, b"qemud:fingerprintlisten" | b"qemud:gps")
 }
-
-/// The answer to the sensors HAL's `list-sensors`: the mask 0, framed as
-/// qemud messages are on the pipe (four hex digits of length, then the
-/// payload).
-const NO_SENSORS: &[u8] = b"00010";
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
 fn send_fd(sock: RawFd, fd: RawFd) -> bool {
@@ -98,8 +88,15 @@ impl Hub {
     /// `listener` is a listening, non-blocking stream socket; `gl_listener`
     /// a listening `SOCK_SEQPACKET` socket for the renderer, or -1; `ep` the
     /// epoll descriptor of the supervisor's loop.
-    /// `clip_listener`: the `run/clip` socket (`clip::Clip::new`).
-    pub fn new(listener: RawFd, gl_listener: RawFd, clip_listener: RawFd, ep: RawFd) -> Hub {
+    /// `clip_listener`: the `run/clip` socket (`clip::Clip::new`);
+    /// `sensors`: the motion sensors, on the same epoll descriptor.
+    pub fn new(
+        listener: RawFd,
+        gl_listener: RawFd,
+        clip_listener: RawFd,
+        sensors: crate::sensors::Sensors,
+        ep: RawFd,
+    ) -> Hub {
         let h = Hub {
             listener,
             gl_listener,
@@ -108,6 +105,7 @@ impl Hub {
             renderer: -1,
             waiting: VecDeque::new(),
             clip: crate::clip::Clip::new(clip_listener, ep),
+            sensors,
             trace: false,
         };
         h.watch(listener);
@@ -212,7 +210,7 @@ impl Hub {
             self.drop_renderer();
             return true;
         }
-        if self.clip.on_readable(fd) {
+        if self.clip.on_readable(fd) || self.sensors.on_readable(fd) {
             return true;
         }
         if !self.conns.contains_key(&fd) {
@@ -257,6 +255,8 @@ impl Hub {
                             "to the renderer"
                         } else if service == b"clipboard" {
                             "clipboard sharing"
+                        } else if service == b"qemud:sensors" {
+                            "motion sensors"
                         } else if hold {
                             "held open"
                         } else {
@@ -284,16 +284,17 @@ impl Hub {
                     self.clip.attach_guest(fd);
                     break;
                 }
+                if service == b"qemud:sensors" {
+                    // Still watched; from here on the sensors read it.
+                    self.conns.remove(&fd);
+                    self.sensors.attach_guest(fd);
+                    break;
+                }
                 if !hold {
                     // SAFETY: half-close of our own socket.
                     unsafe { libc::shutdown(fd, libc::SHUT_WR) };
                 }
-                let state = if service == b"qemud:sensors" {
-                    State::Sensors
-                } else {
-                    State::Sink
-                };
-                self.conns.insert(fd, state);
+                self.conns.insert(fd, State::Sink);
                 continue;
             }
             // SAFETY: valid buffer.
@@ -307,19 +308,6 @@ impl Hub {
                 // removes it from the epoll set.
                 unsafe { libc::close(fd) };
                 break;
-            }
-            if matches!(self.conns.get(&fd), Some(State::Sensors))
-                && buf[..r as usize].windows(12).any(|w| w == b"list-sensors")
-            {
-                // SAFETY: a short write to our own socket.
-                unsafe {
-                    libc::send(
-                        fd,
-                        NO_SENSORS.as_ptr().cast(),
-                        NO_SENSORS.len(),
-                        libc::MSG_NOSIGNAL,
-                    )
-                };
             }
         }
         true

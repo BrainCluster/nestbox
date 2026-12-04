@@ -909,6 +909,11 @@ fn listen_at(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
 ///
 /// `hwbinder`: the guest also has `/dev/hwbinder` and `/dev/vndbinder`
 /// (Android 8 and later, the `hwbinder` profile).
+///
+/// `sensors`: the phone's motion sensors the app delivers on `run/sensors`
+/// (`nb_abi::devipc::sensors` kinds; 0 without the app), and how the
+/// guest's sensors HAL numbers them.
+#[allow(clippy::too_many_arguments)]
 pub fn supervise(
     dir: &Path,
     trace_binder: bool,
@@ -918,6 +923,8 @@ pub fn supervise(
     compat: crate::profile::Compat,
     sdcard: Option<&Path>,
     block_ads: bool,
+    sensors: u32,
+    sensor_layout: crate::sensors::Layout,
 ) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
@@ -959,6 +966,9 @@ pub fn supervise(
     let clip_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::CLIP_SOCK));
     let _ = std::fs::remove_file(&clip_path);
     let clip_listener = listen_at(&clip_path, libc::SOCK_SEQPACKET)?;
+    let sensors_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::SENSORS_SOCK));
+    let _ = std::fs::remove_file(&sensors_path);
+    let sensors_listener = listen_at(&sensors_path, libc::SOCK_SEQPACKET)?;
     let net = crate::netsvc::Listeners::bind(
         &run,
         &dir.join("log"),
@@ -1017,6 +1027,7 @@ pub fn supervise(
             libc::close(audio_listener);
             libc::close(mic_listener);
             libc::close(clip_listener);
+            libc::close(sensors_listener);
             net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
@@ -1054,9 +1065,11 @@ pub fn supervise(
         .collect();
     let b = &ctxs[0];
     b.watch(sfd);
-    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, ep);
+    let motion = crate::sensors::Sensors::new(sensors_listener, sensors, sensor_layout, ep);
+    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, motion, ep);
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
+    pipes.sensors.trace = trace_binder;
     let mut devs = crate::devhub::DevHub::new(
         dev_listener,
         host_listener,

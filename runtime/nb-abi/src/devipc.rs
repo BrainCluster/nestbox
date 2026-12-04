@@ -338,6 +338,130 @@ pub const CLIP_TAG: u8 = b'c';
 /// at a character boundary.
 pub const CLIP_MAX: usize = 128 * 1024;
 
+/// Socket in the container's `run` directory for the app's motion sensors
+/// (`SOCK_SEQPACKET`, docs/specs/sensors.md): the supervisor sends
+/// [`sensors::Subscribe`] on connect and whenever the guest's needs change;
+/// the app sends [`sensors::Sample`]s, one or more per packet.
+pub const SENSORS_SOCK: &[u8] = b"sensors";
+
+/// The motion sensors the guest gets from the phone (card D5).
+pub mod sensors {
+    /// The sensors, as bits of a mask and in [`Sample::kind`].
+    pub const ACCEL: u32 = 0;
+    pub const GYRO: u32 = 1;
+    pub const MAG: u32 = 2;
+    pub const KINDS: u32 = 3;
+    pub const ALL: u32 = (1 << KINDS) - 1;
+
+    /// The fastest rate the guest gets: 200 Hz, the most an app may ask
+    /// of Android 12 and later without `HIGH_SAMPLING_RATE_SENSORS`.
+    pub const MIN_PERIOD_US: u32 = 5000;
+    /// The slowest: what the emulator's HALs give as `maxDelay`.
+    pub const MAX_PERIOD_US: u32 = 500_000;
+
+    /// Supervisor to app: deliver the sensors in `mask` (0: none, stop
+    /// listening), at least every `period_us`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Subscribe {
+        pub mask: u32,
+        pub period_us: u32,
+    }
+
+    impl Subscribe {
+        pub const LEN: usize = 8;
+
+        pub fn to_bytes(&self) -> [u8; Self::LEN] {
+            let mut b = [0u8; Self::LEN];
+            b[..4].copy_from_slice(&self.mask.to_le_bytes());
+            b[4..].copy_from_slice(&self.period_us.to_le_bytes());
+            b
+        }
+
+        pub fn parse(b: &[u8]) -> Option<Subscribe> {
+            if b.len() != Self::LEN {
+                return None;
+            }
+            let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            Some(Subscribe {
+                mask: w(0) & ALL,
+                period_us: w(4),
+            })
+        }
+    }
+
+    /// App to supervisor: one reading, in Android's units and the phone's
+    /// axes (m/s², rad/s, µT), at `time_ns` on `CLOCK_BOOTTIME`
+    /// (`SensorEvent.timestamp`; the guest runs on the same kernel).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Sample {
+        pub kind: u32,
+        pub v: [f32; 3],
+        pub time_ns: i64,
+    }
+
+    impl Sample {
+        pub const LEN: usize = 24;
+
+        pub fn to_bytes(&self) -> [u8; Self::LEN] {
+            let mut b = [0u8; Self::LEN];
+            b[..4].copy_from_slice(&self.kind.to_le_bytes());
+            for (i, v) in self.v.iter().enumerate() {
+                b[4 + i * 4..8 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[16..].copy_from_slice(&self.time_ns.to_le_bytes());
+            b
+        }
+
+        /// The samples in a packet: whole [`Sample::LEN`]-byte records
+        /// with a known kind and finite values; others are skipped.
+        pub fn parse_all(b: &[u8]) -> impl Iterator<Item = Sample> + '_ {
+            b.as_chunks::<{ Self::LEN }>().0.iter().filter_map(|r| {
+                let f = |i: usize| f32::from_le_bytes(r[i..i + 4].try_into().unwrap());
+                let s = Sample {
+                    kind: u32::from_le_bytes(r[..4].try_into().unwrap()),
+                    v: [f(4), f(8), f(12)],
+                    time_ns: i64::from_le_bytes(r[16..].try_into().unwrap()),
+                };
+                (s.kind < KINDS && s.v.iter().all(|v| v.is_finite())).then_some(s)
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn round_trip() {
+            let s = Subscribe {
+                mask: 5,
+                period_us: 20000,
+            };
+            assert_eq!(Subscribe::parse(&s.to_bytes()), Some(s));
+            assert_eq!(Subscribe::parse(&[0; 7]), None);
+            let a = Sample {
+                kind: GYRO,
+                v: [0.5, -1.25, 9.81],
+                time_ns: 123_456_789_012,
+            };
+            let bad = Sample { kind: 7, ..a };
+            let nan = Sample {
+                v: [0.0, f32::NAN, 0.0],
+                ..a
+            };
+            // Two good records, two bad ones, a partial one.
+            let mut buf = [0u8; Sample::LEN * 4 + 1];
+            for (i, s) in [a, bad, nan, a].iter().enumerate() {
+                buf[i * Sample::LEN..(i + 1) * Sample::LEN].copy_from_slice(&s.to_bytes());
+            }
+            let mut got = Sample::parse_all(&buf);
+            assert_eq!(got.next(), Some(a));
+            assert_eq!(got.next(), Some(a));
+            assert_eq!(got.next(), None);
+        }
+    }
+}
+
 /// Socket in the container's `run` directory for the host app
 /// (`SOCK_SEQPACKET`). On connect the supervisor sends [`FbInfo`] with the
 /// framebuffer memfd as `SCM_RIGHTS`. Every packet from the app is a

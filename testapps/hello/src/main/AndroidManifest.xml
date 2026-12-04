@@ -30,5 +30,8 @@
         <activity
             android:name=".NetActivity"
             android:exported="true" />
+        <activity
+            android:name=".SensorActivity"
+            android:exported="true" />
     </application>
 </manifest>

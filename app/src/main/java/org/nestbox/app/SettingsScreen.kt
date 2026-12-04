@@ -53,12 +53,14 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
     var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
+    var sensors by remember(c.id) { mutableStateOf(c.settings.sensors) }
     var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
     var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
     var translate32 by remember(c.id) { mutableStateOf(c.settings.translate32) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
-        gpu = gpu, clipboard = clipboard, microphone = microphone, rootForApps = rootForApps, blockAds = blockAds,
+        gpu = gpu, clipboard = clipboard, microphone = microphone, sensors = sensors, rootForApps = rootForApps,
+        blockAds = blockAds,
         translate32 = translate32,
     )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
@@ -91,6 +93,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 "Off: they record silence.",
             microphone, "settings-microphone",
         ) { microphone = it }
+        SwitchRow(
+            "Use motion sensors",
+            "Apps in the virtual phone can read this phone's accelerometer, gyroscope and compass while its " +
+                "screen is shown, for games steered by tilting. Off: it has no motion sensors.",
+            sensors, "settings-sensors",
+        ) { sensors = it }
         SwitchRow(
             "Root access for apps",
             "Apps in the virtual phone can run su and act as its administrator. " +

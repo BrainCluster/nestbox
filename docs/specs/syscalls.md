@@ -422,8 +422,9 @@ of binder descriptors (they are duplicates of a high descriptor).
 New placeholder device nodes: `/dev/graphics/fb0` (29:0),
 `/dev/goldfish_pipe` (10:62); new directory `/dev/input` (the input reader
 watches it). The emulator sensors HAL (`sensors.ranchu.so`,
-`sensors.goldfish.so`) is hidden until card D5: without an answer on its
-pipe it crashed `system_server`.
+`sensors.goldfish.so`) was hidden until card D5: without an answer on its
+pipe it crashed `system_server`. The supervisor answers it now
+(sensors.md).
 
 ## 16. Added for display, input and storage (M4)
 

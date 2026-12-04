@@ -172,6 +172,11 @@ object Library {
          */
         val microphone: Boolean = false,
         /**
+         * The guest gets the phone's accelerometer, gyroscope and compass
+         * while its display is shown (sensors.md). Off: it has no sensors.
+         */
+        val sensors: Boolean = true,
+        /**
          * Apps in the guest may use `su` (card R7, rom-build.md section 7).
          * Only Nestbox's own ROM has a `su` that apps can use; off, it is
          * hidden. Root in the guest is not root on the phone.
@@ -246,6 +251,7 @@ object Library {
             gpu = s.optBoolean("gpu", true),
             clipboard = s.optBoolean("clipboard", true),
             microphone = s.optBoolean("microphone", false),
+            sensors = s.optBoolean("sensors", true),
             rootForApps = s.optBoolean("su", false),
             blockAds = s.optBoolean("blockAds", true),
             translate32 = s.optBoolean("translate32", false),
@@ -282,7 +288,8 @@ object Library {
         j.put(
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
-                .put("microphone", settings.microphone).put("su", settings.rootForApps)
+                .put("microphone", settings.microphone).put("sensors", settings.sensors)
+                .put("su", settings.rootForApps)
                 .put("blockAds", settings.blockAds).put("translate32", settings.translate32),
         )
         j.put("display", displayJson(screen))

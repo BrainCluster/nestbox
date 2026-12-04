@@ -1,11 +1,11 @@
 # Nestbox's Android 4.4 virtual phone (card E4): AOSP 4.4 for the
 # emulator (aosp_arm) built for several CPUs, with the emulator's GL
 # libraries, whose pipe Nestbox serves, and Nestbox's own audio HAL
-# (audio/, card R6). The hardware name is "ranchu", the name Nestbox boots
+# (audio/, card R6) and sensors HAL (sensors/, card D5). The hardware name is "ranchu", the name Nestbox boots
 # every own ROM with.
 #
-# Like the 5.1 ROM: no telephony, Bluetooth or NFC, no sensors, camera,
-# qemud or emulator setup script. 4.4's aosp_base.mk chain lists TeleService,
+# Like the 5.1 ROM: no telephony, Bluetooth or NFC, no camera, qemud or
+# emulator setup script. 4.4's aosp_base.mk chain lists TeleService,
 # Bluetooth and WAPPushManager itself, and 4.4's build cannot take inherited
 # packages out: nbox4_base.mk and nbox4_no_telephony.mk are copies of it
 # without them.
@@ -37,7 +37,8 @@ PRODUCT_PACKAGES += \
     lights.goldfish \
     gps.goldfish \
     power.goldfish \
-    audio.primary.ranchu
+    audio.primary.ranchu \
+    sensors.ranchu
 
 # Android 4.4 loads the audio HAL by the hardware's name (ranchu, see
 # audio/Android.mk); the property only tells tools which HAL it is, as on

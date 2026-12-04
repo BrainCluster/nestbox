@@ -65,7 +65,7 @@ framebuffer), so the emulator's HALs work unchanged.
 | Kernel, boot loader, recovery | none, none, built | none |
 | `fstab.ranchu` | `/system`, `/cache`, `/data` on virtio disks, SD card | one tmpfs entry: `mount_all` must mount something before init imports `/system/etc/init` and starts the main services (`nonencrypted`) |
 | `init.ranchu.rc` | debugfs, `goldfish-setup` (network script), `qemu-props`, console logcat | pipe links, `mount_all`, the properties of `on boot`, `fingerprintd` |
-| Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | none (they crash `system_server` without the emulator; card D5) |
+| Sensors HAL | `sensors.ranchu`, `sensors.goldfish` | none on 5.1 and 7.1 yet; the 4.4 ROM has Nestbox's own `sensors.ranchu` with the phone's accelerometer, gyroscope and magnetometer (card D5, sensors.md) |
 | `qemud`, `qemu-props` | built | not built |
 | Variant | `eng` | `userdebug`, framework compiled ahead of time |
 | Launcher | Launcher2 (`core.mk`) | Launcher3, as in the SDK's emulator images, with Nestbox's default icons (section 7) |
@@ -296,7 +296,7 @@ What makes the ROM Nestbox's own rather than the emulator's (2026-11-27):
 | Network agent | NestboxNet (W3) built from `guest-net/` as a privileged platform app; `ro.nestbox.guest_net=rom` tells the host app not to copy its own in (network.md section 6) | `guest-net/Android.mk`, copied to `packages/apps/NestboxNet` by `build.sh` |
 | No telephony | `aosp_base.mk` instead of `aosp_base_telephony.mk` (no dialer, messaging, cell broadcast, carrier config, `rild`); NestboxNet's `LOCAL_OVERRIDES_PACKAGES` takes out what `core.mk` still brings: TeleService (`com.android.phone`) and WAP push. `config_voice_capable` and `config_sms_capable` false, like a Wi-Fi tablet. The framework's telephony classes, Telecom and the telephony provider stay, for apps that ask | `nbox_arm64.mk`, `overlay/frameworks/base` |
 | No Bluetooth, NFC | Bluetooth and its MIDI service overridden as above (the service never started: `ro.kernel.qemu` makes system_server skip it); NFC was never built | `guest-net/Android.mk` |
-| Hardware features | `nbox_core_hardware.xml` instead of `handheld_core_hardware.xml`, which claims a camera, compass, accelerometer, network location and Bluetooth that Nestbox does not have | `nbox_core_hardware.xml` |
+| Hardware features | `nbox_core_hardware.xml` instead of `handheld_core_hardware.xml`, which claims a camera, compass, accelerometer, network location and Bluetooth that Nestbox does not have; the 4.4 ROM claims the accelerometer, gyroscope and compass, which it has (sensors.md) | `nbox_core_hardware.xml` |
 | Home screen | Launcher3's default layout: Browser, Gallery, all apps, Downloads, Settings in the hotseat; Calculator, Calendar, Clock, Music on the first page. No Phone or Messaging, no Camera | `overlay/packages/apps/Launcher3` |
 | Root for apps | `su` lets any user in when `ro.boot.nestbox.su` is 1 and is 06755 (fs_config); the shim applies the set-user-ID bit on exec (syscalls.md section 5). nb-run's `--su` (the virtual phone's **Root access for apps** setting, settings-logs.md) puts `androidboot.nestbox.su=1` on the kernel command line; without it nb-run hides `/system/xbin/su`, so apps that look for root do not find it. Root in the guest gives nothing on the phone | `guest/patches/system/su.py`, `nb-run` |
 | Boot animation | a nest box that fades in over three pulsing dots, 256x256 at 20 fps, drawn by a script at build time (no image files in the repository) | `bootanimation/make.py` |
