@@ -321,6 +321,7 @@ pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
 }
 
 const AF_NETLINK: u16 = 16;
+const AF_PACKET: u16 = 17;
 const SOCK_DGRAM: usize = 2;
 const SOL_SOCKET: usize = 1;
 const SO_DOMAIN: usize = 39;
@@ -339,6 +340,20 @@ const NETLINK_KOBJECT_UEVENT: usize = 15;
 pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
     // SAFETY: plain syscalls.
     unsafe {
+        if a[0] as u16 == AF_PACKET {
+            // Packet sockets need CAP_NET_RAW. The guest's interfaces are
+            // Nestbox's, with no link-layer traffic to see, so a socket
+            // that never becomes readable is what root would see. The
+            // emulator's RIL (Android 11) opens one to watch the radio
+            // interface for router advertisements and dereferences a null
+            // monitor when it fails (card E11).
+            let r = raw(nr::SOCKET as usize, a);
+            return if r == -(EACCES as isize) || r == -(EPERM as isize) {
+                sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
+            } else {
+                r
+            };
+        }
         match a[2] {
             // Route netlink: the supervisor's (rtnl): the phone refuses
             // an app the dumps that list interfaces and addresses.
@@ -435,8 +450,8 @@ pub unsafe fn bind(a: &[usize; 6]) -> R {
     Ok(r)
 }
 
-/// True if the guest is binding a netlink address on one of our stand-in
-/// sockets; such a bind is reported as successful.
+/// True if the guest is binding a netlink or packet address on one of our
+/// stand-in sockets; such a bind is reported as successful.
 ///
 /// # Safety
 /// `addr` must be readable for `len` bytes.
@@ -446,7 +461,8 @@ pub unsafe fn is_fake_netlink_bind(fd: i32, addr: *const u8, len: usize) -> bool
     }
     // SAFETY: at least 2 readable bytes; getsockopt writes to local variables.
     unsafe {
-        if addr.cast::<u16>().read_unaligned() != AF_NETLINK {
+        let family = addr.cast::<u16>().read_unaligned();
+        if family != AF_NETLINK && family != AF_PACKET {
             return false;
         }
         let mut domain = 0i32;
@@ -634,6 +650,7 @@ pub unsafe fn getsockopt(a: &[usize; 6]) -> isize {
 // ---------------------------------------------------------------------------
 
 const SIOCGIFFLAGS: u32 = 0x8913;
+const SIOCSIFFLAGS: u32 = 0x8914;
 const SIOCGIFADDR: u32 = 0x8915;
 const SIOCGIFBRDADDR: u32 = 0x8919;
 const SIOCGIFNETMASK: u32 = 0x891b;
@@ -643,9 +660,12 @@ const SIOCGIFINDEX: u32 = 0x8933;
 
 /// The interface getters the shim answers: Android 5's Java
 /// `NetworkInterface` asks them for each interface, and the phone refuses
-/// an app.
+/// an app. `SIOCSIFFLAGS` on the guest's own interfaces succeeds and
+/// changes nothing: they are Nestbox's, always up (the emulator's RIL on
+/// Android 11 sets `eth0`'s flags and stops when it cannot, card E11).
 pub const IFREQ_IOCTLS: &[u32] = &[
     SIOCGIFFLAGS,
+    SIOCSIFFLAGS,
     SIOCGIFADDR,
     SIOCGIFBRDADDR,
     SIOCGIFNETMASK,
@@ -688,6 +708,7 @@ pub unsafe fn ifreq_ioctl(a: &[usize; 6]) -> isize {
     unsafe {
         match a[1] as u32 {
             SIOCGIFFLAGS => u.cast::<u16>().write_unaligned(i.flags as u16),
+            SIOCSIFFLAGS => {}
             SIOCGIFADDR => put_inet(u, i.ipv4),
             SIOCGIFBRDADDR => put_inet(u, i.broadcast),
             SIOCGIFNETMASK => put_inet(u, nb_abi::netif::netmask(i.prefix)),

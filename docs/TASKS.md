@@ -1219,7 +1219,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E4 — Android 4.4** `[L]` — *2026-12-01: Google's image boots to the Launcher, stable on one CPU; see the M7 entry at the top* — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 
-**E11 — Android 11–13** `[L]` — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
+**E11 — Android 11–13** `[L]` — *2026-12-05: Google's Android 11 emulator image (arm64) boots on the F3 to Launcher3 with GPU rendering, user 0 unlocked, no dialogs, no crash loops; its RIL runs without a modem (out of service). 12 and 13 not started* — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
 
 **E0 — Per-version profile mechanism** `[M]` (before any of the above) — *done 2026-11-28 (container-layout.md section 2.1)* — ROM manifest selects shim behaviours (legacy devices, binder contexts, boot properties). *Done when:* Android 7.1 runs through the profile path with no behaviour change.
 

@@ -44,7 +44,7 @@ program short (limit 4096 instructions; target under 300).
 | `mprotect` | `arg2 & PROT_EXEC != 0`, or `arg0` in the zone slab (below) |
 | `munmap`, `mremap`, `madvise` | `arg0` in the zone slab: on arm64 the high word of `arg0` equals `0x20`; on arm32 `0xBF00_0000 <= arg0 < 0xC000_0000`. Ranges that start below the zone and run into it are not detected; accepted |
 | `prctl` | `arg0` is one of `PR_SET_SECCOMP`, `PR_CAPBSET_READ`, `PR_CAPBSET_DROP`, `PR_SET_KEEPCAPS`, `PR_GET_KEEPCAPS`, `PR_SET_SECUREBITS`, `PR_GET_SECUREBITS`, `PR_SET_NO_NEW_PRIVS`, `PR_CAP_AMBIENT`, `PR_SET_DUMPABLE`, `PR_SET_PDEATHSIG` |
-| `socket` | `arg0` is `AF_NETLINK` |
+| `socket` | `arg0` is `AF_NETLINK` or `AF_PACKET` |
 | `kill`, `tgkill`, `tkill` | always (cheap enough; needed for pid 1 mapping) |
 
 ## 2. Dispatcher contract
@@ -409,6 +409,7 @@ core busy in system_server). Every other service gets end of file.
 | `getsockname`, `getpeername` | a pathname unix address inside the container is reported as the guest path | zygote checks its socket is `/dev/socket/zygote` before every fork |
 | `prctl(PR_CAPBSET_DROP)` | 0 | zygote drops the bounding set for every child; capabilities are emulated (SP4) |
 | `socket(AF_NETLINK, …)` refused with `EACCES`, `EPERM` or `EPROTONOSUPPORT` | an unconnected unix datagram socket, as for uevent sockets | `netd` opens netfilter and nflog sockets |
+| `socket(AF_PACKET, …)` refused with `EACCES` or `EPERM` | the same stand-in; a later `bind` of a packet address on it returns 0 | Android 11's emulator RIL watches the radio interface with a packet socket and crashes (null monitor) when it cannot open one (card E11). The guest's interfaces carry no link-layer traffic, so a socket that stays silent is what root would see |
 | `bind` of a netlink address refused with `EACCES` or `EPERM` | 0, after `connect` to the kernel so that the socket gets a port id | `netd` treats a failed route-socket bind as fatal; `ip` compares reply port ids with `getsockname` and waits forever on a mismatch |
 | `close` | always trapped; closing a binder descriptor sends `OP_FLUSH` (SP5) before the real close | the driver's `flush`: all threads of the process waiting in a read return `EINTR`. Without it `am` and other `app_process` commands never exit |
 | `timerfd_create`, `timer_create` with `CLOCK_REALTIME_ALARM` or `CLOCK_BOOTTIME_ALARM` | the plain clock (`CLOCK_REALTIME`, `CLOCK_BOOTTIME`) | the alarm clocks need `CAP_WAKE_ALARM`; `healthd` and the alarm manager use them. Such timers do not wake a sleeping phone |
