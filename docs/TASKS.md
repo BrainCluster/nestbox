@@ -65,6 +65,53 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M7 in progress (2026-12-06): Android 12 (E11)
+
+**Google's Android 12 emulator image** (`arm64-v8a-31_r03`, `rootfs fetch
+31`, `guest setup --rootfs 31`, profile `31`) boots on the F3 in GPU mode
+to Launcher3, the screen draws, three boots in a row with one zygote start
+each and no crashes. Software mode does not work (as on 11: the image's EGL
+needs the renderer).
+- `rootfs fetch`: Android 12's compressed APEX modules (`.capex`) are
+  unpacked from their `original_apex`. `/system/apex/<name>` keeps each
+  module's `apex_manifest.pb`, so init lists the modules in
+  `/apex/apex-info-list.xml` (its bind mount onto the unpacked module is a
+  no-op); 12's linkerconfig makes ART's namespace visible only for modules
+  listed as coming from `/system/apex` (zygote aborted: "no namespace
+  called com_android_art").
+- **Security fix, every version from 11 on:** the guest's adbd lives in
+  its APEX module, `/apex/com.android.adbd/bin/adbd`, which nb-run did not
+  hide: Android 11's guest adbd listened on TCP 5555 of every interface.
+  Hidden now like `/system/bin/adbd`; checked on 11 and 12.
+- bpfloader: the tethering module's programs are hidden too (12 loads them
+  and reboots the guest when that fails).
+- netd needs BPF on 12: the shim answers `bpf` itself (empty maps,
+  syscalls.md 15.3), nb-run gives init's `cgroup.rc` a cgroup v2 root (`/`,
+  where process groups already were), and a stand-in netlink socket may
+  `connect` (netd's sock_diag listener).
+- The pipe service `GLProcessPipe` answers a process id (12's GL library
+  retried forever on end of file; surfaceflinger never registered).
+- The renderer keeps half-float and 10-bit color buffers as RGBA8
+  (surfaceflinger's wide-color buffers; gralloc failed and surfaceflinger
+  and the composer crashed on null buffers).
+- Binder security contexts (`BR_TRANSACTION_SEC_CTX`, binder-wire.md
+  addendum E11): keystore2 refused every call without one and
+  system_server aborted.
+- No Bluetooth on 12: its real HAL (btlinux) needs an HCI device; the
+  features are declared unavailable, so no Bluetooth stack starts.
+- `ro.hardware.egl=emulation` as a boot property (profiles 30 and 31): the
+  image sets it only in "on boot", after surfaceflinger started, which
+  then sometimes loaded ANGLE and aborted. Existing Android 11 containers
+  get it only when set up again.
+- Regression on the F3: 7.1 m4 17/17 (software), 4.4 e4 (both modes)
+  pass; Android 11 boots to Launcher3 (GPU). `m4 --gpu` on 7.1 (3 not ok)
+  and 9 (4 not ok) and `e5 --gpu` (1 not ok) fail the display-size and
+  launcher-focus checks; the build before these changes fails them the
+  same way (open).
+- Open: the 12 mapper differs from 11's, so its `rcUpdateColorBufferDMA`
+  patch does not apply (CPU-written buffers, such as software-decoded
+  video, may not reach the screen); Android 13.
+
 ### M7 in progress (2026-12-01): Android 4.4 (E4 started)
 
 **E4, Android 4.4 (Google's emulator image, `armeabi-v7a-19_r05`):**
@@ -1219,7 +1266,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E4 — Android 4.4** `[L]` — *2026-12-01: Google's image boots to the Launcher, stable on one CPU; see the M7 entry at the top* — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 
-**E11 — Android 11–13** `[L]` — *2026-12-05: Google's Android 11 emulator image (arm64) boots on the F3 to Launcher3 with GPU rendering, user 0 unlocked, no dialogs, no crash loops; its RIL runs without a modem (out of service). 12 and 13 not started* — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
+**E11 — Android 11–13** `[L]` — *2026-12-05: Google's Android 11 emulator image (arm64) boots on the F3 to Launcher3 with GPU rendering, user 0 unlocked, no dialogs, no crash loops; its RIL runs without a modem (out of service). 2026-12-06: Android 12's image boots to Launcher3 too (GPU mode; see the M7 entry at the top). 13 not started* — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
 
 **E0 — Per-version profile mechanism** `[M]` (before any of the above) — *done 2026-11-28 (container-layout.md section 2.1)* — ROM manifest selects shim behaviours (legacy devices, binder contexts, boot properties). *Done when:* Android 7.1 runs through the profile path with no behaviour change.
 

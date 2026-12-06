@@ -450,8 +450,8 @@ pub unsafe fn bind(a: &[usize; 6]) -> R {
     Ok(r)
 }
 
-/// True if the guest is binding a netlink or packet address on one of our
-/// stand-in sockets; such a bind is reported as successful.
+/// True if the guest is binding (or connecting to) a netlink or packet
+/// address on one of our stand-in sockets; that is reported as successful.
 ///
 /// # Safety
 /// `addr` must be readable for `len` bytes.

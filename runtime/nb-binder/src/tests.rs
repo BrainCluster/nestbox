@@ -55,6 +55,8 @@ enum Br {
         data: Vec<u8>,
         offsets: Vec<u64>,
         buffer: u64,
+        /// The security context of `BR_TRANSACTION_SEC_CTX`, NUL included.
+        secctx: Option<Vec<u8>>,
     },
 }
 
@@ -147,7 +149,7 @@ impl World {
             let sz = ((cmd >> 16) & 0x3fff) as usize;
             let a = &d[i + 4..i + 4 + sz];
             out.push(match cmd {
-                BR_TRANSACTION | BR_REPLY => {
+                BR_TRANSACTION | BR_TRANSACTION_SEC_CTX | BR_REPLY => {
                     let (ds, os) = (
                         u64le(a, TR_DATA_SIZE) as usize,
                         u64le(a, TR_OFFSETS_SIZE) as usize,
@@ -158,6 +160,11 @@ impl World {
                         (u64le(a, TR_OFFSETS_PTR) - BASE) as usize,
                     );
                     let mem = &self.h.bufs[&p];
+                    let secctx = (cmd == BR_TRANSACTION_SEC_CTX).then(|| {
+                        let at = (u64le(a, TR_SIZE) - BASE) as usize;
+                        let n = mem[at..].iter().position(|&b| b == 0).unwrap();
+                        mem[at..=at + n].to_vec()
+                    });
                     Br::Txn {
                         cmd,
                         ptr: u64le(a, TR_TARGET),
@@ -168,6 +175,7 @@ impl World {
                         data: mem[bo..bo + ds].to_vec(),
                         offsets: (0..os / 8).map(|k| u64le(mem, oo + k * 8)).collect(),
                         buffer,
+                        secctx,
                     }
                 }
                 BR_INCREFS | BR_ACQUIRE | BR_RELEASE | BR_DECREFS => {
@@ -323,7 +331,18 @@ fn call_and_reply() {
 /// Registers a service object of process `svc` with the manager and hands it
 /// to process `cl`. Returns the handle `cl` got.
 fn publish(w: &mut World, sm: ProcId, svc: (ProcId, i32), cl: (ProcId, i32)) -> u32 {
-    let o = obj(TYPE_BINDER, FLAG_ACCEPTS_FDS | 0x7f, 0xAAAA, 0xBBBB);
+    publish_with(w, sm, svc, cl, FLAG_ACCEPTS_FDS | 0x7f)
+}
+
+/// `publish` with the object's flags.
+fn publish_with(
+    w: &mut World,
+    sm: ProcId,
+    svc: (ProcId, i32),
+    cl: (ProcId, i32),
+    flags: u32,
+) -> u32 {
+    let o = obj(TYPE_BINDER, flags, 0xAAAA, 0xBBBB);
     let t = w.txn(svc.1, BC_TRANSACTION, 0, 3, 0, &o, &[0]);
     let r = w.wr(svc.0, svc.1, &t);
     // The owner is told to take references on its object.
@@ -438,6 +457,60 @@ fn objects_travel_as_handles_and_come_home_as_pointers() {
     };
     assert_eq!(u32le(&data, 0), TYPE_BINDER);
     assert_eq!((u64le(&data, 8), u64le(&data, 16)), (0xAAAA, 0xBBBB));
+}
+
+#[test]
+fn an_object_that_asks_gets_the_senders_security_context() {
+    let mut w = World::new();
+    let sm = with_manager(&mut w);
+    let svc = w.proc(30);
+    let cl = w.proc(40);
+    let h = publish_with(
+        &mut w,
+        sm,
+        (svc, 30),
+        (cl, 40),
+        FLAG_TXN_SECURITY_CTX | 0x7f,
+    );
+    w.enter(svc, 31);
+    let t = w.txn(40, BC_TRANSACTION, h, 7, 0, b"state", &[]);
+    let r = w.wr(cl, 40, &t);
+    let got = r.iter().find(|x| x.0 == svc).unwrap();
+    let Br::Txn {
+        cmd,
+        code,
+        data,
+        secctx,
+        buffer,
+        ..
+    } = txn_of(&got.3)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (cmd, code, &data[..]),
+        (BR_TRANSACTION_SEC_CTX, 7, &b"state"[..])
+    );
+    assert_eq!(secctx.as_deref(), Some(&b"u:r:nestbox:s0\0"[..]));
+    // The reply goes back as usual.
+    let mut wb = cmd64(BC_FREE_BUFFER, buffer);
+    wb.extend(w.txn(30, BC_REPLY, 0, 0, 0, b"ok", &[]));
+    let r = w.wr(svc, 31, &wb);
+    let Br::Txn {
+        cmd, data, secctx, ..
+    } = txn_of(&r.iter().find(|x| x.0 == cl).unwrap().3)
+    else {
+        unreachable!()
+    };
+    assert_eq!((cmd, &data[..], secctx), (BR_REPLY, &b"ok"[..], None));
+
+    // The manager's object did not ask: plain BR_TRANSACTION.
+    let t = w.txn(40, BC_TRANSACTION, 0, 1, 0, b"name", &[]);
+    let r = w.wr(cl, 40, &t);
+    let Br::Txn { cmd, secctx, .. } = txn_of(&r.iter().find(|x| x.0 == sm).unwrap().3) else {
+        unreachable!()
+    };
+    assert_eq!((cmd, secctx), (BR_TRANSACTION, None));
 }
 
 #[test]

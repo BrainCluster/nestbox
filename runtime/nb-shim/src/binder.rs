@@ -788,8 +788,9 @@ fn txn_buffer(c: usize, r: &[u8]) -> Option<u32> {
     while pos + 4 <= r.len() {
         let cmd = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap());
         let sz = ((cmd >> 16) & 0x3fff) as usize;
-        // BR_TRANSACTION, BR_REPLY: data.ptr.buffer at 48.
-        if (cmd == 0x8040_7202 || cmd == 0x8040_7203) && pos + 4 + 56 <= r.len() {
+        // BR_TRANSACTION, BR_TRANSACTION_SEC_CTX, BR_REPLY: data.ptr.buffer
+        // at 48.
+        if matches!(cmd, 0x8040_7202 | 0x8048_7202 | 0x8040_7203) && pos + 4 + 56 <= r.len() {
             let at = pos + 4 + 48;
             let ptr = u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
             return u32::try_from(ptr.wrapping_sub(MAP_BASE[c].load(Relaxed))).ok();

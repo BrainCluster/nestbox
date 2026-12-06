@@ -21,6 +21,8 @@ pub mod boot;
 #[cfg(target_os = "android")]
 pub mod dev;
 #[cfg(target_os = "android")]
+pub mod ebpf;
+#[cfg(target_os = "android")]
 pub mod exec;
 #[cfg(target_os = "android")]
 pub mod fbdev;

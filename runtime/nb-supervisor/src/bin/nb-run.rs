@@ -628,7 +628,10 @@ mod android {
         let (mut text, mut changed) = (String::new(), false);
         let mut seen = Vec::new();
         for line in image.lines() {
-            let key = line.split_once('=').map(|(k, _)| k.trim()).filter(|k| !k.starts_with('#'));
+            let key = line
+                .split_once('=')
+                .map(|(k, _)| k.trim())
+                .filter(|k| !k.starts_with('#'));
             match key.and_then(|k| value(k).map(|v| (k, v))) {
                 Some((k, v)) => {
                     seen.push(k.to_string());
@@ -1250,6 +1253,10 @@ mod android {
             ("/sbin/adbd".into(), disabled.clone()),
             // Android 9 and later keep it here (card E9).
             ("/system/bin/adbd".into(), disabled.clone()),
+            // Android 11 and later: in its APEX module, which `nb.py rootfs
+            // fetch` unpacks to /apex (card E11). Missed at first: Android
+            // 11's guest adbd listened on TCP 5555 of every interface.
+            ("/apex/com.android.adbd/bin/adbd".into(), disabled.clone()),
         ];
         if rom.android_api >= 30 {
             // Android 11's bpfloader loads every program in /system/etc/bpf
@@ -1260,6 +1267,59 @@ mod android {
             let no_bpf = dir.join("no-bpf");
             ctx(fs::create_dir_all(&no_bpf), "create", &no_bpf)?;
             bound.push(("/system/etc/bpf".into(), no_bpf.clone()));
+            if rom.android_api >= 31 {
+                // Android 12's bpfloader also loads the tethering module's
+                // programs and no longer checks for BPF support first.
+                bound.push(("/apex/com.android.tethering/etc/bpf".into(), no_bpf.clone()));
+                // netd attaches its programs (the shim's stand-in, ebpf.rs)
+                // to the cgroup v2 root, which it looks up in init's
+                // cgroup.rc, and exits when it is not there. Init writes
+                // none: no cgroup can be mounted here. This one names the
+                // guest's / as that root, not mounted (flags 0, so nothing
+                // takes it as usable). Process groups stay where they were
+                // without it: an empty root gave /uid_<uid>/pid_<pid> too.
+                // Layout of Android 12 (libprocessgroup cgrouprc_format):
+                // file version 1 and a count, then per controller version,
+                // flags, name[16] and path[32].
+                let mut rc = Vec::with_capacity(64);
+                for v in [1u32, 1, 2, 0] {
+                    rc.extend_from_slice(&v.to_le_bytes());
+                }
+                let mut name = [0u8; 16];
+                name[..7].copy_from_slice(b"cgroup2");
+                let mut path = [0u8; 32];
+                path[0] = b'/';
+                rc.extend_from_slice(&name);
+                rc.extend_from_slice(&path);
+                let rc_path = dir.join("cgroup.rc");
+                ctx(fs::write(&rc_path, rc), "write", &rc_path)?;
+                bound.push(("/dev/cgroup_info/cgroup.rc".into(), rc_path));
+                // Android 12's emulator image has a real Bluetooth HAL
+                // (btlinux), which needs an HCI device an app cannot open:
+                // it aborted, and the Bluetooth app with it, in a loop. The
+                // guest has no Bluetooth: system_server then starts no
+                // Bluetooth stack. The features are also declared in
+                // handheld_core_hardware.xml; unavailable-feature removes
+                // them wherever they come from.
+                let no_bt = dir.join("no-bluetooth.xml");
+                ctx(
+                    fs::write(
+                        &no_bt,
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<permissions>\n    \
+                         <unavailable-feature name=\"android.hardware.bluetooth\" />\n    \
+                         <unavailable-feature name=\"android.hardware.bluetooth_le\" />\n\
+                         </permissions>\n",
+                    ),
+                    "write",
+                    &no_bt,
+                )?;
+                for f in [
+                    "android.hardware.bluetooth.xml",
+                    "android.hardware.bluetooth_le.xml",
+                ] {
+                    bound.push((format!("/vendor/etc/permissions/{f}"), no_bt.clone()));
+                }
+            }
             // vold aborts FUSE connections it left behind by listing this
             // directory, and dies when it may not (an app may not); there
             // are none to abort.

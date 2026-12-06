@@ -107,6 +107,7 @@ const TRAPS_A64: &[u32] = &[
     a64::CONNECT,
     a64::GETSOCKNAME,
     a64::GETPEERNAME,
+    a64::BPF,
 ];
 
 const TRAPS_A32: &[u32] = &[
@@ -1508,6 +1509,9 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
 
             nr::BIND if net::is_fake_netlink_bind(fd(0), p(1), a[2]) => 0,
             nr::BIND => flat(net::bind(a)),
+            // A stand-in netlink socket connected to the kernel (Android
+            // 12's netd, its sock_diag listener) stays as it is.
+            nr::CONNECT if net::is_fake_netlink_bind(fd(0), p(1), a[2]) => 0,
             nr::CONNECT => flat(net::with_addr(n, a, 1)),
             nr::GETSOCKNAME | nr::GETPEERNAME => net::sockname(n, a),
             nr::SOCKET => net::socket_netlink(a),
@@ -1521,6 +1525,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                 0
             }
             nr::SENDTO => net::sendto(a),
+            nr::BPF => crate::ebpf::bpf(a),
             // Trapped by request number: 'b' is binder, 'w' is ashmem,
             // 'F' is the framebuffer, 'G' the goldfish address space, 'I' ion,
             // 'E' input.

@@ -16,6 +16,11 @@
 //!   the buffer; when the last copy closes, the hub closes the color buffer
 //!   (`rcCloseColorBuffer`) over a renderer connection of its own.
 //! - `clipboard`: handed to clipboard sharing (`clip`).
+//! - `GLProcessPipe`: the guest's GL library writes a 32-bit confirmation
+//!   and reads a 64-bit id for its process, which it then gives the
+//!   renderer (`rcSetPuid`). Each connection gets a new id and is held
+//!   open. Android 12's library retries the read forever on end of file
+//!   (surfaceflinger never came up, card E11); 11's gave up.
 //! - `qemud:fingerprintlisten` and `qemud:gps`: their guest
 //!   clients are threads that wait for events from the host and retry at
 //!   once, forever, when the pipe closes (the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
@@ -44,6 +49,8 @@ enum State {
     Sink,
     /// A `refcount` connection: the color buffer handle, as it arrives.
     Refcount(Vec<u8>),
+    /// A `GLProcessPipe` connection: its confirmation, as it arrives.
+    ProcessPipe(Vec<u8>),
 }
 
 /// `OP_rcCloseColorBuffer` of the render control protocol.
@@ -61,6 +68,8 @@ pub struct Hub {
     waiting: VecDeque<RawFd>,
     /// The hub's own connection to the renderer (`refcount`), or -1.
     rc: RawFd,
+    /// The last id given to a guest process (`GLProcessPipe`).
+    puid: u64,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
     pub trace: bool,
@@ -117,6 +126,7 @@ impl Hub {
             renderer: -1,
             waiting: VecDeque::new(),
             rc: -1,
+            puid: 0,
             clip: crate::clip::Clip::new(clip_listener, ep),
             sensors,
             trace: false,
@@ -312,6 +322,8 @@ impl Hub {
                             "motion sensors"
                         } else if service == b"refcount" && self.gl_listener >= 0 {
                             "color buffer reference"
+                        } else if service == b"GLProcessPipe" {
+                            "process id"
                         } else if hold {
                             "held open"
                         } else {
@@ -335,6 +347,10 @@ impl Hub {
                 }
                 if service == b"refcount" && self.gl_listener >= 0 {
                     self.conns.insert(fd, State::Refcount(Vec::new()));
+                    continue;
+                }
+                if service == b"GLProcessPipe" {
+                    self.conns.insert(fd, State::ProcessPipe(Vec::new()));
                     continue;
                 }
                 if service == b"clipboard" {
@@ -372,9 +388,23 @@ impl Hub {
                 unsafe { libc::close(fd) };
                 break;
             }
-            if let Some(State::Refcount(h)) = self.conns.get_mut(&fd) {
-                let more = (4 - h.len().min(4)).min(r as usize);
-                h.extend_from_slice(&buf[..more]);
+            match self.conns.get_mut(&fd) {
+                Some(State::Refcount(h)) => {
+                    let more = (4 - h.len().min(4)).min(r as usize);
+                    h.extend_from_slice(&buf[..more]);
+                }
+                Some(State::ProcessPipe(c)) => {
+                    c.extend_from_slice(&buf[..(4 - c.len()).min(r as usize)]);
+                    if c.len() == 4 {
+                        self.puid += 1;
+                        let id = self.puid.to_le_bytes();
+                        // Eight bytes fit in an empty socket buffer.
+                        // SAFETY: our own socket, a valid buffer.
+                        unsafe { libc::send(fd, id.as_ptr().cast(), 8, libc::MSG_NOSIGNAL) };
+                        self.conns.insert(fd, State::Sink);
+                    }
+                }
+                _ => {}
             }
         }
         true

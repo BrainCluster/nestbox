@@ -53,6 +53,10 @@ pub const MAX_READ: usize = 4096;
 /// Largest receive buffer (the kernel's limit).
 pub const MAX_MAP: usize = 4 << 20;
 
+/// The security context every sender has (with its NUL), as the shim's fake
+/// selinuxfs reports a process's context.
+const SECCTX: &[u8] = b"u:r:nestbox:s0\0";
+
 const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const EINTR: i32 = 4;
@@ -105,6 +109,10 @@ struct Node {
     pending_weak: bool,
     has_async: bool,
     accept_fds: bool,
+    /// `FLAT_BINDER_FLAG_TXN_SECURITY_CTX`: transactions to it carry the
+    /// sender's security context (Android 12's keystore2 refuses calls
+    /// without one, card E11).
+    txn_security_ctx: bool,
     async_todo: VecDeque<Work>,
     refs: Vec<Id>,
     queued: Option<ListId>,
@@ -141,6 +149,8 @@ struct Buf {
     is_async: bool,
     txn: Option<Id>,
     target_node: Option<Id>,
+    /// Offset in the buffer of the sender's security context, if it has one.
+    secctx: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -656,6 +666,7 @@ impl<F> Binder<F> {
                 pending_weak: false,
                 has_async: false,
                 accept_fds: false,
+                txn_security_ctx: false,
                 async_todo: VecDeque::new(),
                 refs: Vec::new(),
                 queued: None,
@@ -893,6 +904,7 @@ impl<F> Binder<F> {
                 is_async,
                 txn: None,
                 target_node: None,
+                secctx: None,
             },
         );
         Some(at)
@@ -1113,9 +1125,24 @@ impl<F> Binder<F> {
             if !esz.is_multiple_of(8) {
                 break 'r Err(BR_FAILED_REPLY);
             }
-            let Some(off) = self.alloc_buf(tp, dsz, osz, esz, !reply && oneway) else {
+            // The sender's security context goes at the end of the buffer,
+            // after the scatter-gather area, as in Linux. There is no real
+            // one: every guest process has the context the fake selinuxfs
+            // gives (nb-shim fs.rs), which allows everything.
+            let secctx = target_node
+                .filter(|n| self.nodes[n].txn_security_ctx)
+                .map(|_| SECCTX);
+            let ssz = secctx.map_or(0, |s| align8(s.len()));
+            let Some(off) = self.alloc_buf(tp, dsz, osz, esz + ssz, !reply && oneway) else {
                 break 'r Err(BR_FAILED_REPLY);
             };
+            if let Some(s) = secctx {
+                let at = off + align8(dsz) + align8(osz) + esz;
+                let mem = host.buf(tp);
+                mem[at..at + s.len()].copy_from_slice(s);
+                let b = self.procs.get_mut(&tp).unwrap().bufs.get_mut(&off).unwrap();
+                b.secctx = Some(at - off);
+            }
             let id = self.id();
             self.txns.insert(
                 id,
@@ -1298,8 +1325,9 @@ impl<F> Binder<F> {
                                 Some(&n) => n,
                                 None => {
                                     let n = self.new_node(p, val, cookie);
-                                    self.nodes.get_mut(&n).unwrap().accept_fds =
-                                        oflags & FLAG_ACCEPTS_FDS != 0;
+                                    let nd = self.nodes.get_mut(&n).unwrap();
+                                    nd.accept_fds = oflags & FLAG_ACCEPTS_FDS != 0;
+                                    nd.txn_security_ctx = oflags & FLAG_TXN_SECURITY_CTX != 0;
                                     n
                                 }
                             };
@@ -1685,7 +1713,8 @@ impl<F> Binder<F> {
                     }
                     break 'retry;
                 };
-                if avail - out.len() < TR_SIZE + 4 {
+                // Room for the largest item, BR_TRANSACTION_SEC_CTX.
+                if avail - out.len() < TR_SIZE + 8 + 4 {
                     break 'retry;
                 }
                 match w {
@@ -1772,7 +1801,11 @@ impl<F> Binder<F> {
                         let b = pr.bufs.get_mut(&off).unwrap();
                         b.allow_user_free = true;
                         let (dsz, osz, target) = (b.data_size, b.offsets_size, b.target_node);
+                        let secctx = b.secctx;
                         let (cmd, ptr, cookie) = match target.and_then(|n| self.nodes.get(&n)) {
+                            Some(n) if secctx.is_some() => {
+                                (BR_TRANSACTION_SEC_CTX, n.ptr, n.cookie)
+                            }
                             Some(n) => (BR_TRANSACTION, n.ptr, n.cookie),
                             None if target.is_some() => (BR_TRANSACTION, 0, 0),
                             None => (BR_REPLY, 0, 0),
@@ -1794,8 +1827,12 @@ impl<F> Binder<F> {
                         let data = base + off as u64;
                         out.extend_from_slice(&data.to_le_bytes());
                         out.extend_from_slice(&(data + align8(dsz) as u64).to_le_bytes());
+                        if cmd == BR_TRANSACTION_SEC_CTX {
+                            let s = data + secctx.unwrap_or(0) as u64;
+                            out.extend_from_slice(&s.to_le_bytes());
+                        }
                         fds = std::mem::take(&mut txn.fds);
-                        if cmd == BR_TRANSACTION && txn.flags & TF_ONE_WAY == 0 {
+                        if cmd != BR_REPLY && txn.flags & TF_ONE_WAY == 0 {
                             txn.to_thread = Some(tid);
                             let th = self.th(p, tid);
                             let top = th.stack.replace(t);

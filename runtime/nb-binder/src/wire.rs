@@ -39,6 +39,9 @@ pub const BR_ERROR: u32 = 0x8004_7200;
 pub const BR_OK: u32 = 0x0000_7201;
 pub const BR_TRANSACTION: u32 = 0x8040_7202;
 pub const BR_REPLY: u32 = 0x8040_7203;
+/// `BR_TRANSACTION` with the sender's security context after the
+/// transaction data (`struct binder_transaction_data_secctx`, Linux 5.0).
+pub const BR_TRANSACTION_SEC_CTX: u32 = 0x8048_7202;
 pub const BR_DEAD_REPLY: u32 = 0x0000_7205;
 pub const BR_TRANSACTION_COMPLETE: u32 = 0x0000_7206;
 pub const BR_INCREFS: u32 = 0x8010_7207;
@@ -75,6 +78,8 @@ pub const TYPE_HANDLE: u32 = 0x7368_2a85;
 pub const TYPE_WEAK_HANDLE: u32 = 0x7768_2a85;
 pub const TYPE_FD: u32 = 0x6664_2a85;
 pub const FLAG_ACCEPTS_FDS: u32 = 0x100;
+/// The node wants the sender's security context with each transaction.
+pub const FLAG_TXN_SECURITY_CTX: u32 = 0x1000;
 
 // Android 8 and later (Linux 4.14). `struct binder_buffer_object`:
 // { u32 type; u32 flags; u64 buffer; u64 length; u64 parent; u64 parent_offset }.

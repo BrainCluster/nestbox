@@ -173,9 +173,20 @@ ColorBuffer* ColorBuffer::create(EGLDisplay p_display,
             texInternalFormat = GL_RGBA;
             break;
 
-        default:
-            return NULL;
+        // Nestbox: Android 12's surfaceflinger allocates half-float and
+        // 10-bit buffers (wide color) and renders into them; without them
+        // the guest's gralloc failed and surfaceflinger and the composer
+        // crashed on null buffers (card E11). They are kept as 8-bit RGBA:
+        // a guest's own upload of half floats into one would not match.
+        case 0x881a:  // GL_RGBA16F
+        case 0x8059:  // GL_RGB10_A2
+            texInternalFormat = GL_RGBA;
             break;
+
+        default:
+            ERR("ColorBuffer: unsupported format %#x (%dx%d)\n", p_internalFormat, p_width,
+                p_height);
+            return NULL;
     }
 
     ScopedHelperContext context(helper);

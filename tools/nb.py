@@ -538,9 +538,21 @@ GUEST_PROFILES = {
         # App data isolation would have the zygote mount a tmpfs over
         # /data/user and /data/data in each app and link /data/user/0 again,
         # which the sandbox cannot; the app then aborts.
+        # The image sets ro.hardware.egl in its "on boot" action, after init
+        # has started surfaceflinger: when surfaceflinger loaded its EGL
+        # first, it took ANGLE, which cannot run here, and aborted.
         "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0",
                        "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
-                       "persist.zygote.app_data_isolation": "false"},
+                       "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
+    },
+    # Android 12 (card E11): as Android 11.
+    "31": {
+        "android_api": 31,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0",
+                       "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
+                       "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
     },
 }
 
@@ -1710,6 +1722,8 @@ SYS_IMAGES = {
     "28": ("arm64-v8a-28_r02", "arm64-v8a"),
     # Android 11 (card E11).
     "30": ("arm64-v8a-30_r02", "arm64-v8a"),
+    # Android 12 (card E11).
+    "31": ("arm64-v8a-31_r03", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 
@@ -2127,17 +2141,26 @@ def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
     # APEX (card E11): the sandbox has no loop devices for apexd, so each
     # /system/apex/<file>.apex is unpacked into /apex/<name>, its name from
     # apex_manifest.pb (field 1; com.android.art.debug.apex holds
-    # com.android.art). They are there before init starts, and /system/apex
-    # is left empty: init's bind mounts (flattened APEX, ro.apex.updatable
+    # com.android.art; Android 12's compressed .capex files hold the .apex as
+    # their original_apex member). They are there before init starts, and
+    # /system/apex is left empty: init's bind mounts (flattened APEX, ro.apex.updatable
     # false, which the profile sets) would become symlinks in the shim, and
     # the linker checks a library's real path against /apex/<name>.
+    # /system/apex/<name> keeps only the module's apex_manifest.pb: init
+    # lists such directories as the active modules in
+    # /apex/apex-info-list.xml (its bind mount onto the full /apex/<name> is a
+    # no-op in the shim). Android 12's linkerconfig takes public libraries
+    # only from modules listed there as being in /system/apex; ART's
+    # namespace is visible to libnativeloader only then (zygote aborted).
     flat = f"{DEVICE_TMP}/flat{name}"
     pay = f"{DEVICE_TMP}/apexpay{name}"
     flatten = (
         f"cp -a {stage}/. {flat}/; "
-        f"for a in {flat}/system/apex/*.apex; do "
-        f"rm -rf {pay}; mkdir -p {pay}/mnt; "
-        f"unzip -q -o $a apex_payload.img apex_manifest.pb -d {pay}; "
+        f"for a in {flat}/system/apex/*.apex {flat}/system/apex/*.capex; do "
+        f"[ -f $a ] || continue; "
+        f"rm -rf {pay}; mkdir -p {pay}/mnt; s=$a; "
+        f"case $a in *.capex) unzip -q -o $a original_apex -d {pay}; s={pay}/original_apex;; esac; "
+        f"unzip -q -o $s apex_payload.img apex_manifest.pb -d {pay}; "
         f"[ $(od -An -tx1 -N1 {pay}/apex_manifest.pb | tr -d ' ') = 0a ] || {{ echo \"$a: no name in apex_manifest.pb\"; exit 1; }}; "
         f"len=$(od -An -tu1 -j1 -N1 {pay}/apex_manifest.pb | tr -d ' '); "
         f"n=$(dd if={pay}/apex_manifest.pb bs=1 skip=2 count=$len 2>/dev/null); d={flat}/apex/$n; mkdir -p $d; "
@@ -2145,6 +2168,7 @@ def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
         f"cp -a {pay}/mnt/. $d/; umount {pay}/mnt; "
         f"[ -f $d/apex_manifest.pb ] || cp {pay}/apex_manifest.pb $d/; "
         f"rm -rf $d/lost+found; chown 0:0 $d; chmod 755 $d; rm -f $a; "
+        f"mkdir -p {flat}/system/apex/$n; cp $d/apex_manifest.pb {flat}/system/apex/$n/; "
         f"echo apex $n; done; rm -rf {pay}; "
     )
     print("unpacking on device ...")

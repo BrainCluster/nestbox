@@ -399,7 +399,11 @@ write names the service. Without a supervisor the open fails with `ENOENT`.
 (display-input.md section 9). `clipboard`, `qemud:fingerprintlisten` and
 `qemud:gps` connections are held open and never answered: their clients
 reconnect or reread in a tight loop on end of file (the GPS one kept a
-core busy in system_server). Every other service gets end of file.
+core busy in system_server). `GLProcessPipe` is answered: the guest's GL
+library writes a 32-bit confirmation and gets a 64-bit id for its process,
+new for each connection, which is then held open (Android 12's library
+retries its read forever on end of file, and surfaceflinger never came up;
+card E11). Every other service gets end of file.
 `--trace-binder` logs each service asked for.
 
 ### 15.3 Other new traps and rules
@@ -411,6 +415,8 @@ core busy in system_server). Every other service gets end of file.
 | `socket(AF_NETLINK, …)` refused with `EACCES`, `EPERM` or `EPROTONOSUPPORT` | an unconnected unix datagram socket, as for uevent sockets | `netd` opens netfilter and nflog sockets |
 | `socket(AF_PACKET, …)` refused with `EACCES` or `EPERM` | the same stand-in; a later `bind` of a packet address on it returns 0 | Android 11's emulator RIL watches the radio interface with a packet socket and crashes (null monitor) when it cannot open one (card E11). The guest's interfaces carry no link-layer traffic, so a socket that stays silent is what root would see |
 | `bind` of a netlink address refused with `EACCES` or `EPERM` | 0, after `connect` to the kernel so that the socket gets a port id | `netd` treats a failed route-socket bind as fatal; `ip` compares reply port ids with `getsockname` and waits forever on a mismatch |
+| `connect` of a netlink or packet address on a stand-in socket | 0, nothing changes | Android 12's `netd` connects its sock_diag listener to the kernel and dereferences a null listener when that fails (card E11) |
+| `bpf` (always trapped, `nb-shim/src/ebpf.rs`) | `BPF_OBJ_GET` of a path under `/sys/fs/bpf/` returns a new memfd named `nb-bpf`; map updates and program attach and detach return 0 and are forgotten; lookups, deletes and key walks return `ENOENT`; everything else `EPERM` | an app may not use the kernel's BPF and Nestbox loads no programs. Android 12's `netd` opens its maps and programs and exits when it cannot, and its restart takes the zygote with it (card E11). The guest runs as on a device whose maps hold no rules and no counts |
 | `close` | always trapped; closing a binder descriptor sends `OP_FLUSH` (SP5) before the real close | the driver's `flush`: all threads of the process waiting in a read return `EINTR`. Without it `am` and other `app_process` commands never exit |
 | `timerfd_create`, `timer_create` with `CLOCK_REALTIME_ALARM` or `CLOCK_BOOTTIME_ALARM` | the plain clock (`CLOCK_REALTIME`, `CLOCK_BOOTTIME`) | the alarm clocks need `CAP_WAKE_ALARM`; `healthd` and the alarm manager use them. Such timers do not wake a sleeping phone |
 

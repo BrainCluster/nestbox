@@ -583,7 +583,7 @@ impl Broker {
         while pos + 4 <= d.len() {
             let cmd = u32::from_le_bytes(d[pos..pos + 4].try_into().unwrap());
             let sz = ((cmd >> 16) & 0x3fff) as usize;
-            if (cmd == 0x8040_7202 || cmd == 0x8040_7203) && pos + 4 + 64 <= d.len() {
+            if matches!(cmd, 0x8040_7202 | 0x8048_7202 | 0x8040_7203) && pos + 4 + 64 <= d.len() {
                 let a = &d[pos + 4..pos + 4 + 64];
                 let u = |i: usize| u64::from_le_bytes(a[i..i + 8].try_into().unwrap());
                 let (osz, optr) = (u(40) as usize, u(56));

@@ -260,8 +260,8 @@ write part marked consumed.
 
 - Protocol 7 (32-bit structures). `hwbinder`, `vndbinder` and the
   Android 8 commands: see the addendum B11. Not implemented:
-  `BINDER_GET_NODE_DEBUG_INFO`, `BINDER_SET_INHERIT_FIFO_PRIO` (`EINVAL`),
-  and Android 10's security contexts.
+  `BINDER_GET_NODE_DEBUG_INFO` and `BINDER_SET_INHERIT_FIFO_PRIO`
+  (`EINVAL`). Security contexts: see the addendum E11.
 - `O_NONBLOCK` on the binder descriptor is not honoured: a read with nothing
   to deliver always waits. Polling users only read when `poll` reported
   work, so this has not mattered.
@@ -375,3 +375,28 @@ and sizes are 32 bits. Google's 4.4 images are 32-bit only, so with the
 
 Tests: two protocol-7 cases in `nb-binder/src/tests.rs`; on the phone,
 `guest test e4` (services registered by native and Java processes).
+
+## Addendum (E11, 2026-12-06): security contexts
+
+Android 12's keystore2 publishes its service with
+`FLAT_BINDER_FLAG_TXN_SECURITY_CTX` (0x1000) and refuses every call that
+arrives without the caller's SELinux context ("Cannot check permission
+without calling_sid"); system_server's lock settings then abort it, in a
+loop. The driver now does what Linux 5.0's does:
+
+- A node remembers the flag from the object that created it.
+- A transaction to such a node gets the context at the end of its receive
+  buffer, after the scatter-gather area, 8-byte aligned, and is delivered
+  as `BR_TRANSACTION_SEC_CTX` (`0x8048_7202`): the 64-byte
+  `binder_transaction_data` followed by a 64-bit pointer to the string.
+  Replies never carry one.
+- A read delivers a transaction only with room for the larger command
+  (76 bytes).
+
+There is no real context: every sender has `u:r:nestbox:s0`, the context
+the shim's fake selinuxfs reports, and that selinuxfs allows every access.
+The context manager's own flags (`BINDER_SET_CONTEXT_MGR_EXT`) are still
+ignored: servicemanager then asks for the caller's context by pid.
+
+Test: `an_object_that_asks_gets_the_senders_security_context` in
+`nb-binder/src/tests.rs`.
