@@ -67,10 +67,15 @@ check "the volume is mounted for the framework" 'sm list-volumes | grep -q "emul
 sm list-volumes | sed "s/^/# volume: /"
 
 # Screen and touch.
+# The display's size, as the virtual phone sets it (720x1280 for
+# `guest setup` containers, the phone's own size for the app's).
+set -- $(wm size)
+dw=${3%x*}
+dh=${3#*x}
 inp=$(dumpsys input)
 check "the touch screen is found" 'echo "$inp" | grep -q "nestbox-input"'
-check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=719"'
-check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "720x1280"'
+check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=$((dw - 1))"'
+check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "${dw}x${dh}"'
 
 # The battery (container-layout.md section 2.3): the phone's, on mains
 # power, so the screen stays on.

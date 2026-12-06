@@ -103,14 +103,15 @@ needs the renderer).
   image sets it only in "on boot", after surfaceflinger started, which
   then sometimes loaded ANGLE and aborted. Existing Android 11 containers
   get it only when set up again.
-- Regression on the F3: 7.1 m4 17/17 (software), 4.4 e4 (both modes)
-  pass; Android 11 boots to Launcher3 (GPU). `m4 --gpu` on 7.1 (3 not ok)
-  and 9 (4 not ok) and `e5 --gpu` (1 not ok) fail the display-size and
-  launcher-focus checks; the build before these changes fails them the
-  same way (open).
-- Open: the 12 mapper differs from 11's, so its `rcUpdateColorBufferDMA`
-  patch does not apply (CPU-written buffers, such as software-decoded
-  video, may not reach the screen); Android 13.
+- Regression on the F3: 7.1 m4 17/17 (both modes), 9 e9 31/31 (GPU),
+  5.1 e5 20/20 (GPU), 4.4 e4 (both modes) pass; Android 11 boots to
+  Launcher3 (GPU). The m4, e5 and e9 display checks now take the size
+  from `wm size`: they expected 720x1280, and virtual phones made in the
+  app have the phone's own size (1080x2400 on the F3).
+- The mapper patch (`rcUpdateColorBufferDMA` becomes
+  `rcUpdateColorBuffer`, as on 11) has its own entry for 12's build
+  (nb-run `PATCHES_31`); the guest maps the patched copy.
+- Open: Android 13.
 
 ### M7 in progress (2026-12-01): Android 4.4 (E4 started)
 

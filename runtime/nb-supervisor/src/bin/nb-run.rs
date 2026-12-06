@@ -688,6 +688,16 @@ mod android {
         },
     ];
 
+    /// Android 12's mapper: the same call, now through x24 (the encoder)
+    /// with x and y passed as 0.
+    const PATCHES_31: &[Patch] = &[Patch {
+        guest: "/vendor/lib64/hw/android.hardware.graphics.mapper@3.0-impl-ranchu.so",
+        offset: 0x4edc,
+        old: &[0x08, 0x8f, 0x40, 0xf9],
+        new: &[0x08, 0x67, 0x40, 0xf9],
+        name: "mapper@3.0-impl-ranchu.so",
+    }];
+
     /// Writes the patched copy of each binary whose bytes are the expected
     /// ones to `<dir>/patched` and returns the bindings for them. A binary
     /// that differs (another build of the image) is left alone.
@@ -1342,7 +1352,12 @@ mod android {
                 bound.push((format!("/linkerconfig/{sub}"), d));
             }
             bound.push(("/linkerconfig".into(), lc.join("bootstrap")));
-            bound.extend(patched_binaries(&dir, PATCHES_30)?);
+            let patches = if rom.android_api >= 31 {
+                PATCHES_31
+            } else {
+                PATCHES_30
+            };
+            bound.extend(patched_binaries(&dir, patches)?);
         }
         if goldfish {
             // Android 9's emulator network script starts a DHCP client on

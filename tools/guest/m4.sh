@@ -40,16 +40,21 @@ check "a mount point is a directory on its own device" \
 check "the volume is mounted for the framework" 'sm list-volumes | grep -q "emulated.*mounted"'
 
 # The virtual touch screen.
+# The display's size, as the virtual phone sets it (720x1280 for
+# `guest setup` containers, the phone's own size for the app's).
+set -- $(wm size)
+dw=${3%x*}
+dh=${3#*x}
 inp=$(dumpsys input)
 check "the input device is found" 'echo "$inp" | grep -q "1: nestbox-input"'
 check "it is a multi-touch screen" \
     'echo "$inp" | grep -q "DeviceType: touchScreen" && echo "$inp" | grep -q "GestureMode: multi-touch"'
-check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=719"'
-check "its y axis covers the display" 'echo "$inp" | grep -q "Y: min=0, max=1279"'
+check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=$((dw - 1))"'
+check "its y axis covers the display" 'echo "$inp" | grep -q "Y: min=0, max=$((dh - 1))"'
 check "its keys use the generic layout" 'logcat -d | grep -q "nestbox-input.*Generic.kl"'
 
 # The display.
-check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "720x1280"'
+check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "${dw}x${dh}"'
 check "the framebuffer device is shared" '[ -c /dev/graphics/fb0 ]'
 
 echo "# system_server starts in the log: $(logcat -d | grep -c 'Entered the Android system server')"

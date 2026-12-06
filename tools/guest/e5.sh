@@ -56,9 +56,14 @@ check "the framework validated the network" 'dumpsys connectivity | grep -q "eve
 check "a name resolves from the shell" 'ping -c 1 -W 5 example.org'
 
 # Screen and touch.
+# The display's size, as the virtual phone sets it (720x1280 for
+# `guest setup` containers, the phone's own size for the app's).
+set -- $(wm size)
+dw=${3%x*}
+dh=${3#*x}
 inp=$(dumpsys input)
 check "the touch screen is found" 'echo "$inp" | grep -q "nestbox-input"'
-check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=719"'
+check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=$((dw - 1))"'
 
 # Storage: the image's SD card needs vold and a block device (open in E5).
 echo e5 > /sdcard/nb-e5.txt
