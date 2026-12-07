@@ -19,6 +19,24 @@
    ]
   },
   {
+   "name": "SwiftShader",
+   "version": "4c0f888d7ef8",
+   "licence": "Apache-2.0",
+   "origin": "C++, OpenGL ES on the CPU (renderer)",
+   "texts": [
+    "2b8b815229aa.txt"
+   ]
+  },
+  {
+   "name": "LLVM (in SwiftShader)",
+   "version": "10.0",
+   "licence": "Apache-2.0 WITH LLVM-exception",
+   "origin": "C++, SwiftShader's JIT",
+   "texts": [
+    "af07f365643f.txt"
+   ]
+  },
+  {
    "name": "libc",
    "version": "0.2.191",
    "licence": "MIT OR Apache-2.0",

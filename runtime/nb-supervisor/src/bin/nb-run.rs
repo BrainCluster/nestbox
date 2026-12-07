@@ -618,7 +618,20 @@ mod android {
     /// change an `ro.` property too, and Android 11's vendor sets
     /// `ro.apex.updatable` and `ro.product.first_api_level`). Bound over
     /// the original when written (the bindings below).
-    fn write_vendor_build_prop(dir: &Path, props: &[(String, String)]) -> Res<()> {
+    ///
+    /// With `all` (Android 12 and later, whose init reads `/default.prop`
+    /// only in recovery) every boot property the image does not set, `ro.`
+    /// ones included, and the screen properties of `write_default_prop` go
+    /// here too. Without that, Android 13's `ro.hardware.egl` came only from
+    /// the image's `on boot` action, which races surfaceflinger's start: in
+    /// one boot of seven surfaceflinger found it unset, loaded ANGLE and
+    /// crashed (card E11).
+    fn write_vendor_build_prop(
+        dir: &Path,
+        d: &Display,
+        props: &[(String, String)],
+        all: bool,
+    ) -> Res<()> {
         let path = dir.join("vendor-build.prop");
         let _ = fs::remove_file(&path);
         let Ok(image) = fs::read_to_string(dir.join("root/vendor/build.prop")) else {
@@ -645,9 +658,9 @@ mod android {
         }
         let late: Vec<_> = props
             .iter()
-            .filter(|(k, _)| !k.starts_with("ro.") && !seen.contains(k))
+            .filter(|(k, _)| (all || !k.starts_with("ro.")) && !seen.contains(k))
             .collect();
-        if !changed && late.is_empty() {
+        if !changed && late.is_empty() && !all {
             return Ok(());
         }
         if !late.is_empty() {
@@ -655,6 +668,12 @@ mod android {
             for (k, v) in late {
                 text.push_str(&format!("{k}={v}\n"));
             }
+        }
+        if all {
+            text.push_str(&format!(
+                "# Nestbox: the container's screen\nqemu.sf.lcd_density={}\nqemu.hw.mainkeys=0\n",
+                d.dpi
+            ));
         }
         ctx(fs::write(&path, text), "write", &path)
     }
@@ -868,7 +887,7 @@ mod android {
             let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
             ctx(fs::write(&display_file, text), "write", &display_file)?;
             write_default_prop(&dir, &d, &prof.props)?;
-            write_vendor_build_prop(&dir, &prof.props)?;
+            write_vendor_build_prop(&dir, &d, &prof.props, rom.android_api >= 31)?;
             d
         } else {
             if display.is_some() {

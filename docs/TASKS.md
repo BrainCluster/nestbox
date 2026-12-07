@@ -65,6 +65,28 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### 2026-12-07: G15, G11, C7, B10, C9 and Android 13's EGL race
+
+- **G15: rendering without the GPU for Android 8 and later.** The renderer
+  runs on SwiftShader's OpenGL ES (the CPU) where the phone's GPU cannot
+  run it, and for Android 8 and later with GPU rendering off; Android 7.1
+  and older keep their own software renderer then. Nestbox's own Android 9
+  ROM, GPU off, boots to the launcher and draws it; `guest uitest` 7/7.
+  Google's Android 11, 12 and 13 images boot to the launcher on it too
+  (Android 11 after a renderer fix to config matching). SwiftShader is fetched, patched and built by `nb.py build`; the APK grows
+  by about 62 MB (renderer/README.md). New in the test driver: `guest boot
+  --gpu --cpu-renderer`.
+- **G11: screenshots in GPU mode** from the renderer (`VmService` action
+  `SHOT`), on every version; `guest uitest` 7/7 in GPU mode (7.1).
+- **C7:** `brk` works (an arena per process). **B10:** `O_NONBLOCK` on a
+  binder descriptor. **C9:** `debuggerd` and tombstones on 7.1, 9, 13.
+- **Android 13:** the ROM's boot properties now reach Android 12 and later
+  (they went to `/default.prop`, which those versions do not read); the
+  surfaceflinger crash in one boot of seven is gone, and the guest gets
+  its screen density and navigation bar setting.
+- `nb.py guest cprog <name> [--arm32]`: C test programs in
+  `tools/guest/` (h4, c7, b10, tmpfile), built static and run in the guest.
+
 ### H4 (2026-12-07): guest pointer faults
 
 - A bad pointer given to a call the shim handles now returns `EFAULT`, as
@@ -106,10 +128,17 @@ start, one of them with a surfaceflinger restart (below).
 - Regression on the F3 after these changes: 7.1 m4 17/17 (both modes),
   9 e9 31/31 (GPU), 4.4 e4 22/22 (both modes), 5.1 e5 20/20 (GPU); 11
   and 12 boot to Launcher3.
-- Open: in one boot of seven, surfaceflinger's first start loaded ANGLE
-  (the EGL loader's search without a suffix, as if `ro.hardware.egl` were
-  not set yet) and crashed; init restarted it and the boot went on. Not
-  understood yet.
+- Fixed 2026-12-07: in one boot of seven, surfaceflinger's first start
+  loaded ANGLE and crashed. Android 12 and later read `/default.prop` only
+  in recovery, so the ROM's `ro.` boot properties that the image's vendor
+  `build.prop` does not set (`ro.hardware.egl`), and the screen properties
+  (`qemu.sf.lcd_density`, `qemu.hw.mainkeys`), never arrived; the image's
+  `on boot` action set `ro.hardware.egl`, racing surfaceflinger, which then
+  found it unset and took the EGL loader's search without a suffix (EGL
+  `emulation`, GLES `angle`). From API 31 the supervisor appends them to
+  its copy of the vendor `build.prop` (`nb-run.rs`
+  `write_vendor_build_prop`). 10 boots of 13 without a crash, each with
+  the properties set.
 
 ### M7 in progress (2026-12-06): Android 12 (E11)
 
@@ -947,11 +976,11 @@ Open, new cards:
 
 **G9 — GLES 1 on the host** `[M]` — GLES 1.1 guest contexts raise `GL_INVALID_OPERATION` every frame and the boot animation is black. Find the failing call with `-PnbGlErrors`. *Done when:* the boot animation is visible. — *2026-11-30: the error was each frame's copy into the color buffer, refused when the window surface's format differed from the buffer's (renderer/README.md); fixed for every format pair. The boot animation is still to be checked.*
 
-**G11 — GPU mode in the test driver** `[S]` — Partly done: `nb.py guest boot --gpu` starts the guest through `VmService`; frames are counted in GPU mode. Missing: a screenshot from the renderer (`setPostCallback`), and with it the UI test's drawer check. *Done when:* `guest uitest` passes 7 of 7 in GPU mode.
+**G11 — GPU mode in the test driver** `[S]` — *done 2026-12-07: in GPU mode screenshots come from the renderer, which reads back the frame the guest posted (`VmService` action `SHOT`, renderer/README.md), and from the guest's own `screencap` where that fails (it is black from Android 9 on); `guest uitest` 7/7 in GPU mode on the F3 (7.1, 1080x2400). The UI test's gestures are scaled to the guest's screen, and the drawer check counts near-white pixels (a light wallpaper passed the old "light" test)* — Partly done: `nb.py guest boot --gpu` starts the guest through `VmService`; frames are counted in GPU mode. Missing: a screenshot from the renderer (`setPostCallback`), and with it the UI test's drawer check. *Done when:* `guest uitest` passes 7 of 7 in GPU mode.
 
 **G12 — Gallery `GL error: 1282`** `[S]` — Gallery's GL view logs an invalid operation while drawing. *Done when:* identified and fixed or explained.
 
-**G15 — Software rendering for Android 8 and later** `[L]` — From E9 (2026-11-29). SurfaceFlinger needs GLES 2 from Android 8 on; `libGLES_android` is GLES 1, and Android 9's SwiftShader builds for x86, x86_64 and 32-bit ARM only. Only phones whose GPU cannot run the renderer need it (the app falls back to software mode there). Options: a newer SwiftShader (arm64 through its LLVM backend) built into Nestbox's own ROMs, or a software GLES 2 behind the host renderer. *Done when:* the own Android 9 ROM boots to the launcher without `--gpu`.
+**G15 — Software rendering for Android 8 and later** `[L]` — *done 2026-12-07 behind the host renderer (renderer/README.md): the renderer runs on SwiftShader's OpenGL ES when the GPU cannot run it, and for Android 8 and later with GPU rendering off. Nestbox's own Android 9 ROM, GPU setting off, boots to the launcher on the F3 and `guest uitest` passes 7/7 (at least 15 frames per second while scrolling at 1080x2400)* — From E9 (2026-11-29). SurfaceFlinger needs GLES 2 from Android 8 on; `libGLES_android` is GLES 1, and Android 9's SwiftShader builds for x86, x86_64 and 32-bit ARM only. Only phones whose GPU cannot run the renderer need it (the app falls back to software mode there). Options: a newer SwiftShader (arm64 through its LLVM backend) built into Nestbox's own ROMs, or a software GLES 2 behind the host renderer. *Done when:* the own Android 9 ROM boots to the launcher without `--gpu`.
 
 ### M4 (2026-11-26)
 
@@ -1068,13 +1097,13 @@ New cards from this work:
 
 **B9 — Binder latency and load** `[M]` — A guest test binary that makes 10 000 synchronous calls and reports the round-trip time, plus a multi-threaded variant that forces `BR_SPAWN_LOOPER`. Add the scenario tests SP6 section 8 lists as missing. *Done when:* numbers are in SP5 and the tests pass.
 
-**B10 — Per-thread poll and `O_NONBLOCK`** `[S]` — SP5 section 6, SP6 section 7. *Done when:* a non-blocking read with no work returns `EAGAIN`.
+**B10 — Per-thread poll and `O_NONBLOCK`** `[S]` — *`O_NONBLOCK` done 2026-12-07 (binder-wire.md section 6): `guest cprog b10` 9/9 on the F3; poll is still per process (SP6 section 7)* — SP5 section 6, SP6 section 7. *Done when:* a non-blocking read with no work returns `EAGAIN`.
 
 **B11 — Protocol 7 and extra contexts** `[M]` — *contexts and Android 8 commands done 2026-11-28 (binder-wire.md, addendum B11); protocol 7 still open, needed for E4* — 32-bit binder structures for 32-bit-only ROMs; `hwbinder`/`vndbinder` contexts and the Android 8+ commands. Needed from M7. *Done when:* an Android 8 guest's `hwservicemanager` starts.
 
-**C9 — `/proc/<pid>/status` and `stat` identity** `[M]` — Present guest uid/gid (and pid 1 for init) in `/proc/<pid>/status`; `debuggerd` and `logd` read it. *Done when:* guest `debuggerd` accepts a crash request.
+**C9 — `/proc/<pid>/status` and `stat` identity** `[M]` — *done 2026-12-07: the ids were fixed for E11 (fs.rs `open_status`); `tools/guest/c9.sh` (a shell killed with SIGSEGV) passes on 7.1, 9 and 13: `debuggerd` reports the crash and a tombstone is written. From Android 9 that needed `linkat` from an open `O_TMPFILE` (syscalls.md section 3)* — Present guest uid/gid (and pid 1 for init) in `/proc/<pid>/status`; `debuggerd` and `logd` read it. *Done when:* guest `debuggerd` accepts a crash request.
 
-**C7 — brk arena** `[S]` — Emulate `brk` per SP2 section 9. *Done when:* a test program grows and shrinks the break.
+**C7 — brk arena** `[S]` — *done 2026-12-07 (syscalls.md section 12): `guest cprog c7` 13/13 on the F3, arm64 and arm32* — Emulate `brk` per SP2 section 9. *Done when:* a test program grows and shrinks the break.
 
 **C8 — Zone protection and execmod fallback** `[M]` — Conditional traps for `mmap`/`munmap`/`mremap`/`mprotect` per SP2 sections 1.1 and 9. *Done when:* a test program cannot unmap the zone, and a file page modified then made executable works.
 

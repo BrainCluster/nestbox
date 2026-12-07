@@ -1558,8 +1558,8 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::PRCTL => 0,
             nr::PRLIMIT64 | nr::SETRLIMIT => set_limit(n, a),
             nr::UNAME => uname(a),
-            // Fail growth so callers fall back to mmap. A real arena comes with SP2 section 9.
-            nr::BRK => (nb_abi::ZONE_BASE + 0xA0_0000) as isize,
+            // The guest's own break, away from the zone (card C7).
+            nr::BRK => crate::brk::brk(a[0]),
 
             // Privileged calls the guest's init expects to succeed (SP2 sections 6 and 8).
             nr::MOUNT => flat(crate::fs::mount(a)),

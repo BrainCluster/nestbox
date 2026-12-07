@@ -90,7 +90,7 @@ fn dispatch(nr: usize, args: &[usize; 6], ctx: Option<&mut SigContext>) -> isize
 | `chroot` | success if the target is `/` or `.`, else `-EPERM` |
 | `mkdirat`, `mknodat`, `symlinkat` | translate (symlink target per SP3 section 5); pass with real mode; creation metadata |
 | `unlinkat`, `renameat`, `renameat2` | translate; hard-link rules; pass |
-| `linkat` | emulate (SP3 section 7) |
+| `linkat` | emulate (SP3 section 7). From an open file (`/proc/self/fd/<n>`, or `""` with `AT_EMPTY_PATH`), the way an `O_TMPFILE` gets a name: the new name gets a copy of the contents and of the guest owner and mode (card C9; Android 9's `tombstoned` names every tombstone so). Later writes through the descriptor do not reach the copy. `tools/guest/tmpfile.c`: 6 checks |
 | `fchmodat`, `fchmod`, `fchownat`, `fchown` | SP4 section 7 |
 | `utimensat`, `truncate`, `truncate64` | translate; pass |
 | `statfs`, `statfs64` | translate; pass. For paths under `ROOT` set `f_type` to `EXT4_SUPER_MAGIC` |
@@ -250,7 +250,7 @@ Simplified for now, to be completed by the named cards:
 | `getppid`, `kill` family, pid 1 | not trapped | C6 |
 | `mount` and friends, `unshare`, `setns`, `sethostname`, … | return 0; no virtual mount table | C4 |
 | `reboot` | exits the calling process | C4 |
-| `brk` | returns a constant, so growth fails and callers fall back to `mmap` | new card C7 |
+| `brk` | done 2026-12-07 (card C7, `nb-shim/src/brk.rs`): as in section 9's table. Shrinking gives the pages back (`MADV_DONTNEED`) so that they read zeros when the break grows again; a request outside the arena returns the current break. `tools/guest/c7.c` (`nb.py guest cprog c7 [--arm32]`): 13 checks, arm64 and arm32 | C7 |
 | Zone protection for `mmap`/`munmap`/`mremap`, the zone check of `mprotect` without `PROT_EXEC` | not trapped | new card C8 |
 | `mprotect` with `PROT_EXEC`, `execmod` fallback | done 2026-11-30 (`trap.rs` `mprotect_exec`): the range is copied into a fresh anonymous mapping, which `mremap` puts in its place, then protected as asked. Needed by libraries with text relocations, which the guest's linker patches and makes executable again (old games' native code: Angry Birds on the 7.1 ROM, "can't protect segments ... Permission denied") | |
 | `ioctl` devices, `mmap` on binder fds (section 7) | not trapped | D1, D2, B7 |
@@ -320,7 +320,9 @@ Every service that uses binder (`servicemanager`, `surfaceflinger`, `zygote`,
 That is the next work item (SP5, SP6, cards B1–B8, D2).
 
 Known wrong but harmless for now: `debuggerd` refuses crash dumps because
-`/proc/<pid>/status` shows the host uid; `init` cannot set `oom_score_adj`,
+`/proc/<pid>/status` shows the host uid (fixed: card E11 gave the file the
+guest's ids, and card C9 found `debuggerd` accepting crashes on 7.1, 9 and
+13, with tombstones once `linkat` names an `O_TMPFILE`); `init` cannot set `oom_score_adj`,
 `ioprio` or write a few `/sys` files; `restorecon` logs errors on host-bound
 paths.
 

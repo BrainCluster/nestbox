@@ -134,7 +134,7 @@ impl ProcIo {
         }
         self.signalled = on;
         let mut v = 1u8;
-        // SAFETY: one byte to or from our own non-blocking sockets.
+        // SAFETY: one byte to or from our own sockets, without waiting.
         unsafe {
             if on {
                 libc::send(
@@ -182,9 +182,12 @@ impl ProcIo {
                 return Err(io::Error::last_os_error());
             }
             let mut pair = [-1; 2];
+            // Blocking: the guest's binder descriptor shares this socket's
+            // file status flags, and its O_NONBLOCK is the guest's to set
+            // (card B10). The broker passes MSG_DONTWAIT instead.
             if libc::socketpair(
                 libc::AF_UNIX,
-                libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
                 0,
                 pair.as_mut_ptr(),
             ) != 0
@@ -707,7 +710,7 @@ impl Broker {
             return;
         };
         let a = req.a;
-        match req.op {
+        match req.op & !OP_FLAG_NONBLOCK {
             OP_MAP => {
                 let st = self.core.set_map(p, a[0], a[1] as usize);
                 send_resp(fd, st, 0, &[], &[], &[]);
@@ -784,6 +787,10 @@ impl Broker {
             a[3] as usize,
             a[4] as usize,
         );
+        if req.op & OP_FLAG_NONBLOCK != 0 {
+            // Nothing to read now: the driver's -EAGAIN (card B10).
+            self.core.cancel_with(p, tid, -libc::EAGAIN);
+        }
         self.io.fds.clear();
         self.deliver();
     }

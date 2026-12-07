@@ -262,9 +262,17 @@ write part marked consumed.
   Android 8 commands: see the addendum B11. Not implemented:
   `BINDER_GET_NODE_DEBUG_INFO` and `BINDER_SET_INHERIT_FIFO_PRIO`
   (`EINVAL`). Security contexts: see the addendum E11.
-- `O_NONBLOCK` on the binder descriptor is not honoured: a read with nothing
-  to deliver always waits. Polling users only read when `poll` reported
-  work, so this has not mattered.
+- `O_NONBLOCK` (card B10, 2026-12-07): honoured. The shim reads the guest
+  descriptor's flags on each `BINDER_WRITE_READ` and ors `OP_FLAG_NONBLOCK`
+  (bit 16) into `OP_WR`; the broker runs the write, and a read that would
+  wait is answered at once with `-EAGAIN` and the write's `write_consumed`,
+  as the driver does. A new thread's first read still returns `BR_NOOP`
+  (the driver's "need return"). The flag belongs to the guest's open file,
+  which all of a process's descriptors of one context share (they are
+  duplicates), so `O_NONBLOCK` on one is on all of them; the broker's end of
+  the event socket is blocking and it passes `MSG_DONTWAIT` instead.
+  `tools/guest/b10.c` (`nb.py guest cprog b10` with a booted guest): 9
+  checks.
 - A guest signal handler that issues binder calls while its own thread is
   waiting in a binder read would interleave two requests on one connection.
 - A container path so long that `<run>/binder` exceeds 107 bytes is refused

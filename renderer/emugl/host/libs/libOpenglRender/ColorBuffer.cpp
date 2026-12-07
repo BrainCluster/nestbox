@@ -17,6 +17,7 @@
 
 #include "DispatchTables.h"
 #include <stdint.h>
+#include <string.h>
 
 // Nestbox: color buffers live in AHardwareBuffers (see ColorBuffer::create).
 #define EGL_EGLEXT_PROTOTYPES 1
@@ -32,8 +33,41 @@ extern "C" EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwar
 // Allocates a hardware buffer in |format|, makes |tex| (bound here to
 // GL_TEXTURE_2D) its GL view, and returns the EGLImage other contexts use to
 // reach the same memory. NULL image on failure.
+// Nestbox: whether the host EGL makes images of Android native buffers. The
+// phone's does; SwiftShader's, built with the NDK (card G15), does not, and
+// there a texture's own storage is ordinary memory that every context sees.
+static bool nbNativeBufferImages(EGLDisplay display) {
+    static int known = -1;
+    if (known < 0) {
+        const char* ext = s_egl.eglQueryString(display, EGL_EXTENSIONS);
+        known = ext && strstr(ext, "EGL_ANDROID_image_native_buffer") ? 1 : 0;
+    }
+    return known == 1;
+}
+
+// Nestbox: the texture backed by its own storage, with an EGLImage made
+// from it in the current context (the emulator's way).
+static EGLImageKHR nbBackTextureGl(EGLDisplay display, GLuint tex, int width, int height,
+                                   uint32_t format) {
+    s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
+    if (format == AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM) {
+        s_gles2.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB,
+                             GL_UNSIGNED_SHORT_5_6_5, NULL);
+    } else {
+        s_gles2.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA,
+                             GL_UNSIGNED_BYTE, NULL);
+    }
+    const EGLint attrs[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+    return s_egl.eglCreateImageKHR(display, s_egl.eglGetCurrentContext(), EGL_GL_TEXTURE_2D_KHR,
+                                   (EGLClientBuffer)(uintptr_t)tex, attrs);
+}
+
 static EGLImageKHR nbBackTexture(EGLDisplay display, GLuint tex, int width, int height,
                                  uint32_t format, AHardwareBuffer** out) {
+    if (!nbNativeBufferImages(display)) {
+        *out = NULL;
+        return nbBackTextureGl(display, tex, width, height, format);
+    }
     AHardwareBuffer_Desc desc = {};
     desc.width = width;
     desc.height = height;

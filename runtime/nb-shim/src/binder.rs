@@ -439,7 +439,23 @@ fn open_locked(c: usize, flags: u32) -> isize {
         F_DUPFD
     };
     // SAFETY: duplicating a descriptor this module owns.
-    unsafe { sys!(nr::FCNTL64, EVENT_FD[c].load(Relaxed), cmd, 0) }
+    let fd = unsafe { sys!(nr::FCNTL64, EVENT_FD[c].load(Relaxed), cmd, 0) };
+    // O_NONBLOCK makes reads with nothing to deliver fail with EAGAIN (card
+    // B10). The flag belongs to the open file, which all of the process's
+    // descriptors of this context share, as `fcntl(F_SETFL)` on any of them.
+    const F_GETFL: usize = 3;
+    const F_SETFL: usize = 4;
+    const O_NONBLOCK: u32 = 0o4000;
+    if fd >= 0 && flags & O_NONBLOCK != 0 {
+        // SAFETY: fcntl on the descriptor just made.
+        unsafe {
+            let fl = sys!(nr::FCNTL64, fd, F_GETFL);
+            if fl >= 0 {
+                sys!(nr::FCNTL64, fd, F_SETFL, fl as usize | O_NONBLOCK as usize);
+            }
+        }
+    }
+    fd
 }
 
 /// A trapped `close`. Closing a binder descriptor wakes every thread of
@@ -587,7 +603,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
     };
     match cmd {
         // SAFETY: the guest passed a `struct binder_write_read *`.
-        BINDER_WRITE_READ => unsafe { write_read(c, sock, req, a[2] as *mut u64) },
+        BINDER_WRITE_READ => unsafe { write_read(c, sock, req, a[2] as *mut u64, a[0]) },
         // Protocol 7: the same fields, 32 bits each. The broker reads and
         // writes the commands in protocol 7 too (its `narrow` mode).
         BINDER_WRITE_READ_32 => {
@@ -600,7 +616,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
             let mut wide: [u64; 6] =
                 core::array::from_fn(|i| unsafe { p.add(i).read_unaligned() } as u64);
             // SAFETY: `wide` is a binder_write_read of six u64 values.
-            let r = unsafe { write_read(c, sock, req, wide.as_mut_ptr()) };
+            let r = unsafe { write_read(c, sock, req, wide.as_mut_ptr(), a[0]) };
             // SAFETY: as above.
             unsafe {
                 p.add(1).write_unaligned(wide[1] as u32);
@@ -681,16 +697,27 @@ fn send_fds(sock: i32, mut req: Req, wanted: &[u8]) {
 ///
 /// # Safety
 /// `bwr` points to the guest's `struct binder_write_read` (six `u64`).
-unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64) -> isize {
+unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64, gfd: usize) -> isize {
     if bwr.is_null() {
         return -(EFAULT as isize);
     }
+    // The guest's descriptor in non-blocking mode: a read with nothing to
+    // deliver fails with EAGAIN instead of waiting (card B10).
+    const F_GETFL: usize = 3;
+    const O_NONBLOCK: isize = 0o4000;
+    // SAFETY: fcntl on the guest's own descriptor reads its flags.
+    let fl = unsafe { sys!(nr::FCNTL64, gfd, F_GETFL) };
+    let nonblock = fl >= 0 && fl & O_NONBLOCK != 0;
     // SAFETY: caller contract.
     let f = |i: usize| unsafe { bwr.add(i).read_unaligned() };
     // write_size, write_consumed, write_buffer, read_size, read_consumed, read_buffer
     let (rsize, rconsumed, rbuf) = (f(3), f(4), f(5));
     let (wsize, wconsumed, wbuf) = (f(0), f(1), f(2));
-    req.op = OP_WR;
+    req.op = if nonblock {
+        OP_WR | OP_FLAG_NONBLOCK
+    } else {
+        OP_WR
+    };
     req.a = [f(2), f(0), f(1), rsize, rconsumed];
     let r = send(sock, &req);
     if r < 0 {

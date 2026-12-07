@@ -62,6 +62,10 @@ pub const OP_MAP: u32 = 2;
 /// `BINDER_WRITE_READ`.
 /// `a = [write_buffer, write_size, write_consumed, read_size, read_consumed]`.
 pub const OP_WR: u32 = 3;
+/// Or'ed into `OP_WR`: the guest's descriptor has `O_NONBLOCK` (card B10).
+/// A read that would wait is answered at once with `-EAGAIN`, after the
+/// write part, as the driver does.
+pub const OP_FLAG_NONBLOCK: u32 = 1 << 16;
 /// A signal interrupted the wait for the answer to `OP_WR`. Not answered
 /// itself: the pending `OP_WR` is answered with `-EINTR` unless its real
 /// answer is already on the way.

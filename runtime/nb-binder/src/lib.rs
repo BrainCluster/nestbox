@@ -494,6 +494,13 @@ impl<F> Binder<F> {
     /// The thread was interrupted by a signal while waiting in a read.
     /// Produces an `EINTR` completion unless the read already completed.
     pub fn cancel(&mut self, p: ProcId, tid: i32) {
+        self.cancel_with(p, tid, -EINTR);
+    }
+
+    /// Ends the read the thread waits in with `status`, if it waits:
+    /// `-EINTR` for a signal, `-EAGAIN` for a non-blocking descriptor
+    /// (card B10).
+    pub fn cancel_with(&mut self, p: ProcId, tid: i32, status: i32) {
         let Some(th) = self.procs.get_mut(&p).and_then(|x| x.threads.get_mut(&tid)) else {
             return;
         };
@@ -504,7 +511,7 @@ impl<F> Binder<F> {
             self.out.push(Completion {
                 proc: p,
                 tid,
-                status: -EINTR,
+                status,
                 write_consumed: pend.write_consumed,
                 data: Vec::new(),
                 fds: Vec::new(),

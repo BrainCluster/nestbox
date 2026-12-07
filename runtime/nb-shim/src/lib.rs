@@ -19,6 +19,8 @@ pub mod binder;
 #[cfg(target_os = "android")]
 pub mod boot;
 #[cfg(target_os = "android")]
+pub mod brk;
+#[cfg(target_os = "android")]
 pub mod dev;
 #[cfg(target_os = "android")]
 pub mod ebpf;

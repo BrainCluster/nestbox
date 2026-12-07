@@ -3,6 +3,7 @@ package org.nestbox.app
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import android.util.Log
 import android.view.Surface
 import java.io.File
@@ -16,6 +17,10 @@ import kotlin.concurrent.thread
  * It lives in the app's process for as long as the process does. The
  * supervisor sends it one descriptor per guest GL connection over the
  * container's `gl` socket (docs/specs/display-input.md section 9).
+ *
+ * It runs on the phone's OpenGL ES or, where the GPU cannot run it, on
+ * SwiftShader's, which draws with the CPU (card G15, renderer/README.md).
+ * One of them for the whole process: the first start decides.
  */
 object Renderer {
     private const val TAG = "NestboxGL"
@@ -36,6 +41,14 @@ object Renderer {
         surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int,
     ): Boolean
     private external fun nativeRepaint()
+    private external fun nativeShot(path: String): Boolean
+
+    /**
+     * Writes the next frame the guest posts to [file] (card G11): width,
+     * height and row direction as three little-endian int32, then RGBA
+     * rows. For the test driver; false if no frame came within 5 s.
+     */
+    fun shot(file: File): Boolean = started && nativeShot(file.path)
     private external fun nativeSetFrameCounter(fd: Int, trailerOffset: Int): Boolean
 
     /**
@@ -71,15 +84,31 @@ object Renderer {
         }
     }
 
+    /** True once started on SwiftShader rather than the phone's GPU. */
+    @Volatile
+    var onCpu = false
+        private set
+
     /**
      * Loads and starts the renderer, for a guest screen of [width] x
      * [height]. Called before each guest starts: the renderer outlives a
      * guest, and the next one may have another screen size. False if this
      * phone cannot run it.
+     *
+     * With [cpu] it loads SwiftShader's libraries from [libDir] instead of
+     * the phone's; a renderer already running keeps what it runs on.
      */
     @Synchronized
-    fun start(width: Int, height: Int): Boolean {
+    fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = ""): Boolean {
         if (started) return nativeStart(width, height)
+        if (cpu) {
+            // Read by the renderer's dispatch tables when they load
+            // (libOpenGLESDispatch); SwiftShader's EGL finds its GLES
+            // libraries next to itself.
+            Os.setenv("ANDROID_EGL_LIB", "$libDir/libEGL_swiftshader.so", true)
+            Os.setenv("ANDROID_GLESv2_LIB", "$libDir/libGLESv2_swiftshader.so", true)
+            Os.setenv("ANDROID_GLESv1_LIB", "$libDir/libGLESv1_CM_swiftshader.so", true)
+        }
         started = try {
             System.loadLibrary("nbrender")
             nativeStart(width, height)
@@ -87,6 +116,7 @@ object Renderer {
             Log.e(TAG, "renderer library missing", e)
             false
         }
+        if (started) onCpu = cpu
         return started
     }
 

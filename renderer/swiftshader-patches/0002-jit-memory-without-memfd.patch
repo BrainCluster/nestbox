@@ -1,0 +1,17 @@
+NDK builds map JIT code from a memfd, which an app may not execute
+(SELinux: no execute on its tmpfs files). Plain anonymous memory, as in
+platform builds.
+
+diff --git a/src/Reactor/ExecutableMemory.cpp b/src/Reactor/ExecutableMemory.cpp
+index 2ffb9041..9220adc8 100644
+--- a/src/Reactor/ExecutableMemory.cpp
++++ b/src/Reactor/ExecutableMemory.cpp
+@@ -136,7 +136,7 @@ int permissionsToMmapProt(int permissions)
+ #endif  // !defined(_WIN32) && !defined(__Fuchsia__)
+ 
+ #if defined(__linux__) && defined(REACTOR_ANONYMOUS_MMAP_NAME)
+-#	if !defined(__ANDROID__) || defined(ANDROID_HOST_BUILD) || defined(ANDROID_NDK_BUILD)
++#	if !defined(__ANDROID__) || defined(ANDROID_HOST_BUILD)
+ // Create a file descriptor for anonymous memory with the given
+ // name. Returns -1 on failure.
+ // TODO: remove once libc wrapper exists.

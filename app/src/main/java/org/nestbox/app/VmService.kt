@@ -35,6 +35,9 @@ class VmService : Service() {
         const val ACTION_START = "org.nestbox.app.START"
         const val ACTION_STOP = "org.nestbox.app.STOP"
 
+        /** Debuggable builds: the renderer's next frame to `renderer-shot.raw` in the container (card G11). */
+        const val ACTION_SHOT = "org.nestbox.app.SHOT"
+
         /** Internal: a job (VmJobs) started; go to the foreground for it. */
         private const val ACTION_JOB = "org.nestbox.app.JOB"
 
@@ -202,6 +205,17 @@ class VmService : Service() {
             stopGuest()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_SHOT) {
+            val id = intent.getStringExtra(EXTRA_CONTAINER) ?: Vm.DEFAULT_CONTAINER
+            if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                val out = File(Vm.containerDir(this, id), "renderer-shot.raw")
+                thread(name = "nb-shot") {
+                    out.delete()
+                    Log.i(Vm.TAG, "renderer screenshot: ${Renderer.shot(out)}")
+                }
+            }
+            return START_NOT_STICKY
+        }
         val id = intent?.getStringExtra(EXTRA_CONTAINER) ?: Vm.DEFAULT_CONTAINER
         val gpu = intent?.getBooleanExtra(EXTRA_GPU, true) ?: true
         val fromBinder = intent?.getBooleanExtra(EXTRA_FROM_BINDER, false) ?: false
@@ -351,10 +365,25 @@ class VmService : Service() {
         }
         val log = File(dir, "log").apply { mkdirs() }
         // The renderer has to be up before the guest's surfaceflinger asks
-        // for it. If this phone cannot run it, the guest renders in software.
-        val gpu = s.gpu && Renderer.start(s.width, s.height)
-        if (gpu != s.gpu) synchronized(lock) { machine.renderInSoftware() }
-        Log.i(Vm.TAG, "starting guest $id, rendering with ${if (gpu) "the GPU" else "software"}")
+        // for it. On the phone's GPU if the setting allows it and the GPU can
+        // run it; else on the CPU through SwiftShader (card G15), which
+        // Android 8 and later need: their surfaceflinger requires OpenGL
+        // ES 2, which the guest's own software renderer does not have. Older
+        // guests without the GPU draw into the framebuffer themselves.
+        val libDir = applicationInfo.nativeLibraryDir
+        val api = Library.containerApi(dir)
+        val wantCpu = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            File(dir, "renderer-cpu").exists()
+        val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
+        val rendered = onGpu ||
+            ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
+        if (!onGpu) synchronized(lock) { machine.renderInSoftware() }
+        Log.i(
+            Vm.TAG,
+            "starting guest $id, rendering with " +
+                if (onGpu) "the GPU" else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
+        )
+        val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"

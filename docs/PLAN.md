@@ -212,6 +212,7 @@ user-initiated ROM download with checksum and signature verification.
 | Runtime (supervisor, broker, loader, shim) | Rust stable, `cargo-ndk`; `no_std` for loader and shim | Memory safety in signal-handler and IPC code; broker logic testable off-device |
 | Rust crates | `linux-raw-sys`, `zerocopy`, `jni`, `zstd`, `tar`, `sha2`, `minisign-verify` | Small, audited, no async runtime needed |
 | Renderer | C++17, gfxstream, NDK CMake | Reuse of the emulator's decoder |
+| Renderer on the CPU | SwiftShader's OpenGL ES (2021, LLVM 10 JIT), NDK CMake; added 2026-12-07 (card G15, renderer/README.md) | Android 8 and later need OpenGL ES 2 to draw; phones whose GPU cannot run the renderer, and guests with GPU rendering off, get it from the CPU |
 | Guest patches and HALs | C/C++ in AOSP trees, kept as patch series per version | Must match AOSP build system |
 | Tooling | Python 3 `tools/nb.py` (build, push, run on-device tests over adb) | Already on the build machine, portable |
 | ROM builds | Docker images per Android version on Linux | Old releases need old Ubuntu and JDK |

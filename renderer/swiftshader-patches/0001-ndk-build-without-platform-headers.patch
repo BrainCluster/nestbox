@@ -1,0 +1,19 @@
+NDK builds of the EGL library: FrameBufferAndroid.hpp includes a platform
+header (cutils/native_handle.h) for a type the NDK path never uses.
+
+diff --git a/src/Main/FrameBufferAndroid.hpp b/src/Main/FrameBufferAndroid.hpp
+index 1b76d2d0..3a32b892 100644
+--- a/src/Main/FrameBufferAndroid.hpp
++++ b/src/Main/FrameBufferAndroid.hpp
+@@ -15,7 +15,11 @@
+ #ifndef sw_FrameBufferAndroid_hpp
+ #define sw_FrameBufferAndroid_hpp
+ 
++#ifdef ANDROID_NDK_BUILD
++typedef const void *buffer_handle_t;  // not used in NDK builds
++#else
+ #include <cutils/native_handle.h>
++#endif
+ 
+ #include "Main/FrameBuffer.hpp"
+ #include "Common/Debug.hpp"

@@ -632,6 +632,23 @@ fn an_interrupted_read_is_cancelled_once() {
 }
 
 #[test]
+fn a_non_blocking_read_without_work_fails_at_once() {
+    // The broker ends a non-blocking read that would wait (card B10); the
+    // write part stays done and the thread can wait again afterwards.
+    const EAGAIN: i32 = 11;
+    let mut w = World::new();
+    let _sm = with_manager(&mut w);
+    let p = w.proc(2);
+    w.enter(p, 20);
+    w.b.cancel_with(p, 20, -EAGAIN);
+    let r = w.done();
+    assert_eq!((only(&r).0, only(&r).1, only(&r).2), (p, 20, -EAGAIN));
+    w.b.cancel_with(p, 20, -EAGAIN);
+    assert!(w.done().is_empty());
+    assert!(w.wr(p, 20, &[]).is_empty());
+}
+
+#[test]
 fn closing_the_descriptor_wakes_every_waiting_thread() {
     let mut w = World::new();
     let sm = with_manager(&mut w);

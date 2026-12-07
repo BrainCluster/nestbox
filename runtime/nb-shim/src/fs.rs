@@ -370,9 +370,110 @@ fn store_unref(store: &HostPath) {
     }
 }
 
+/// The open file a `linkat` names as its source, if it names one: `""`
+/// with `AT_EMPTY_PATH`, or `/proc/self/fd/<n>`.
+///
+/// # Safety
+/// `op` must be NULL or a guest string pointer.
+unsafe fn link_source_fd(od: i32, op: *const u8, flags: u32) -> Option<i32> {
+    // SAFETY: forwarded; unreadable memory is reported, not read.
+    let s = unsafe { guest_str(op) }.ok()?;
+    if s.is_empty() {
+        return (flags & AT_EMPTY_PATH != 0).then_some(od);
+    }
+    let digits = s.strip_prefix(b"/proc/self/fd/")?;
+    if digits.is_empty() || digits.len() > 9 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(digits.iter().fold(0i32, |v, &d| v * 10 + (d - b'0') as i32))
+}
+
+/// `linkat` from an open file (card C9): the way to give an `O_TMPFILE` a
+/// name, as Android 9's `tombstoned` does with every tombstone. An app may
+/// not make hard links, so the new name gets a copy of the contents and of
+/// the guest owner and mode. Writes through the descriptor after the call
+/// do not reach the copy; the pattern writes first and links last.
+fn link_open_file(fd: i32, h2: &HostPath) -> R {
+    if real_stat_mode(h2, true).is_ok() {
+        return Err(err(EEXIST));
+    }
+    let mut path = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0";
+    let mut d = [0u8; 20];
+    let digits = fmt_dec(fd.max(0) as u64, &mut d);
+    path[14..14 + digits.len()].copy_from_slice(digits);
+    // A descriptor of its own to read from: the guest's may be write-only.
+    // SAFETY: valid NUL-terminated path.
+    let src = unsafe { sys!(nr::OPENAT, AT_FDCWD, path.as_ptr(), O_RDONLY | O_CLOEXEC, 0) };
+    if src < 0 {
+        return Err(src);
+    }
+    let src = src as i32;
+    let m = meta_get(&Target::Fd(src)).unwrap_or_else(|| new_meta(0o600));
+    // SAFETY: valid host path.
+    let dst = unsafe {
+        sys!(
+            nr::OPENAT,
+            AT_FDCWD,
+            h2.ptr(),
+            O_CREAT | O_EXCL | 1 /* O_WRONLY */ | O_CLOEXEC,
+            nb_abi::real_mode(m.mode, false) as u32
+        )
+    };
+    if dst < 0 {
+        // SAFETY: our descriptor.
+        unsafe { sys!(nr::CLOSE, src) };
+        return Err(dst);
+    }
+    let dst = dst as i32;
+    let mut buf = [0u8; 16384];
+    let mut r = 0;
+    loop {
+        // SAFETY: our descriptors and buffer.
+        let n = unsafe { sys!(nr::READ, src, buf.as_mut_ptr(), buf.len()) };
+        if n <= 0 {
+            r = n.min(0);
+            break;
+        }
+        let mut off = 0;
+        while off < n as usize {
+            // SAFETY: as above.
+            let w = unsafe { sys!(nr::WRITE, dst, buf.as_ptr().add(off), n as usize - off) };
+            if w <= 0 {
+                r = if w < 0 { w } else { err(EIO) };
+                break;
+            }
+            off += w as usize;
+        }
+        if r < 0 {
+            break;
+        }
+    }
+    let mut m = m;
+    m.nlink = 0;
+    meta_set(&Target::Fd(dst), &m);
+    // SAFETY: our descriptors.
+    unsafe {
+        sys!(nr::CLOSE, src);
+        sys!(nr::CLOSE, dst);
+    }
+    if r < 0 {
+        // SAFETY: valid host path; the half-written copy goes away.
+        unsafe { sys!(nr::UNLINKAT, AT_FDCWD, h2.ptr(), 0) };
+        return Err(r);
+    }
+    Ok(0)
+}
+
 /// # Safety
 /// Guest pointers must be valid per the syscall's contract.
-pub unsafe fn linkat(od: i32, op: *const u8, nd: i32, np: *const u8, _flags: u32) -> R {
+pub unsafe fn linkat(od: i32, op: *const u8, nd: i32, np: *const u8, flags: u32) -> R {
+    // SAFETY: forwarded.
+    if let Some(fd) = unsafe { link_source_fd(od, op, flags) } {
+        let (mut h2, mut g) = (HostPath::new(), GuestPath::new());
+        // SAFETY: forwarded.
+        unsafe { xlate(nd, np, &mut h2, &mut g)? };
+        return link_open_file(fd, &h2);
+    }
     let (mut h1, mut h2, mut g) = (HostPath::new(), HostPath::new(), GuestPath::new());
     // SAFETY: forwarded.
     unsafe {

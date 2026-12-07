@@ -204,6 +204,11 @@ def build_runtime() -> None:
         for name, path in built_programs(abi).items():
             shutil.copyfile(path, JNILIBS / lib_name(name, abi))
     shutil.copyfile(build_a32(), JNILIBS / "libnb_a32.so")
+    for lib in build_swiftshader():
+        # SwiftShader's EGL on Android looks for its OpenGL ES 1 library as
+        # libGLESv1_CM_swiftshader.so; CMake names it libGLES_CM_swiftshader.so.
+        name = lib.name.removesuffix(".stripped").replace("libGLES_CM_", "libGLESv1_CM_")
+        shutil.copyfile(lib, JNILIBS / name)
     print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
 
 
@@ -249,6 +254,59 @@ def build_a32() -> Path:
     stripped = out / "nb-a32.stripped"
     run([str(strip), "-o", str(stripped), str(out / "nb-a32")], cwd=ROOT)
     return stripped
+
+
+# SwiftShader (card G15, renderer/README.md): the CPU's OpenGL ES for the
+# renderer when the phone's GPU cannot run it, and for Android 8 and later,
+# whose surfaceflinger needs OpenGL ES 2, when the virtual phone renders in
+# software. The last version with its OpenGL ES 1 and 2 libraries (March
+# 2021; it removed them in April 2021). Its JIT is LLVM 10, which has arm64.
+SWIFTSHADER_URL = "https://swiftshader.googlesource.com/SwiftShader"
+SWIFTSHADER_COMMIT = "4c0f888d7ef87a06dc7e6f01c3a9341aa8a826bf"
+SWIFTSHADER_LIBS = ("libEGL_swiftshader.so", "libGLESv2_swiftshader.so", "libGLES_CM_swiftshader.so")
+
+
+def build_swiftshader() -> list[Path]:
+    """SwiftShader's EGL and OpenGL ES libraries for arm64, built with the
+    SDK's CMake and the NDK from the pinned commit plus Nestbox's patches
+    (renderer/swiftshader-patches), stripped. The first build takes a while
+    (LLVM); later ones are incremental."""
+    src = ROOT / "build" / "ext" / "swiftshader"
+    if not (src / "CMakeLists.txt").exists():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "-q", "--filter=blob:none", "--no-checkout", SWIFTSHADER_URL, str(src)], cwd=ROOT)
+    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != SWIFTSHADER_COMMIT:
+        run(["git", "-C", str(src), "-c", "advice.detachedHead=false", "checkout", "-q", "-f", SWIFTSHADER_COMMIT],
+            cwd=ROOT)
+    for patch in sorted((ROOT / "renderer" / "swiftshader-patches").glob("*.patch")):
+        if subprocess.run(["git", "-C", str(src), "apply", "--reverse", "--check", str(patch)],
+                          capture_output=True).returncode != 0:
+            run(["git", "-C", str(src), "apply", str(patch)], cwd=ROOT)
+    exe = ".exe" if os.name == "nt" else ""
+    cmake_bin = sdk_root() / "cmake" / "3.31.6" / "bin"
+    ndk = ndk_root()
+    out = ROOT / "build" / "ss-arm64"
+    prefix_map = f"-ffile-prefix-map={ROOT}=/nestbox"
+    if not (out / "build.ninja").exists():
+        run([str(cmake_bin / f"cmake{exe}"), "-S", str(src), "-B", str(out), "-G", "Ninja",
+             f"-DCMAKE_MAKE_PROGRAM={cmake_bin / f'ninja{exe}'}",
+             f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build' / 'cmake' / 'android.toolchain.cmake'}",
+             "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-29", "-DCMAKE_BUILD_TYPE=Release",
+             f"-DCMAKE_CXX_FLAGS={prefix_map}", f"-DCMAKE_C_FLAGS={prefix_map}",
+             "-DCMAKE_SHARED_LINKER_FLAGS=-landroid -llog",
+             "-DSWIFTSHADER_BUILD_VULKAN=OFF", "-DSWIFTSHADER_BUILD_TESTS=OFF", "-DSWIFTSHADER_BUILD_PVR=OFF",
+             "-DSWIFTSHADER_WARNINGS_AS_ERRORS=OFF", "-DREACTOR_BACKEND=LLVM"], cwd=ROOT)
+    run([str(cmake_bin / f"cmake{exe}"), "--build", str(out), "--target", "libEGL", "libGLESv2", "libGLES_CM"],
+        cwd=ROOT)
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    strip = ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"llvm-strip{exe}"
+    libs = []
+    for name in SWIFTSHADER_LIBS:
+        stripped = out / f"{name}.stripped"
+        run([str(strip), "-o", str(stripped), str(out / name)], cwd=ROOT)
+        libs.append(stripped)
+    return libs
 
 
 def gradlew() -> str:
@@ -630,7 +688,31 @@ def set_translate32(pkg: str, on: bool) -> None:
     sh(f"run-as {pkg} sh -c 'cat > {path}.tmp && mv {path}.tmp {path}' < {tmp}; rm -f {tmp}")
 
 
-def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False, translate32: bool = False) -> None:
+def ensure_renderer(pkg: str, cpu: bool) -> None:
+    """The container's renderer switch (`renderer-cpu`, card G15) set as
+    asked, and the app's :vm process ended if its renderer runs on the
+    other one: the renderer keeps what it started on for the life of the
+    process, and another container's boot may have chosen it. What it
+    started on is in its log line "rendering with ..."."""
+    sh(f"run-as {pkg} {'touch' if cpu else 'rm -f'} files/{CONTAINER}/renderer-cpu", check=False)
+    pid = sh(f"pidof {pkg}:vm", check=False).strip()
+    if not pid.isdigit():
+        return
+    now = ""
+    for line in adb("logcat", "-d", "--pid", pid, "-s", "Nestbox:I", check=False).splitlines():
+        if "rendering with the GPU" in line:
+            now = "gpu"
+        elif "rendering with the CPU" in line:
+            now = "cpu"
+    if now != ("cpu" if cpu else "gpu"):
+        vm_service(pkg, "STOP", check=False)
+        time.sleep(2)
+        sh(f"run-as {pkg} sh -c 'kill {pid} 2>/dev/null'", check=False)
+        time.sleep(1)
+
+
+def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False, translate32: bool = False,
+                cpu: bool = False) -> None:
     """Boots the guest's init under a supervisor inside the app's foreground
     service and gives it `seconds` to come up.
 
@@ -640,6 +722,7 @@ def guest_start(pkg: str, flags: list[str], seconds: int, gpu: bool = False, tra
     guest_stop(pkg)
     sh(f"run-as {pkg} rm -f files/{CONTAINER}/log/kmsg.log", check=False)
     if gpu:
+        ensure_renderer(pkg, cpu)
         set_translate32(pkg, translate32)
         vm_service(pkg, "START")
         time.sleep(seconds)
@@ -709,7 +792,8 @@ def cmd_guest_cprog(args) -> int:
         die(f"no such program: {src}")
     out = ROOT / "build" / "guest-cprog"
     out.mkdir(parents=True, exist_ok=True)
-    run([str(clang), "--target=aarch64-linux-android29", "-O2", "-static", "-Wall",
+    target = ["--target=armv7a-linux-androideabi29", "-mthumb"] if args.arm32 else ["--target=aarch64-linux-android29"]
+    run([str(clang), *target, "-O2", "-static", "-Wall",
          "-o", str(out / args.name), str(src)], cwd=ROOT)
     pkg = pkg_name(None)
     push_guest_file(pkg, out / args.name, f"/data/{args.name}")
@@ -761,6 +845,61 @@ def guest_frame() -> bytes:
     return raw[start:start + size]
 
 
+def screen_rgbx() -> bytes:
+    """What the running guest shows, as RGBX bytes; sets FB_W and FB_H.
+    In software mode from surfaceflinger's framebuffer (guest_frame); in GPU
+    mode the picture is in the app's GPU memory, so from the guest's own
+    screencap, which surfaceflinger renders and reads back through the
+    renderer (card G11)."""
+    global FB_W, FB_H
+    gpu = "gl" in sh(f"run-as {pkg_name(None)} ls files/{CONTAINER}/run", check=False).split()
+    if not gpu:
+        return guest_frame()
+    frame, w, h = renderer_shot()
+    if not frame:
+        frame, w, h = guest_screencap()
+    if frame:
+        FB_W, FB_H = w, h
+    return frame
+
+
+def renderer_shot() -> tuple[bytes, int, int]:
+    """The frame the guest posts next, read back by the app's renderer (the
+    VmService's SHOT action, debuggable builds): RGBX bytes, width, height;
+    (b"", 0, 0) if none came. Unlike the guest's screencap it works where
+    the guest's gralloc cannot read a buffer back (Android 9 and later)."""
+    pkg = pkg_name(None)
+    path = f"files/{CONTAINER}/renderer-shot.raw"
+    sh(f"run-as {pkg} rm -f {path}", check=False)
+    vm_service(pkg, "SHOT", check=False)
+    deadline = time.time() + 10
+    size = 0
+    while time.time() < deadline:
+        out = sh(f"run-as {pkg} stat -c %s {path} 2>/dev/null", check=False).strip()
+        if out.isdigit() and int(out) > 12 and int(out) == size:
+            break
+        size = int(out) if out.isdigit() else 0
+        time.sleep(0.5)
+    else:
+        return b"", 0, 0
+    tmp = f"{DEVICE_TMP}/shot.raw"
+    sh(f"run-as {pkg} cat {path} > {tmp}", check=False)
+    local = ROOT / "build" / "shot.raw"
+    local.unlink(missing_ok=True)
+    adb("pull", tmp, str(local), check=False)
+    if not local.exists():
+        return b"", 0, 0
+    raw = local.read_bytes()
+    local.unlink()
+    # The third word is the emulator's row direction (-1); a guest color
+    # buffer holds the screen top row first, as the rows come here.
+    w, h, _ydir = struct.unpack_from("<iii", raw)
+    body = raw[12:12 + w * h * 4]
+    if w <= 0 or h <= 0 or len(body) != w * h * 4:
+        return b"", 0, 0
+    return body, w, h
+
+
 def write_png(path: Path, rgbx: bytes) -> None:
     rgb = bytearray(FB_W * FB_H * 3)
     for c in range(3):
@@ -778,9 +917,9 @@ def write_png(path: Path, rgbx: bytes) -> None:
 
 def cmd_guest_screenshot(args) -> int:
     """Saves what the guest currently shows as a PNG on the PC."""
-    frame = guest_frame()
+    frame = screen_rgbx()
     if not frame:
-        die("no framebuffer found: is the guest running, and does adb have root?")
+        die("no picture: is the guest running (software mode also needs adb root)?")
     out = Path(args.out)
     write_png(out, frame)
     colours = len(set(frame[i:i + 3] for i in range(0, len(frame), 4 * 251)))
@@ -870,11 +1009,17 @@ def cmd_guest_uitest(args) -> int:
     check("the Back key returns", wait_focus("settings/.Settings "))
 
     # Frames while a list scrolls: flips counted during two long swipes.
+    # Gestures are given for 720x1280 and scaled to the guest's screen.
+    dw, dh, _ = guest_display()
+    def sx(x: int) -> int:
+        return x * dw // 720
+    def sy(y: int) -> int:
+        return y * dh // 1280
     pkg = pkg_name(None)
     before = app_exec("libnb_run.so", ["fbinfo", CONTAINER], 30, tag="fps", service=True)[0]
     start = time.time()
-    guest_input("swipe", 360, 1100, 360, 300, 1500)
-    guest_input("swipe", 360, 300, 360, 1100, 1500)
+    guest_input("swipe", sx(360), sy(1100), sx(360), sy(300), 1500)
+    guest_input("swipe", sx(360), sy(300), sx(360), sy(1100), 1500)
     elapsed = time.time() - start
     after = app_exec("libnb_run.so", ["fbinfo", CONTAINER], 30, tag="fps", service=True)[0]
     m0, m1 = re.search(r"frames (\d+)", before), re.search(r"frames (\d+)", after)
@@ -886,21 +1031,18 @@ def cmd_guest_uitest(args) -> int:
 
     guest_input("key", 172)
     check("the Home key shows the launcher", wait_focus("launcher3"))
-    guest_input("swipe", 360, 1180, 360, 300, 300)
+    guest_input("swipe", sx(360), sy(1180), sx(360), sy(300), 300)
     time.sleep(1)
-    gpu = "gl" in sh(f"run-as {pkg_name(None)} ls files/{CONTAINER}/run", check=False).split()
-    frame = b"" if gpu else guest_frame()
-    if gpu:
-        # The picture is in GPU memory in the app, not in the framebuffer.
-        print("# GPU mode: drawer check skipped (no screenshot in this mode yet)")
-    elif frame:
-        # The app drawer is a light page; the home screen a dark wallpaper.
-        sample = frame[0:len(frame):4 * 997]
-        light = sum(1 for b in sample if b > 200) / max(1, len(sample))
-        print(f"# {light:.0%} of sampled pixels are light")
-        check("a swipe up from the dock opens the app drawer", light > 0.6)
+    frame = screen_rgbx()
+    if frame:
+        # The app drawer is a near-white page; the home screen a wallpaper
+        # (light or dark, but coloured).
+        px = [frame[i:i + 3] for i in range(0, len(frame) - 3, 4 * 997)]
+        white = sum(1 for c in px if min(c) > 225) / max(1, len(px))
+        print(f"# {white:.0%} of sampled pixels are near white")
+        check("a swipe up from the dock opens the app drawer", white > 0.6)
     else:
-        print("# no framebuffer access (needs adb root): drawer check skipped")
+        print("# no screenshot (software mode needs adb root): drawer check skipped")
     guest_input("key", 172)
     check("Home closes the drawer", wait_focus("launcher3"))
     print(f"1..{len(results)}")
@@ -941,14 +1083,10 @@ def cmd_guest_displaytest(args) -> int:
     axes = guest_sh("dumpsys input | grep -A2 'Raw Touch Axes' | head -3")
     check("the touch screen spans the display",
           f"X: min=0, max={w - 1}," in axes and f"Y: min=0, max={h - 1}," in axes, axes)
-    gpu = "gl" in sh(f"run-as {pkg_name(None)} ls files/{CONTAINER}/run", check=False).split()
-    if gpu:
-        print("# GPU mode: framebuffer check skipped")
-    else:
-        frame = guest_frame()
-        colours = len(set(frame[i:i + 3] for i in range(0, len(frame), 4 * 251))) if frame else 0
-        check("the framebuffer holds a picture of that size", len(frame) == w * h * 4 and colours > 1,
-              f"{len(frame)} bytes, {colours} colours")
+    frame = screen_rgbx()
+    colours = len(set(frame[i:i + 3] for i in range(0, len(frame), 4 * 251))) if frame else 0
+    check("the screen holds a picture of that size", len(frame) == w * h * 4 and colours > 1,
+          f"{len(frame)} bytes, {colours} colours")
 
     # A tap where uiautomator says the "Display" row of Settings is.
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
@@ -1585,7 +1723,12 @@ def cmd_guest_boot(args) -> int:
         sh(f"run-as {pkg} touch {trace}")
     else:
         sh(f"run-as {pkg} rm -f {trace}", check=False)
-    guest_start(pkg, flags, args.seconds, gpu=args.gpu, translate32=args.translate32)
+    # The renderer on the CPU (SwiftShader, card G15) instead of the GPU. The
+    # renderer keeps what it started on for the life of the app's :vm
+    # process, so that process is ended when the choice changes.
+    if args.cpu_renderer and not args.gpu:
+        die("--cpu-renderer goes with --gpu")
+    guest_start(pkg, flags, args.seconds, gpu=args.gpu, translate32=args.translate32, cpu=args.cpu_renderer)
     print("--- guest processes")
     # Translated processes (card Y8) run as libnb_a32.so with the loader as its first argument.
     print(root("ps -A -o PID,PPID,S,ARGS | grep libnb_loader | grep -v grep | "
@@ -2349,6 +2492,22 @@ def cmd_licences(_args) -> int:
         "licence": "Apache-2.0", "origin": "C++, renderer/emugl",
         "texts": [add_text(apache)],
     }]
+    # SwiftShader (card G15) and the LLVM it contains: SwiftShader's text
+    # from the pinned checkout that `nb.py build` makes; LLVM's copy there
+    # has no licence file, so LLVM 10's is kept in tools/licences.
+    extra = ROOT / "tools" / "licences"
+    ss = ROOT / "build" / "ext" / "swiftshader"
+    if not (ss / "LICENSE.txt").exists():
+        die("SwiftShader's source is missing: run nb.py build first")
+    components += [{
+        "name": "SwiftShader", "version": SWIFTSHADER_COMMIT[:12],
+        "licence": "Apache-2.0", "origin": "C++, OpenGL ES on the CPU (renderer)",
+        "texts": [add_text(ss / "LICENSE.txt")],
+    }, {
+        "name": "LLVM (in SwiftShader)", "version": "10.0",
+        "licence": "Apache-2.0 WITH LLVM-exception", "origin": "C++, SwiftShader's JIT",
+        "texts": [add_text(extra / "LLVM-10.0.LICENSE.TXT")],
+    }]
     for c in rust:
         components.append({k: c[k] for k in ("name", "version", "licence", "origin")}
                           | {"texts": [add_text(f) for f in c["files"]]})
@@ -2797,6 +2956,7 @@ def main() -> int:
     gcp = gsub.add_parser("cprog", help="build tools/guest/<name>.c and run it in the guest")
     gcp.add_argument("name")
     gcp.add_argument("--timeout", type=int, default=60)
+    gcp.add_argument("--arm32", action="store_true", help="build it for 32-bit ARM")
     gcp.set_defaults(fn=cmd_guest_cprog)
     gb = gsub.add_parser("boot")
     gb.add_argument("--seconds", type=int, default=10)
@@ -2805,6 +2965,8 @@ def main() -> int:
     gb.add_argument("--trace", action="store_true")
     gb.add_argument("--out", type=int, default=3000, help="characters of runner output to show")
     gb.add_argument("--trace-binder", action="store_true", help="log every binder transaction")
+    gb.add_argument("--cpu-renderer", action="store_true",
+                    help="with --gpu: the renderer draws with SwiftShader on the CPU (card G15)")
     gb.add_argument("--keep", action="store_true", help="leave the guest running")
     gb.add_argument("--gpu", action="store_true",
                     help="start through the app's VmService with GPU rendering (needs adb root)")

@@ -61,6 +61,63 @@ Why the string changes matter (each cost a debugging session):
   renderer's `stdout`/`stderr` to logcat (tag `NestboxGL`).
 - `NativeSubWindow_android.cpp`: the "sub-window" is the app's `Surface`.
 
+## On the CPU: SwiftShader (card G15)
+
+Where the phone's GPU cannot run the renderer, and for Android 8 and later
+when a virtual phone's GPU rendering is off, the renderer runs on
+SwiftShader's OpenGL ES, which draws with the CPU. Android 8's
+surfaceflinger needs OpenGL ES 2, which the guest's own software renderer
+(`libGLES_android`) does not have, so without it those guests could not
+draw at all without the GPU.
+
+- The source: SwiftShader at `4c0f888d` (March 2021), the last version
+  with its OpenGL ES 1 and 2 libraries (it removed them in April 2021). Its
+  JIT is LLVM 10, which generates arm64 code. `nb.py build` fetches it into
+  `build/ext/swiftshader` (a partial clone), applies
+  `swiftshader-patches/`, builds `libEGL_swiftshader.so`,
+  `libGLESv2_swiftshader.so` and `libGLES_CM_swiftshader.so` with the
+  SDK's CMake and the NDK (the first build takes a few minutes), strips
+  them and packages them in the APK. The OpenGL ES 1 library is packaged
+  as `libGLESv1_CM_swiftshader.so`, the name SwiftShader's EGL looks for on
+  Android. About 62 MB in all: each OpenGL ES library carries its own LLVM.
+- The patches: the NDK build draws into an `ANativeWindow` with
+  `ANativeWindow_lock` and needs no platform headers (0001), and maps its
+  JIT code as plain anonymous memory, since an app may not execute a memfd
+  (0002; it crashed on the first draw).
+- The choice: `VmService` starts the renderer on the phone's GPU when the
+  setting allows it; if that fails, or the setting is off and the guest is
+  Android 8 or later, it starts it with `ANDROID_EGL_LIB`,
+  `ANDROID_GLESv2_LIB` and `ANDROID_GLESv1_LIB` pointing at SwiftShader's
+  libraries (`libOpenGLESDispatch` reads them). One of the two for the
+  life of the `:vm` process. The status shows such a guest as rendering in
+  software. Debuggable builds take the CPU when the container has a
+  `renderer-cpu` file (`nb.py guest boot --gpu --cpu-renderer`).
+- Color buffers: on the GPU they are `AHardwareBuffer`s; SwiftShader's EGL
+  makes no images of those, so there a texture keeps its own storage and
+  the image is made from the texture (`ColorBuffer.cpp`, `nbBackTexture`),
+  as in the emulator. SwiftShader's textures are ordinary memory, so every
+  context sees every write.
+- Configs: Android 11's surfaceflinger asks for `EGL_RECORDABLE_ANDROID`
+  and `EGL_FRAMEBUFFER_TARGET_ANDROID`, which SwiftShader matches on no
+  pbuffer config (guest surfaces are host pbuffers), and gave up. A
+  `chooseConfig` that matches nothing is asked again without the two
+  (`FbConfig.cpp`); on the GPU nothing changes.
+- Result on the F3 (2026-12-07): Nestbox's own Android 9 ROM with GPU
+  rendering off boots to the launcher and draws it; `guest uitest` passes
+  7 of 7, at least 15 frames per second while a list scrolls at 1080x2400.
+  Google's Android 11, 12 and 13 images boot to the launcher on it too.
+
+## Screenshots (card G11)
+
+`VmService`'s `SHOT` action (debuggable builds) sets the post callback for
+one frame: the renderer reads back the color buffer the guest posted last
+(reposting it when no display is attached) and writes
+`<container>/renderer-shot.raw`: width, height and the emulator's row
+direction as three int32, then RGBA rows, top row first. `nb.py guest
+screenshot` and the UI tests use it in GPU mode. The guest's own
+`screencap` works on 7.1 only: from Android 9 its gralloc reads nothing
+back and the picture is black.
+
 ## Debugging
 
 - `./gradlew -PnbGlErrors :app:assembleDebug` builds with a `glGetError`

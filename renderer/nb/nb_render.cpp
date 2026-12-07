@@ -22,7 +22,10 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "DispatchTables.h"
@@ -271,3 +274,59 @@ Java_org_nestbox_app_Renderer_nativeRepaint(JNIEnv*, jobject) {
 }
 
 }  // extern "C"
+
+// Screenshots of what the guest posts (card G11): the post callback reads
+// the posted color buffer back, so it is only set while one is wanted. The
+// file: width, height and row direction as three int32, then RGBA rows.
+namespace {
+std::mutex s_shotLock;
+std::condition_variable s_shotDone;
+std::string s_shotPath;
+bool s_shotWritten = false;
+
+void onShot(void*, int width, int height, int ydir, int, int, unsigned char* pixels) {
+    std::lock_guard<std::mutex> guard(s_shotLock);
+    if (s_shotPath.empty() || s_shotWritten) return;
+    FILE* f = fopen(s_shotPath.c_str(), "wb");
+    if (f) {
+        const int32_t head[3] = {width, height, ydir};
+        fwrite(head, sizeof head, 1, f);
+        fwrite(pixels, 4, (size_t)width * height, f);
+        fclose(f);
+    }
+    s_shotWritten = true;
+    s_shotDone.notify_all();
+}
+}  // namespace
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_nestbox_app_Renderer_nativeShot(JNIEnv* env, jobject, jstring path) {
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    {
+        std::lock_guard<std::mutex> guard(s_shotLock);
+        s_shotPath = p;
+        s_shotWritten = false;
+    }
+    env->ReleaseStringUTFChars(path, p);
+    {
+        std::lock_guard<std::mutex> guard(s_stateLock);
+        if (!s_window) return JNI_FALSE;
+        s_window->setPostCallback(onShot, nullptr);
+        // The last frame again: drawn into the display when one is attached,
+        // else only read back (an idle guest posts nothing new).
+        if (s_surface) {
+            s_window->repaint();
+        } else if (FrameBuffer* fb = FrameBuffer::getFB()) {
+            fb->repost();
+        }
+    }
+    bool done;
+    {
+        std::unique_lock<std::mutex> lock(s_shotLock);
+        done = s_shotDone.wait_for(lock, std::chrono::seconds(5), [] { return s_shotWritten; });
+        s_shotPath.clear();
+    }
+    std::lock_guard<std::mutex> guard(s_stateLock);
+    if (s_window) s_window->setPostCallback(nullptr, nullptr);
+    return done ? JNI_TRUE : JNI_FALSE;
+}

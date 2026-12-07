@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <EGL/eglext.h>
+#include <vector>
+
 namespace {
 
 #define E(...)  fprintf(stderr, __VA_ARGS__)
@@ -212,6 +215,30 @@ int FbConfigList::chooseConfig(const EGLint* attribs,
         numHostConfigs = 0;
     }
 
+    // Nestbox: EGL_RECORDABLE_ANDROID and EGL_FRAMEBUFFER_TARGET_ANDROID
+    // describe host window buffers, not the host pbuffers behind guest
+    // surfaces. SwiftShader (card G15) matches no pbuffer config with them,
+    // and Android 11's surfaceflinger asks for both, then gives up; so a
+    // query that matches nothing is asked again without them.
+    if (numHostConfigs == 0) {
+        const EGLint* a = newAttribs ? newAttribs : attribs;
+        std::vector<EGLint> plain;
+        bool dropped = false;
+        for (int n = 0; a[n] != EGL_NONE; n += 2) {
+            if (a[n] == EGL_RECORDABLE_ANDROID || a[n] == EGL_FRAMEBUFFER_TARGET_ANDROID) {
+                dropped = true;
+                continue;
+            }
+            plain.push_back(a[n]);
+            plain.push_back(a[n + 1]);
+        }
+        plain.push_back(EGL_NONE);
+        EGLint count = 0;
+        s_egl.eglGetConfigs(mDisplay, NULL, 0, &count);
+        if (dropped && s_egl.eglChooseConfig(mDisplay, plain.data(), matchedConfigs, count, &count)) {
+            numHostConfigs = count;
+        }
+    }
     delete [] newAttribs;
 
     int result = 0;
