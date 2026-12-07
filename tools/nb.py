@@ -2682,7 +2682,9 @@ def cmd_release_tag(args) -> int:
     """Tags HEAD as v<version> (locally). Pushing the tag starts CI's
     release build; this command only prints how."""
     v = checked_version(args.version)
-    if git("status", "--porcelain"):
+    # Changes inside a submodule's checkout do not count: the build applies
+    # Nestbox's patches to Dynarmic's there (nb-a32), and CI does the same.
+    if git("status", "--porcelain", "--ignore-submodules=dirty"):
         die("the working tree has changes: commit them first")
     rom = ROM_OUT / f"{RELEASE_ROM}.nbrom"
     if not rom.exists():
