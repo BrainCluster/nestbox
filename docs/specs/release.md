@@ -15,14 +15,17 @@ A GitHub release `v<version>` with:
 | `nestbox-<version>.apk` | the app, signed with the release key (section 3) |
 | `nbox-7-1-arm64.nbrom` | Nestbox's own ROM (rom-build.md section 5), signed with the ROM key |
 | `nbox-7-1-arm64.json` | that ROM's manifest, the same bytes as inside the package: the app's update check reads it instead of the 290 MB package |
-| `SHA256SUMS` | checksums of the three |
+| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` and their `.json` | Nestbox's other ROMs (from 0.2.0, `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; installed with **Import ROM…** or **Download ROM…** and their address |
+| `SHA256SUMS` | checksums of all of them |
 
 The ROM's file name has no version, so that
 `releases/latest/download/nbox-7-1-arm64.nbrom` always finds the newest one:
 the app's **Download ROM…** starts with that address. The release notes
-(`build/release/<version>/NOTES.md`) give both signing fingerprints, the
-commit, and the AOSP tag and fingerprint the ROM was built from (the source
-of its GPL parts: AOSP at that tag plus `guest/` at that commit).
+(`build/release/<version>/NOTES.md`) start with `docs/releases/<version>.md`
+(what changed, for the people who update) and give both signing
+fingerprints, the commit, and the AOSP tag and fingerprint each ROM was
+built from (the source of its GPL parts: AOSP at that tag plus `guest/` at
+that commit).
 
 ## 2. Versions
 

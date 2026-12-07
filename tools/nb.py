@@ -2556,6 +2556,13 @@ RELEASE_OUT = ROOT / "build" / "release"
 # The release's ROM, under a name without a version, so that
 # releases/latest/download/<name> always finds the newest (Updates.kt).
 RELEASE_ROM = "nbox-7-1-arm64"
+# Nestbox's other ROMs, attached too (from 0.2.0), with the AOSP tag each is
+# built from (guest/build.sh, rom-build.md).
+RELEASE_EXTRA_ROMS = {
+    "nbox-4-4-arm": "android-4.4.4_r2",
+    "nbox-5-1-arm64": "android-5.1.1_r38",
+    "nbox-9-arm64": "android-9.0.0_r61",
+}
 
 
 def app_version() -> tuple[str, int]:
@@ -2681,6 +2688,10 @@ def cmd_release_tag(args) -> int:
     if not rom.exists():
         die(f"{rom} missing: nb.py rom pack --from-build build/nbox")
     info = rom_package_info(rom)["manifest"]
+    for extra in RELEASE_EXTRA_ROMS:
+        if not (ROM_OUT / f"{extra}.nbrom").exists():
+            die(f"{ROM_OUT / f'{extra}.nbrom'} missing: nb.py rom pack --from-build <its build>")
+        rom_package_info(ROM_OUT / f"{extra}.nbrom")
     tag = f"v{v}"
     if git("tag", "--list", tag):
         die(f"{tag} exists already")
@@ -2756,6 +2767,19 @@ def cmd_release_finish(args) -> int:
     (out / f"{RELEASE_ROM}.json").write_bytes(info["manifest_bytes"])
 
     assets = [apk, rom, out / f"{RELEASE_ROM}.json"]
+    # The other ROMs: package and manifest each, checked like the first.
+    extras = []
+    for rid, rtag in RELEASE_EXTRA_ROMS.items():
+        src = ROM_OUT / f"{rid}.nbrom"
+        xinfo = rom_package_info(src)
+        if xinfo["manifest"]["id"] != rid:
+            die(f"{src.name} is ROM {xinfo['manifest']['id']}, not {rid}")
+        dst = out / f"{rid}.nbrom"
+        if src.resolve() != dst.resolve():
+            shutil.copyfile(src, dst)
+        (out / f"{rid}.json").write_bytes(xinfo["manifest_bytes"])
+        assets += [dst, out / f"{rid}.json"]
+        extras.append((rid, rtag, xinfo["manifest"]))
     sums = out / "SHA256SUMS"
     with open(sums, "w", encoding="utf-8", newline="\n") as f:
         for a in assets:
@@ -2766,27 +2790,39 @@ def cmd_release_finish(args) -> int:
     b = man.get("build", {})
     aosp = re.search(r'AOSP_TAG:-([A-Za-z0-9_.-]+)', (ROOT / "guest" / "build.sh").read_text(encoding="utf-8"))
     notes = out / "NOTES.md"
-    notes.write_text(f"""Nestbox {v}.
+    # What changed, for the people who update: docs/releases/<version>.md.
+    changes = ROOT / "docs" / "releases" / f"{v}.md"
+    news = changes.read_text(encoding="utf-8").strip() + "\n\n## Files\n\n" if changes.exists() else ""
+    extra_rows = "".join(
+        f"| `{rid}.nbrom` | {m['name']}, build {m.get('build', {}).get('version', '?')}: "
+        f"in the app, **Import ROM...** (the downloaded file) or **Download ROM...** (its address) |\n"
+        f"| `{rid}.json` | its signed manifest |\n" for rid, _, m in extras)
+    extra_src = "".join(
+        f"- {m['name']}: AOSP `{rtag}` (fingerprint `{m.get('build', {}).get('fingerprint', '?')}`)\n"
+        for _, rtag, m in extras)
+    notes.write_text(news + f"""Nestbox {v}.
 
 | File | What |
 |---|---|
 | `{apk.name}` | the app (Android 10 or later, arm64) |
 | `{rom.name}` | {man['name']}, build {b.get('version', '?')}: in the app, **Download ROM...** |
 | `{RELEASE_ROM}.json` | the ROM's signed manifest, which the app's update check reads |
-| `SHA256SUMS` | checksums of the above |
+{extra_rows}| `SHA256SUMS` | checksums of the above |
 
 The APK's signing certificate has the SHA-256 fingerprint
 `{want}` (`keys/apk-signing.sha256`).
-The ROM is signed with the project key in `keys/rom-signing.pub`; the app
-checks that signature and the archive's checksum before it installs the ROM.
+The ROMs are signed with the project key in `keys/rom-signing.pub`; the app
+checks that signature and the archive's checksum before it installs a ROM.
 
 The APK is built by CI from tag `{tag}` (commit `{commit[:12]}`) and can be rebuilt
 from source byte for byte, apart from its signature: `python tools/nb.py release verify {v}`
 (docs/specs/release.md).
 
-The ROM is built from AOSP `{aosp.group(1) if aosp else '?'}` with the patches and device
-files under `guest/` at this commit (fingerprint `{b.get('fingerprint', '?')}`).
-""", encoding="utf-8", newline="\n")
+The ROMs are built from AOSP with the patches and device files under `guest/` at
+this commit:
+
+- {man['name']}: AOSP `{aosp.group(1) if aosp else '?'}` (fingerprint `{b.get('fingerprint', '?')}`)
+{extra_src}""", encoding="utf-8", newline="\n")
     print(f"release {tag} ready in {out}:")
     for a in assets:
         print(f"  {a.name} ({a.stat().st_size:,} bytes)")
