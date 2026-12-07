@@ -2,7 +2,8 @@
 
 Status: card R8, done 2026-11-28. The first release, 0.1.0, was made with
 the pipeline below and published at
-`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). Code: `tools/nb.py release`,
+`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
+tag's `guest/` on one pod (`build/pod-all.sh`, 1 h 40 min). Code: `tools/nb.py release`,
 `.github/workflows/release.yml`, `app/.../Updates.kt`,
 `runtime/nb-supervisor/src/rompkg.rs` (ROM updates).
 
