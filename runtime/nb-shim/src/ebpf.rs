@@ -157,9 +157,11 @@ pub unsafe fn bpf(a: &[usize; 6]) -> isize {
             if path.is_null() {
                 return -(EFAULT as isize);
             }
-            // SAFETY: a guest string, bounded scan.
-            let Some(n) = (unsafe { strnlen(path, nb_abi::PATH_MAX + 1) }) else {
-                return -(ENAMETOOLONG as isize);
+            // SAFETY: a guest string; only pages found readable are scanned.
+            let n = match unsafe { guest_strnlen(path, nb_abi::PATH_MAX + 1) } {
+                Ok(n) => n,
+                Err(StrErr::Fault) => return -(EFAULT as isize),
+                Err(StrErr::TooLong) => return -(ENAMETOOLONG as isize),
             };
             // SAFETY: n bytes were just read.
             let p = unsafe { core::slice::from_raw_parts(path, n) };

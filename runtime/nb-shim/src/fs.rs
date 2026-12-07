@@ -69,11 +69,12 @@ unsafe fn guest_str<'a>(p: *const u8) -> Result<&'a [u8], isize> {
     if p.is_null() {
         return Err(err(EFAULT));
     }
-    // SAFETY: guaranteed by the caller; bounded scan.
-    match unsafe { strnlen(p, PATH_MAX + 1) } {
+    // SAFETY: bounded scan of pages found readable (card H4).
+    match unsafe { guest_strnlen(p, PATH_MAX + 1) } {
         // SAFETY: n bytes were just read.
-        Some(n) => Ok(unsafe { core::slice::from_raw_parts(p, n) }),
-        None => Err(err(ENAMETOOLONG)),
+        Ok(n) => Ok(unsafe { core::slice::from_raw_parts(p, n) }),
+        Err(StrErr::Fault) => Err(err(EFAULT)),
+        Err(StrErr::TooLong) => Err(err(ENAMETOOLONG)),
     }
 }
 
@@ -1471,9 +1472,11 @@ unsafe fn xattr_name(name: *const u8, out: &mut [u8; 300]) -> Result<*const u8, 
     if name.is_null() {
         return Err(err(EFAULT));
     }
-    // SAFETY: caller contract; bounded scan.
-    let Some(n) = (unsafe { strnlen(name, 256) }) else {
-        return Err(err(ERANGE));
+    // SAFETY: bounded scan of pages found readable (card H4).
+    let n = match unsafe { guest_strnlen(name, 256) } {
+        Ok(n) => n,
+        Err(StrErr::Fault) => return Err(err(EFAULT)),
+        Err(StrErr::TooLong) => return Err(err(ERANGE)),
     };
     // SAFETY: n bytes were just read.
     let s = unsafe { core::slice::from_raw_parts(name, n) };

@@ -235,6 +235,12 @@ unsafe fn served(addr: *const u8, len: usize) -> Option<Rewritten> {
 /// # Safety
 /// Guest pointers must be valid per the syscall's contract.
 pub unsafe fn with_addr(n: u32, a: &[usize; 6], idx: usize) -> R {
+    // A bad address is the kernel's to refuse (card H4); the kernel takes at
+    // most 128 bytes of one.
+    let (addr, len) = (a[idx] as *const u8, a[idx + 1]);
+    if !addr.is_null() && !readable(addr, len.min(128)) {
+        return Err(-(EFAULT as isize));
+    }
     // SAFETY: as below.
     let to_supervisor = if n == nr::CONNECT {
         unsafe { served(a[idx] as *const u8, a[idx + 1]) }
@@ -268,7 +274,7 @@ pub unsafe fn with_addr(n: u32, a: &[usize; 6], idx: usize) -> R {
 /// Guest pointers must be valid per the syscall's contract.
 pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
     let (addr, lenp) = (a[1] as *mut u8, a[2] as *mut u32);
-    if addr.is_null() || lenp.is_null() {
+    if addr.is_null() || lenp.is_null() || !readable(lenp as *const u8, 4) {
         // SAFETY: the guest's own call, unchanged.
         return unsafe { raw(n as usize, a) };
     }
@@ -470,7 +476,7 @@ pub unsafe fn bind(a: &[usize; 6]) -> R {
 /// # Safety
 /// `addr` must be readable for `len` bytes.
 pub unsafe fn is_fake_netlink_bind(fd: i32, addr: *const u8, len: usize) -> bool {
-    if addr.is_null() || len < 2 {
+    if addr.is_null() || len < 2 || !readable(addr, 2) {
         return false;
     }
     // SAFETY: at least 2 readable bytes; getsockopt writes to local variables.

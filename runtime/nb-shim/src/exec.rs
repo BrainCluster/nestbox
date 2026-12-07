@@ -283,8 +283,18 @@ pub unsafe fn execve(
     // Count the original arguments.
     let mut argc = 0usize;
     if !argv.is_null() {
-        // SAFETY: argv is NULL-terminated per the execve contract.
-        while unsafe { !(*argv.add(argc)).is_null() } {
+        loop {
+            // Each page of the array is checked before it is read (card H4);
+            // the strings themselves go to the kernel, which checks them.
+            let slot = argv.wrapping_add(argc);
+            let w = core::mem::size_of::<usize>();
+            if (argc == 0 || (slot as usize) & 4095 < w) && !readable(slot as *const u8, w) {
+                return Err(err(EFAULT));
+            }
+            // SAFETY: the slot's page was found readable.
+            if unsafe { (*slot).is_null() } {
+                break;
+            }
             argc += 1;
         }
     }

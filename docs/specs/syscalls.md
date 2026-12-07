@@ -228,6 +228,13 @@ the guest's stored disposition.
 - Faults reading guest memory inside the handler: guest pointers are accessed
   only through the kernel (pass the pointer to a real syscall) or after
   `process_vm_readv` on self; a bad pointer returns `-EFAULT`, it does not crash.
+  As built (card H4, `sys.rs` `readable`, `guest_strnlen`): nothing below
+  32 KiB (Android's `mmap_min_addr`) is readable, without a syscall; above
+  that, one byte of each page a read touches is copied with
+  `process_vm_readv` first. A string is checked page by page as it is
+  scanned. That costs about 0.55 µs per checked page on the F3, against
+  3.5 µs for a whole trapped `faccessat`. `tools/guest/h4.c` (`nb.py guest
+  cprog h4`) checks 13 bad pointers and 2 good ones at a page edge.
 
 ## 12. Implementation status after M1
 
@@ -249,7 +256,7 @@ Simplified for now, to be completed by the named cards:
 | `ioctl` devices, `mmap` on binder fds (section 7) | not trapped | D1, D2, B7 |
 | Unix socket addresses (SP3 section 8), `AF_NETLINK` | not trapped | new card V8 |
 | xattr name rules (SP4 section 7) | path is translated, names pass through | C3 |
-| Guest pointers | read directly; a bad pointer faults inside the handler instead of returning `EFAULT` | new card H4 |
+| Guest pointers | done 2026-12-07 (card H4): see section 11. Strings (paths, xattr names, `BPF_OBJ_GET`'s path), socket addresses, the length word of `getsockname`/`getpeername` and `execve`'s argument array are checked before they are read. Pointers the handler only passes to the kernel are the kernel's to check. Other handlers' reads (binder, ioctl structures) are not checked yet | H4 |
 | `/proc/<pid>/maps` | unchanged | later, if needed |
 | arm32 | loader and shim build and the stub ran; **no 32-bit guest program has been run** (the API 25 image is 64-bit only) | V5 stays open |
 

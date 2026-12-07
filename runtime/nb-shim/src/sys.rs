@@ -225,3 +225,90 @@ pub unsafe fn strnlen(p: *const u8, max: usize) -> Option<usize> {
     }
     None
 }
+
+// ---------------------------------------------------------------------------
+// Guest pointers (card H4). The kernel answers a bad pointer with EFAULT; the
+// shim, reading the same pointer itself, would crash the guest instead. So
+// before reading guest memory it asks the kernel whether a byte of each page
+// can be read: `process_vm_readv` on its own process copies like the kernel's
+// own user copies do and fails with EFAULT, without a signal. Nothing below
+// the lowest address a process can map (Android's mmap_min_addr is 32 KiB)
+// is ever readable, which settles NULL plus an offset without a syscall.
+// ---------------------------------------------------------------------------
+
+/// Below this, no page can be mapped.
+const MIN_MAPPABLE: usize = 0x8000;
+const PAGE: usize = 4096;
+
+/// Whether the byte at `p` can be read.
+fn byte_readable(p: usize) -> bool {
+    let mut b = 0u8;
+    let local = [&mut b as *mut u8 as usize, 1usize];
+    let remote = [p, 1usize];
+    // SAFETY: reads one byte into a local; the kernel checks `p`.
+    unsafe {
+        let pid = sys!(nr::GETPID);
+        sys!(
+            nr::PROCESS_VM_READV,
+            pid,
+            local.as_ptr(),
+            1usize,
+            remote.as_ptr(),
+            1usize,
+            0usize
+        ) == 1
+    }
+}
+
+/// Whether the `len` bytes at `p` can be read (`len` 0: always).
+pub fn readable(p: *const u8, len: usize) -> bool {
+    let p = p as usize;
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = p.checked_add(len) else {
+        return false;
+    };
+    if p < MIN_MAPPABLE {
+        return false;
+    }
+    let mut page = p & !(PAGE - 1);
+    let mut at = p;
+    while at < end {
+        if !byte_readable(at) {
+            return false;
+        }
+        page += PAGE;
+        at = page;
+    }
+    true
+}
+
+/// Why a guest string could not be read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StrErr {
+    /// A byte before the terminator is not readable.
+    Fault,
+    /// No terminator within the limit.
+    TooLong,
+}
+
+/// [`strnlen`] for a guest string: each page is checked before it is read.
+///
+/// # Safety
+/// None beyond `p` being an address: unreadable memory is reported, not read.
+pub unsafe fn guest_strnlen(p: *const u8, max: usize) -> Result<usize, StrErr> {
+    let mut n = 0;
+    while n < max {
+        let at = p as usize + n;
+        if (n == 0 || at & (PAGE - 1) == 0) && !readable(at as *const u8, 1) {
+            return Err(StrErr::Fault);
+        }
+        // SAFETY: the page holding this byte was just found readable.
+        if unsafe { *p.add(n) } == 0 {
+            return Ok(n);
+        }
+        n += 1;
+    }
+    Err(StrErr::TooLong)
+}

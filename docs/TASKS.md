@@ -65,6 +65,19 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### H4 (2026-12-07): guest pointer faults
+
+- A bad pointer given to a call the shim handles now returns `EFAULT`, as
+  from the kernel; before, the shim read it and the guest process died with
+  SIGSEGV. Checked: path strings, xattr names, socket addresses, the
+  `getsockname` length, `execve`'s argument array (syscalls.md section 11).
+  Binder and ioctl structures are not checked yet.
+- `nb.py guest cprog <name>` builds `tools/guest/<name>.c` as a static
+  arm64 program and runs it inside the container (no boot needed);
+  `tools/guest/h4.c` is the first, 15/15 on the F3.
+- Cost: about 0.55 µs per checked page, against 3.5 µs for a whole trapped
+  `faccessat` in the guest.
+
 ### M7 in progress (2026-12-06): Android 13 (E11)
 
 **Google's Android 13 emulator image** (`arm64-v8a-33_r02`, `rootfs fetch
@@ -1067,7 +1080,7 @@ New cards from this work:
 
 **V8 — Unix socket addresses** `[M]` — SP3 section 8. *Done when:* a guest client and server talk over `/dev/socket/test`, including a path longer than 107 bytes on the host.
 
-**H4 — Guest pointer faults** `[M]` — Make handler reads of guest memory return `EFAULT` instead of crashing. *Done when:* `open((char *)1, 0)` returns `EFAULT` in the guest.
+**H4 — Guest pointer faults** `[M]` — *done 2026-12-07 (syscalls.md section 11): `nb.py guest cprog h4` 15/15 on the F3 in the 7.1 and 13 containers; the old shim died with SIGSEGV on the first check* — Make handler reads of guest memory return `EFAULT` instead of crashing. *Done when:* `open((char *)1, 0)` returns `EFAULT` in the guest.
 
 **T3 — 32-bit guest smoke test** `[M]` — Fetch the API 24 armeabi-v7a image, run the M1 suite against it. *Done when:* the suite passes or failures are filed as cards.
 

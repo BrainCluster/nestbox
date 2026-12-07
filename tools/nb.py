@@ -697,6 +697,28 @@ def cmd_guest_script(args) -> int:
     return 0 if code == "0" else 1
 
 
+def cmd_guest_cprog(args) -> int:
+    """Builds tools/guest/<name>.c as a static arm64 program, copies it into
+    the container and runs it there under the shim; it prints TAP (card H4's
+    h4.c). No boot needed."""
+    exe = ".exe" if os.name == "nt" else ""
+    host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
+    clang = ndk_root() / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"clang{exe}"
+    src = ROOT / "tools" / "guest" / f"{args.name}.c"
+    if not src.exists():
+        die(f"no such program: {src}")
+    out = ROOT / "build" / "guest-cprog"
+    out.mkdir(parents=True, exist_ok=True)
+    run([str(clang), "--target=aarch64-linux-android29", "-O2", "-static", "-Wall",
+         "-o", str(out / args.name), str(src)], cwd=ROOT)
+    pkg = pkg_name(None)
+    push_guest_file(pkg, out / args.name, f"/data/{args.name}")
+    sh(f"run-as {pkg} chmod 755 files/{CONTAINER}/root/data/{args.name}")
+    text, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", f"/data/{args.name}"],
+                          args.timeout, tag=args.name, service=True)
+    return 0 if report(f"guest {args.name} [app]", text, code) else 1
+
+
 FB_W, FB_H = 720, 1280  # set by guest_frame from the guest's screen
 
 
@@ -2772,6 +2794,10 @@ def main() -> int:
     gsc.add_argument("file")
     gsc.add_argument("--timeout", type=int, default=120)
     gsc.set_defaults(fn=cmd_guest_script)
+    gcp = gsub.add_parser("cprog", help="build tools/guest/<name>.c and run it in the guest")
+    gcp.add_argument("name")
+    gcp.add_argument("--timeout", type=int, default=60)
+    gcp.set_defaults(fn=cmd_guest_cprog)
     gb = gsub.add_parser("boot")
     gb.add_argument("--seconds", type=int, default=10)
     gb.add_argument("--lines", type=int, default=60)
