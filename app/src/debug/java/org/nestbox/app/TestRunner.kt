@@ -59,7 +59,7 @@ internal object TestRunner {
  * Short tests: `am start -n <pkg>/org.nestbox.app.TestRunnerActivity --es bin ...`.
  * With `--es setclip TEXT` instead, sets the phone's clipboard and closes, like
  * copying in another app and coming back (clipboard test, card X3).
- * With `--es vm START|STOP`, passes that action on to the app's own
+ * With `--es vm START|STOP|SHOT`, passes that action on to the app's own
  * VmService, which is not exported: how tools/nb.py starts a guest in GPU
  * mode on a phone without root (from an activity in front, which Android
  * allows to start a foreground service). `--es vm DISPLAY` opens the
@@ -72,6 +72,7 @@ class TestRunnerActivity : Activity() {
             val action = when (it) {
                 "START" -> VmService.ACTION_START
                 "STOP" -> VmService.ACTION_STOP
+                "SHOT" -> VmService.ACTION_SHOT
                 else -> null
             }
             if (action != null) {

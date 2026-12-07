@@ -338,8 +338,14 @@ mod tests {
 
     #[test]
     fn the_host_kernels_series_when_listed() {
-        assert_eq!(from_matrix_for(MATRIX, Some((4, 9))).unwrap().release, "4.9.84");
-        assert_eq!(from_matrix_for(MATRIX, Some((4, 19))).unwrap().release, "4.14.42");
+        assert_eq!(
+            from_matrix_for(MATRIX, Some((4, 9))).unwrap().release,
+            "4.9.84"
+        );
+        assert_eq!(
+            from_matrix_for(MATRIX, Some((4, 19))).unwrap().release,
+            "4.14.42"
+        );
     }
 
     #[test]

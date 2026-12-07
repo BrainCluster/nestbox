@@ -629,7 +629,7 @@ fn open_selinux_transaction(leaf: &[u8], flags: u32) -> Option<isize> {
             sys!(
                 nr::OPENAT,
                 AT_FDCWD,
-                b"/dev/null\0".as_ptr(),
+                c"/dev/null".as_ptr(),
                 2 /* O_RDWR */ | (flags & O_CLOEXEC)
             )
         });
@@ -1413,11 +1413,28 @@ pub unsafe fn symlinkat(target: *const u8, dirfd: i32, p: *const u8) -> R {
         // nothing, and links /data/user/0 to /data/data again, which then
         // exists. The link it wants is the one there: report it made
         // (card E11). Anywhere else EEXIST stands (lock files rely on it).
-        if r == -(EEXIST as isize) && g.bytes() == b"/data/user/0" && &gt.buf[..n.len] == b"/data/data" {
+        if r == -(EEXIST as isize)
+            && g.bytes() == b"/data/user/0"
+            && &gt.buf[..n.len] == b"/data/data"
+        {
             let mut link = [0u8; 4096];
             // SAFETY: valid host path and buffer.
-            let len = unsafe { sys!(nr::READLINKAT, AT_FDCWD, hp.ptr(), link.as_mut_ptr(), link.len()) };
-            let plain = |p: &[u8]| -> usize { if p.ends_with(b"/.") { p.len() - 2 } else { p.len() } };
+            let len = unsafe {
+                sys!(
+                    nr::READLINKAT,
+                    AT_FDCWD,
+                    hp.ptr(),
+                    link.as_mut_ptr(),
+                    link.len()
+                )
+            };
+            let plain = |p: &[u8]| -> usize {
+                if p.ends_with(b"/.") {
+                    p.len() - 2
+                } else {
+                    p.len()
+                }
+            };
             if len > 0 {
                 let (l, h) = (&link[..len as usize], ht.bytes());
                 if l[..plain(l)] == h[..plain(h)] {

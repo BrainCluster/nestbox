@@ -415,7 +415,7 @@ fn route_socket(flags: usize) -> isize {
     let dir = st().sock_dir.as_bytes();
     let name = nb_abi::netif::RTNL_SOCK;
     let mut addr = SockaddrUn {
-        family: AF_UNIX as u16,
+        family: AF_UNIX,
         path: [0; 108],
     };
     let n = dir.len() + 1 + name.len();
