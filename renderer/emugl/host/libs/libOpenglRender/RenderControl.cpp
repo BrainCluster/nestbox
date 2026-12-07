@@ -520,6 +520,77 @@ static uint32_t rcCreateColorBufferDMA(uint32_t width, uint32_t height,
     return fb->createColorBuffer(width, height, internalFormat);
 }
 
+// Nestbox: the calls of the newer protocol (opcodes 10036 to 10067), which
+// Android 13's guest uses whether or not the host advertises their
+// features: its composer creates the primary display with
+// rcCreateDisplayById and rcSetDisplayPoseDpi at start, and waited forever
+// for the answer of a host that did not know them (card E11). There is one
+// display, the primary (id 0); host composition, multi-display, Vulkan and
+// guest-physical (DMA) buffers are not supported. The asynchronous forms
+// do what their synchronous ones do.
+static void rcWaitSyncKHR(uint64_t sync, EGLint flags) {
+    (void)rcClientWaitSyncKHR(sync, flags, ~0ULL);
+}
+static GLint rcCompose(uint32_t, void*) { return -1; }
+static int rcCreateDisplay(uint32_t* displayId) {
+    if (displayId) *displayId = 0;
+    return -1;
+}
+static int rcDestroyDisplay(uint32_t displayId) { return displayId == 0 ? 0 : -1; }
+static int rcSetDisplayColorBuffer(uint32_t, uint32_t) { return -1; }
+static int rcGetDisplayColorBuffer(uint32_t, uint32_t* colorBuffer) {
+    if (colorBuffer) *colorBuffer = 0;
+    return -1;
+}
+static int rcGetColorBufferDisplay(uint32_t, uint32_t* displayId) {
+    if (displayId) *displayId = 0;
+    return -1;
+}
+static int rcGetDisplayPose(uint32_t displayId, GLint* x, GLint* y, uint32_t* w, uint32_t* h) {
+    if (x) *x = 0;
+    if (y) *y = 0;
+    if (w) *w = displayId == 0 ? (uint32_t)rcGetFBParam(FB_WIDTH) : 0;
+    if (h) *h = displayId == 0 ? (uint32_t)rcGetFBParam(FB_HEIGHT) : 0;
+    return displayId == 0 ? 0 : -1;
+}
+static int rcSetDisplayPose(uint32_t displayId, GLint, GLint, uint32_t, uint32_t) {
+    return displayId == 0 ? 0 : -1;
+}
+static GLint rcSetColorBufferVulkanMode(uint32_t, uint32_t) { return 0; }
+static void rcReadColorBufferYUV(uint32_t, GLint, GLint, GLint, GLint, void*, uint32_t) {}
+static int rcIsSyncSignaled(uint64_t) { return 1; }
+static void rcCreateColorBufferWithHandle(uint32_t, uint32_t, GLenum, uint32_t) {}
+static uint32_t rcCreateBuffer(uint32_t) { return 0; }
+static void rcCloseBuffer(uint32_t) {}
+static GLint rcSetColorBufferVulkanMode2(uint32_t, uint32_t, uint32_t) { return 0; }
+static int rcMapGpaToBufferHandle(uint32_t, uint64_t) { return -1; }
+static uint32_t rcCreateBuffer2(uint64_t, uint32_t) { return 0; }
+static int rcMapGpaToBufferHandle2(uint32_t, uint64_t, uint64_t) { return -1; }
+static void rcFlushWindowColorBufferAsyncWithFrameNumber(uint32_t windowSurface, uint32_t) {
+    rcFlushWindowColorBufferAsync(windowSurface);
+}
+static void rcSetTracingForPuid(uint64_t, uint32_t, uint64_t) {}
+static void rcMakeCurrentAsync(uint32_t context, uint32_t drawSurf, uint32_t readSurf) {
+    (void)rcMakeCurrent(context, drawSurf, readSurf);
+}
+static void rcComposeAsync(uint32_t, void*) {}
+static void rcDestroySyncKHRAsync(uint64_t sync) { (void)rcDestroySyncKHR(sync); }
+static GLint rcComposeWithoutPost(uint32_t, void*) { return -1; }
+static void rcComposeAsyncWithoutPost(uint32_t, void*) {}
+static int rcCreateDisplayById(uint32_t displayId) { return displayId == 0 ? 0 : -1; }
+static int rcSetDisplayPoseDpi(uint32_t displayId, GLint, GLint, uint32_t, uint32_t, uint32_t) {
+    return displayId == 0 ? 0 : -1;
+}
+static int rcReadColorBufferDMA(uint32_t, GLint, GLint, GLint, GLint, GLenum, GLenum, void*,
+                                uint32_t) {
+    return -1;
+}
+static int rcGetFBDisplayConfigsCount() { return 1; }
+static int rcGetFBDisplayConfigsParam(int configId, EGLint param) {
+    return configId == 0 ? rcGetFBParam(param) : -1;
+}
+static int rcGetFBDisplayActiveConfig() { return 0; }
+
 void initRenderControlContext(renderControl_decoder_context_t *dec)
 {
     dec->rcGetRendererVersion = rcGetRendererVersion;
@@ -558,4 +629,36 @@ void initRenderControlContext(renderControl_decoder_context_t *dec)
     dec->rcSetPuid = rcSetPuid;
     dec->rcUpdateColorBufferDMA = rcUpdateColorBufferDMA;
     dec->rcCreateColorBufferDMA = rcCreateColorBufferDMA;
+    dec->rcWaitSyncKHR = rcWaitSyncKHR;
+    dec->rcCompose = rcCompose;
+    dec->rcCreateDisplay = rcCreateDisplay;
+    dec->rcDestroyDisplay = rcDestroyDisplay;
+    dec->rcSetDisplayColorBuffer = rcSetDisplayColorBuffer;
+    dec->rcGetDisplayColorBuffer = rcGetDisplayColorBuffer;
+    dec->rcGetColorBufferDisplay = rcGetColorBufferDisplay;
+    dec->rcGetDisplayPose = rcGetDisplayPose;
+    dec->rcSetDisplayPose = rcSetDisplayPose;
+    dec->rcSetColorBufferVulkanMode = rcSetColorBufferVulkanMode;
+    dec->rcReadColorBufferYUV = rcReadColorBufferYUV;
+    dec->rcIsSyncSignaled = rcIsSyncSignaled;
+    dec->rcCreateColorBufferWithHandle = rcCreateColorBufferWithHandle;
+    dec->rcCreateBuffer = rcCreateBuffer;
+    dec->rcCloseBuffer = rcCloseBuffer;
+    dec->rcSetColorBufferVulkanMode2 = rcSetColorBufferVulkanMode2;
+    dec->rcMapGpaToBufferHandle = rcMapGpaToBufferHandle;
+    dec->rcCreateBuffer2 = rcCreateBuffer2;
+    dec->rcMapGpaToBufferHandle2 = rcMapGpaToBufferHandle2;
+    dec->rcFlushWindowColorBufferAsyncWithFrameNumber = rcFlushWindowColorBufferAsyncWithFrameNumber;
+    dec->rcSetTracingForPuid = rcSetTracingForPuid;
+    dec->rcMakeCurrentAsync = rcMakeCurrentAsync;
+    dec->rcComposeAsync = rcComposeAsync;
+    dec->rcDestroySyncKHRAsync = rcDestroySyncKHRAsync;
+    dec->rcComposeWithoutPost = rcComposeWithoutPost;
+    dec->rcComposeAsyncWithoutPost = rcComposeAsyncWithoutPost;
+    dec->rcCreateDisplayById = rcCreateDisplayById;
+    dec->rcSetDisplayPoseDpi = rcSetDisplayPoseDpi;
+    dec->rcReadColorBufferDMA = rcReadColorBufferDMA;
+    dec->rcGetFBDisplayConfigsCount = rcGetFBDisplayConfigsCount;
+    dec->rcGetFBDisplayConfigsParam = rcGetFBDisplayConfigsParam;
+    dec->rcGetFBDisplayActiveConfig = rcGetFBDisplayActiveConfig;
 }

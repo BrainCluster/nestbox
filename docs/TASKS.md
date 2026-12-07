@@ -65,6 +65,39 @@ Deviations from the card texts are recorded in the specs (SP1 and SP2 were
 revised). Simplifications that remain are listed in SP2 section 12; the new
 cards below come from that list.
 
+### M7 in progress (2026-12-06): Android 13 (E11)
+
+**Google's Android 13 emulator image** (`arm64-v8a-33_r02`, `rootfs fetch
+33`, `guest setup --rootfs 33`, profile `33`, as 12's) boots on the F3 in
+GPU mode to Launcher3 and the screen draws; 7 boots, all with one zygote
+start, one of them with a surfaceflinger restart (below).
+- apexd, not init, activates flattened APEX modules on 13, and skipped
+  every module because `mkdir /apex/<name>` failed (the module is already
+  unpacked there): such a `mkdir` now succeeds in the shim
+  (syscalls.md 15.3).
+- BPF: 13's users check each map's key and value sizes and abort on a
+  mismatch (netd, gpuservice). nb-run reads the image's BPF objects and
+  writes each map's `bpf_map_info` under `run/bpf` (`bpfmaps.rs`, 4 unit
+  tests); the shim opens it for `BPF_OBJ_GET` and answers the info query
+  from it. Array maps have all their indexes (zeros), as in the kernel.
+  `socket(AF_KEY)` gets a stand-in (the stats map switch).
+- netd exits on 13 when its firewall setup fails: `iptables-restore` and
+  `ip6tables-restore` are a script that accepts every batch, answers
+  netd's pings and lists empty chains (tether counters);
+  `/proc/net/xt_quota` is a writable directory (data alerts; system_server
+  died when the global alert failed).
+- The renderer knows the render-control calls up to opcode 10067: 13's
+  composer creates the primary display with `rcCreateDisplayById` and
+  waited forever for an answer (renderer/README.md).
+- The mapper patch has its own entry for 13's build (`PATCHES_33`).
+- Regression on the F3 after these changes: 7.1 m4 17/17 (both modes),
+  9 e9 31/31 (GPU), 4.4 e4 22/22 (both modes), 5.1 e5 20/20 (GPU); 11
+  and 12 boot to Launcher3.
+- Open: in one boot of seven, surfaceflinger's first start loaded ANGLE
+  (the EGL loader's search without a suffix, as if `ro.hardware.egl` were
+  not set yet) and crashed; init restarted it and the boot went on. Not
+  understood yet.
+
 ### M7 in progress (2026-12-06): Android 12 (E11)
 
 **Google's Android 12 emulator image** (`arm64-v8a-31_r03`, `rootfs fetch
@@ -111,7 +144,7 @@ needs the renderer).
 - The mapper patch (`rcUpdateColorBufferDMA` becomes
   `rcUpdateColorBuffer`, as on 11) has its own entry for 12's build
   (nb-run `PATCHES_31`); the guest maps the patched copy.
-- Open: Android 13.
+- Android 13: see the entry above.
 
 ### M7 in progress (2026-12-01): Android 4.4 (E4 started)
 
@@ -1267,7 +1300,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 **E4 — Android 4.4** `[L]` — *2026-12-01: Google's image boots to the Launcher, stable on one CPU; see the M7 entry at the top* — 32-bit only; Dalvik; `/dev/log` logger; binder protocol 7; hosts without 32-bit support are refused in onboarding.
 
-**E11 — Android 11–13** `[L]` — *2026-12-05: Google's Android 11 emulator image (arm64) boots on the F3 to Launcher3 with GPU rendering, user 0 unlocked, no dialogs, no crash loops; its RIL runs without a modem (out of service). 2026-12-06: Android 12's image boots to Launcher3 too (GPU mode; see the M7 entry at the top). 13 not started* — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
+**E11 — Android 11–13** `[L]` — *2026-12-05: Google's Android 11 emulator image (arm64) boots on the F3 to Launcher3 with GPU rendering, user 0 unlocked, no dialogs, no crash loops; its RIL runs without a modem (out of service). 2026-12-06: Android 12's and 13's images boot to Launcher3 too (GPU mode; see the M7 entries at the top)* — Flattened APEX build flag; `apexd` and `linkerconfig` handling; `memfd` already native; scoped storage FUSE daemon disabled in favour of direct paths.
 
 **E0 — Per-version profile mechanism** `[M]` (before any of the above) — *done 2026-11-28 (container-layout.md section 2.1)* — ROM manifest selects shim behaviours (legacy devices, binder contexts, boot properties). *Done when:* Android 7.1 runs through the profile path with no behaviour change.
 

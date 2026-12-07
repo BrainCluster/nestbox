@@ -554,6 +554,15 @@ GUEST_PROFILES = {
                        "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
                        "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
     },
+    # Android 13 (card E11): as Android 12.
+    "33": {
+        "android_api": 33,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "0",
+                       "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
+                       "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
+    },
 }
 
 
@@ -1724,6 +1733,8 @@ SYS_IMAGES = {
     "30": ("arm64-v8a-30_r02", "arm64-v8a"),
     # Android 12 (card E11).
     "31": ("arm64-v8a-31_r03", "arm64-v8a"),
+    # Android 13 (card E11).
+    "33": ("arm64-v8a-33_r02", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 

@@ -3,6 +3,7 @@
 pub mod adhosts;
 #[cfg(target_os = "android")]
 pub mod audio;
+pub mod bpfmaps;
 #[cfg(target_os = "android")]
 pub mod broker;
 #[cfg(target_os = "android")]

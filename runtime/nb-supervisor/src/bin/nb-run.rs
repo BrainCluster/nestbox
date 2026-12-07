@@ -698,6 +698,15 @@ mod android {
         name: "mapper@3.0-impl-ranchu.so",
     }];
 
+    /// Android 13's mapper: the same call through x23.
+    const PATCHES_33: &[Patch] = &[Patch {
+        guest: "/vendor/lib64/hw/android.hardware.graphics.mapper@3.0-impl-ranchu.so",
+        offset: 0x4f4c,
+        old: &[0xe8, 0x8e, 0x40, 0xf9],
+        new: &[0xe8, 0x66, 0x40, 0xf9],
+        name: "mapper@3.0-impl-ranchu.so",
+    }];
+
     /// Writes the patched copy of each binary whose bytes are the expected
     /// ones to `<dir>/patched` and returns the bindings for them. A binary
     /// that differs (another build of the image) is left alone.
@@ -1281,6 +1290,14 @@ mod android {
                 // Android 12's bpfloader also loads the tethering module's
                 // programs and no longer checks for BPF support first.
                 bound.push(("/apex/com.android.tethering/etc/bpf".into(), no_bpf.clone()));
+                // What bpfloader would have pinned, for the shim's stand-in
+                // maps: Android 13's users check each map's sizes.
+                let maps = dir.join("run/bpf");
+                match nb_supervisor::bpfmaps::write_all(&dir.join("root"), &maps) {
+                    Ok(n) if trace => eprintln!("nb-run: {n} BPF map records"),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("nb-run: BPF map records: {e}"),
+                }
                 // netd attaches its programs (the shim's stand-in, ebpf.rs)
                 // to the cgroup v2 root, which it looks up in init's
                 // cgroup.rc, and exits when it is not there. Init writes
@@ -1329,6 +1346,61 @@ mod android {
                 ] {
                     bound.push((format!("/vendor/etc/permissions/{f}"), no_bt.clone()));
                 }
+                if rom.android_api >= 33 {
+                    // An app may not change the firewall: every iptables-restore
+                    // fails. Android 13's netd then exits (BandwidthController),
+                    // and the zygote restarts with it; earlier ones went on.
+                    // netd keeps one iptables-restore per IP version, writes
+                    // rule batches followed by "#PING" and waits for "#PING" on
+                    // its output. This one takes every batch and answers each
+                    // ping: a firewall that accepts rules and enforces none,
+                    // as Nestbox's other netd stand-ins. A chain listing
+                    // (`-L`, netd's tether counters) gets the two header lines
+                    // of an empty chain: system_server fails to start when
+                    // netd cannot parse them.
+                    let ipt = dir.join("iptables-restore");
+                    ctx(
+                        fs::write(
+                            &ipt,
+                            r##"#!/system/bin/sh
+# Nestbox: accepts every rule batch, applies none.
+while IFS= read -r line; do
+    case "$line" in
+    "#PING") echo "#PING" ;;
+    *"-L "*)
+        chain=${line##*-L }
+        chain=${chain%% *}
+        echo "Chain $chain (1 references)"
+        echo "    pkts      bytes target     prot opt in     out     source               destination"
+        ;;
+    esac
+done
+"##,
+                        ),
+                        "write",
+                        &ipt,
+                    )?;
+                    ctx(
+                        fs::set_permissions(&ipt, fs::Permissions::from_mode(0o755)),
+                        "chmod",
+                        &ipt,
+                    )?;
+                    for b in ["iptables-restore", "ip6tables-restore"] {
+                        bound.push((format!("/system/bin/{b}"), ipt.clone()));
+                    }
+                    // netd sets data alerts and quotas by writing the quota
+                    // module's files (/proc/net/xt_quota/globalAlert, one per
+                    // interface quota), which an app may not; Android 13's
+                    // system_server dies when the global alert fails. They
+                    // are plain files here, which nothing reads back.
+                    let quota = dir.join("xt_quota");
+                    ctx(fs::create_dir_all(&quota), "create", &quota)?;
+                    let alert = quota.join("globalAlert");
+                    if !alert.exists() {
+                        ctx(fs::write(&alert, b"0\n"), "write", &alert)?;
+                    }
+                    bound.push(("/proc/net/xt_quota".into(), quota));
+                }
             }
             // vold aborts FUSE connections it left behind by listing this
             // directory, and dies when it may not (an app may not); there
@@ -1352,10 +1424,10 @@ mod android {
                 bound.push((format!("/linkerconfig/{sub}"), d));
             }
             bound.push(("/linkerconfig".into(), lc.join("bootstrap")));
-            let patches = if rom.android_api >= 31 {
-                PATCHES_31
-            } else {
-                PATCHES_30
+            let patches = match rom.android_api {
+                33.. => PATCHES_33,
+                31..=32 => PATCHES_31,
+                _ => PATCHES_30,
             };
             bound.extend(patched_binaries(&dir, patches)?);
         }

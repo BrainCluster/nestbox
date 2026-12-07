@@ -322,6 +322,7 @@ pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
 
 const AF_NETLINK: u16 = 16;
 const AF_PACKET: u16 = 17;
+const AF_KEY: u16 = 15;
 const SOCK_DGRAM: usize = 2;
 const SOL_SOCKET: usize = 1;
 const SO_DOMAIN: usize = 39;
@@ -340,6 +341,19 @@ const NETLINK_KOBJECT_UEVENT: usize = 15;
 pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
     // SAFETY: plain syscalls.
     unsafe {
+        if a[0] as u16 == AF_KEY {
+            // PF_KEY sockets need CAP_NET_ADMIN. Android 13's traffic
+            // controller opens and closes one only to make the kernel wait
+            // for BPF readers (synchronize_rcu) after switching its stats
+            // map, and fails the switch when it cannot (card E11). Nothing
+            // here reads those maps, so a stand-in will do.
+            let r = raw(nr::SOCKET as usize, a);
+            return if r == -(EACCES as isize) || r == -(EPERM as isize) {
+                sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
+            } else {
+                r
+            };
+        }
         if a[0] as u16 == AF_PACKET {
             // Packet sockets need CAP_NET_RAW. The guest's interfaces are
             // Nestbox's, with no link-layer traffic to see, so a socket

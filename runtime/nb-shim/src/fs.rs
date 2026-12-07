@@ -1173,7 +1173,32 @@ pub unsafe fn mkdirat(dirfd: i32, p: *const u8, mode: u32) -> R {
     if r == 0 {
         meta_set(&Target::Path(&hp, true), &m);
     }
+    if r == -(EEXIST as isize) && is_unpacked_apex(g.bytes(), &hp) {
+        return Ok(0);
+    }
     Ok(r)
+}
+
+/// True for `/apex/<name>` when it holds an APEX module that `nb.py rootfs
+/// fetch` unpacked there (it has an `apex_manifest.pb`). Android 13's apexd
+/// activates flattened modules by creating that directory and binding the
+/// module onto it, and skips a module whose `mkdir` fails, so it listed
+/// none (card E11). Such a directory counts as a new, empty mount point:
+/// its `mkdir` succeeds, and the bind onto it is a no-op ([`mount`]).
+fn is_unpacked_apex(guest: &[u8], hp: &HostPath) -> bool {
+    let Some(name) = guest.strip_prefix(b"/apex/") else {
+        return false;
+    };
+    const MANIFEST: &[u8] = b"/apex_manifest.pb\0";
+    if name.is_empty() || name.contains(&b'/') || hp.len + MANIFEST.len() > HP_CAP {
+        return false;
+    }
+    let mut p = HostPath::new();
+    p.buf[..hp.len].copy_from_slice(hp.bytes());
+    p.buf[hp.len..hp.len + MANIFEST.len()].copy_from_slice(MANIFEST);
+    p.len = hp.len + MANIFEST.len() - 1;
+    // SAFETY: valid NUL-terminated host path.
+    unsafe { sys!(nr::FACCESSAT, AT_FDCWD, p.ptr(), 0usize) == 0 }
 }
 
 /// # Safety

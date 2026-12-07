@@ -246,8 +246,8 @@ const PRCTL_TRAPPED: &[u32] = &[
 ];
 // kill(-1, sig) would hit every process of the host app, not only the guest.
 const KILL_EVERYONE: &[u32] = &[u32::MAX];
-// AF_NETLINK, AF_PACKET.
-const SOCKET_NETLINK: &[u32] = &[16, 17];
+// AF_KEY, AF_NETLINK, AF_PACKET (sorted).
+const SOCKET_NETLINK: &[u32] = &[15, 16, 17];
 const SO_PEERCRED: &[u32] = &[17];
 // SO_SNDBUFFORCE, SO_RCVBUFFORCE: need CAP_NET_ADMIN.
 const SO_BUFFORCE: &[u32] = &[32, 33];

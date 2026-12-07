@@ -46,6 +46,38 @@ int renderControl_server_context_t::initDispatchByName(void *(*getProc)(const ch
 	rcSetPuid = (rcSetPuid_server_proc_t) getProc("rcSetPuid", userData);
 	rcUpdateColorBufferDMA = (rcUpdateColorBufferDMA_server_proc_t) getProc("rcUpdateColorBufferDMA", userData);
 	rcCreateColorBufferDMA = (rcCreateColorBufferDMA_server_proc_t) getProc("rcCreateColorBufferDMA", userData);
+	rcWaitSyncKHR = (rcWaitSyncKHR_server_proc_t) getProc("rcWaitSyncKHR", userData);
+	rcCompose = (rcCompose_server_proc_t) getProc("rcCompose", userData);
+	rcCreateDisplay = (rcCreateDisplay_server_proc_t) getProc("rcCreateDisplay", userData);
+	rcDestroyDisplay = (rcDestroyDisplay_server_proc_t) getProc("rcDestroyDisplay", userData);
+	rcSetDisplayColorBuffer = (rcSetDisplayColorBuffer_server_proc_t) getProc("rcSetDisplayColorBuffer", userData);
+	rcGetDisplayColorBuffer = (rcGetDisplayColorBuffer_server_proc_t) getProc("rcGetDisplayColorBuffer", userData);
+	rcGetColorBufferDisplay = (rcGetColorBufferDisplay_server_proc_t) getProc("rcGetColorBufferDisplay", userData);
+	rcGetDisplayPose = (rcGetDisplayPose_server_proc_t) getProc("rcGetDisplayPose", userData);
+	rcSetDisplayPose = (rcSetDisplayPose_server_proc_t) getProc("rcSetDisplayPose", userData);
+	rcSetColorBufferVulkanMode = (rcSetColorBufferVulkanMode_server_proc_t) getProc("rcSetColorBufferVulkanMode", userData);
+	rcReadColorBufferYUV = (rcReadColorBufferYUV_server_proc_t) getProc("rcReadColorBufferYUV", userData);
+	rcIsSyncSignaled = (rcIsSyncSignaled_server_proc_t) getProc("rcIsSyncSignaled", userData);
+	rcCreateColorBufferWithHandle = (rcCreateColorBufferWithHandle_server_proc_t) getProc("rcCreateColorBufferWithHandle", userData);
+	rcCreateBuffer = (rcCreateBuffer_server_proc_t) getProc("rcCreateBuffer", userData);
+	rcCloseBuffer = (rcCloseBuffer_server_proc_t) getProc("rcCloseBuffer", userData);
+	rcSetColorBufferVulkanMode2 = (rcSetColorBufferVulkanMode2_server_proc_t) getProc("rcSetColorBufferVulkanMode2", userData);
+	rcMapGpaToBufferHandle = (rcMapGpaToBufferHandle_server_proc_t) getProc("rcMapGpaToBufferHandle", userData);
+	rcCreateBuffer2 = (rcCreateBuffer2_server_proc_t) getProc("rcCreateBuffer2", userData);
+	rcMapGpaToBufferHandle2 = (rcMapGpaToBufferHandle2_server_proc_t) getProc("rcMapGpaToBufferHandle2", userData);
+	rcFlushWindowColorBufferAsyncWithFrameNumber = (rcFlushWindowColorBufferAsyncWithFrameNumber_server_proc_t) getProc("rcFlushWindowColorBufferAsyncWithFrameNumber", userData);
+	rcSetTracingForPuid = (rcSetTracingForPuid_server_proc_t) getProc("rcSetTracingForPuid", userData);
+	rcMakeCurrentAsync = (rcMakeCurrentAsync_server_proc_t) getProc("rcMakeCurrentAsync", userData);
+	rcComposeAsync = (rcComposeAsync_server_proc_t) getProc("rcComposeAsync", userData);
+	rcDestroySyncKHRAsync = (rcDestroySyncKHRAsync_server_proc_t) getProc("rcDestroySyncKHRAsync", userData);
+	rcComposeWithoutPost = (rcComposeWithoutPost_server_proc_t) getProc("rcComposeWithoutPost", userData);
+	rcComposeAsyncWithoutPost = (rcComposeAsyncWithoutPost_server_proc_t) getProc("rcComposeAsyncWithoutPost", userData);
+	rcCreateDisplayById = (rcCreateDisplayById_server_proc_t) getProc("rcCreateDisplayById", userData);
+	rcSetDisplayPoseDpi = (rcSetDisplayPoseDpi_server_proc_t) getProc("rcSetDisplayPoseDpi", userData);
+	rcReadColorBufferDMA = (rcReadColorBufferDMA_server_proc_t) getProc("rcReadColorBufferDMA", userData);
+	rcGetFBDisplayConfigsCount = (rcGetFBDisplayConfigsCount_server_proc_t) getProc("rcGetFBDisplayConfigsCount", userData);
+	rcGetFBDisplayConfigsParam = (rcGetFBDisplayConfigsParam_server_proc_t) getProc("rcGetFBDisplayConfigsParam", userData);
+	rcGetFBDisplayActiveConfig = (rcGetFBDisplayActiveConfig_server_proc_t) getProc("rcGetFBDisplayActiveConfig", userData);
 	return 0;
 }
 

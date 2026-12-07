@@ -48,6 +48,38 @@ typedef int (renderControl_APIENTRY *rcDestroySyncKHR_server_proc_t) (uint64_t);
 typedef void (renderControl_APIENTRY *rcSetPuid_server_proc_t) (uint64_t);
 typedef int (renderControl_APIENTRY *rcUpdateColorBufferDMA_server_proc_t) (uint32_t, GLint, GLint, GLint, GLint, GLenum, GLenum, void*, uint32_t);
 typedef uint32_t (renderControl_APIENTRY *rcCreateColorBufferDMA_server_proc_t) (uint32_t, uint32_t, GLenum, int);
+typedef void (renderControl_APIENTRY *rcWaitSyncKHR_server_proc_t) (uint64_t, EGLint);
+typedef GLint (renderControl_APIENTRY *rcCompose_server_proc_t) (uint32_t, void*);
+typedef int (renderControl_APIENTRY *rcCreateDisplay_server_proc_t) (uint32_t*);
+typedef int (renderControl_APIENTRY *rcDestroyDisplay_server_proc_t) (uint32_t);
+typedef int (renderControl_APIENTRY *rcSetDisplayColorBuffer_server_proc_t) (uint32_t, uint32_t);
+typedef int (renderControl_APIENTRY *rcGetDisplayColorBuffer_server_proc_t) (uint32_t, uint32_t*);
+typedef int (renderControl_APIENTRY *rcGetColorBufferDisplay_server_proc_t) (uint32_t, uint32_t*);
+typedef int (renderControl_APIENTRY *rcGetDisplayPose_server_proc_t) (uint32_t, GLint*, GLint*, uint32_t*, uint32_t*);
+typedef int (renderControl_APIENTRY *rcSetDisplayPose_server_proc_t) (uint32_t, GLint, GLint, uint32_t, uint32_t);
+typedef GLint (renderControl_APIENTRY *rcSetColorBufferVulkanMode_server_proc_t) (uint32_t, uint32_t);
+typedef void (renderControl_APIENTRY *rcReadColorBufferYUV_server_proc_t) (uint32_t, GLint, GLint, GLint, GLint, void*, uint32_t);
+typedef int (renderControl_APIENTRY *rcIsSyncSignaled_server_proc_t) (uint64_t);
+typedef void (renderControl_APIENTRY *rcCreateColorBufferWithHandle_server_proc_t) (uint32_t, uint32_t, GLenum, uint32_t);
+typedef uint32_t (renderControl_APIENTRY *rcCreateBuffer_server_proc_t) (uint32_t);
+typedef void (renderControl_APIENTRY *rcCloseBuffer_server_proc_t) (uint32_t);
+typedef GLint (renderControl_APIENTRY *rcSetColorBufferVulkanMode2_server_proc_t) (uint32_t, uint32_t, uint32_t);
+typedef int (renderControl_APIENTRY *rcMapGpaToBufferHandle_server_proc_t) (uint32_t, uint64_t);
+typedef uint32_t (renderControl_APIENTRY *rcCreateBuffer2_server_proc_t) (uint64_t, uint32_t);
+typedef int (renderControl_APIENTRY *rcMapGpaToBufferHandle2_server_proc_t) (uint32_t, uint64_t, uint64_t);
+typedef void (renderControl_APIENTRY *rcFlushWindowColorBufferAsyncWithFrameNumber_server_proc_t) (uint32_t, uint32_t);
+typedef void (renderControl_APIENTRY *rcSetTracingForPuid_server_proc_t) (uint64_t, uint32_t, uint64_t);
+typedef void (renderControl_APIENTRY *rcMakeCurrentAsync_server_proc_t) (uint32_t, uint32_t, uint32_t);
+typedef void (renderControl_APIENTRY *rcComposeAsync_server_proc_t) (uint32_t, void*);
+typedef void (renderControl_APIENTRY *rcDestroySyncKHRAsync_server_proc_t) (uint64_t);
+typedef GLint (renderControl_APIENTRY *rcComposeWithoutPost_server_proc_t) (uint32_t, void*);
+typedef void (renderControl_APIENTRY *rcComposeAsyncWithoutPost_server_proc_t) (uint32_t, void*);
+typedef int (renderControl_APIENTRY *rcCreateDisplayById_server_proc_t) (uint32_t);
+typedef int (renderControl_APIENTRY *rcSetDisplayPoseDpi_server_proc_t) (uint32_t, GLint, GLint, uint32_t, uint32_t, uint32_t);
+typedef int (renderControl_APIENTRY *rcReadColorBufferDMA_server_proc_t) (uint32_t, GLint, GLint, GLint, GLint, GLenum, GLenum, void*, uint32_t);
+typedef int (renderControl_APIENTRY *rcGetFBDisplayConfigsCount_server_proc_t) ();
+typedef int (renderControl_APIENTRY *rcGetFBDisplayConfigsParam_server_proc_t) (int, EGLint);
+typedef int (renderControl_APIENTRY *rcGetFBDisplayActiveConfig_server_proc_t) ();
 
 
 #endif
