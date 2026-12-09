@@ -583,6 +583,55 @@ tested). A development container's `/data` damaged by interrupted boots made
 7.1's system_server fail natively too ("No original dex files"); a fresh
 `guest setup` fixed it, and translated boots do not cause it.
 
+### 9.1 Cold start, measured again (2026-12-09, F3)
+
+`hello32`'s cold start in a 7.1 guest with its 32-bit side translated
+(`guest app32bench`, median of five): 4.2 s before the changes below
+(3.75 s on 2026-12-02, before card Y10's protection was on by default).
+
+Profile of the app's process during a cold start (`simpleperf record -a
+--call-graph fp`, frames symbolised with the unstripped
+`build/a32-cmake/nb-a32`): 58% nb-a32, 34-38% kernel, 4-7% translated
+code. The kernel time was memory churn caused by two things in Dynarmic,
+not by compiling:
+
+- Each IR block's `Common::Pool` slab (4096 instructions) was larger than
+  what scudo serves from its pools: every block mapped one and gave its
+  pages back (`madvise`, `clear_page`, `unmap_page_range`), about a third
+  of the start.
+- `RegAlloc` seeded its spill choice from `std::random_device`, which
+  opened, read and closed `/dev/urandom` for every block (6-8%).
+
+Dynarmic patch 0005 keeps up to eight freed slabs per thread and gives
+`RegAlloc` a fixed seed. Cold start 4.2 s -> 3.0 s (-28%); kernel time 10%,
+translated code 20% of the process. `test a32` passes; `e4` (both modes)
+and `m4` translated pass.
+
+What the start still costs: Dynarmic's code generation (register
+allocation and emission, ~37% of the process), IR generation (~17%,
+decoding plus the optimisation passes), malloc (~10%).
+
+**How much is translated twice.** With a container file `a32-stats`,
+nb-a32 counts per thread the instructions it translates for the first time
+in the process, those another thread had translated, and its own repeats
+(`stats_code_read`; logged at thread exit and, for every thread, on
+`kill -URG <pid>`; Dynarmic reads each instruction twice while translating
+it, so the raw counts are doubled). In a cold start, without what the app
+inherited from zygote: the main thread translated about 91 000
+instructions, 2 300 of them already translated by another thread; the
+other 14 threads translated about 35 000 new ones and 151 000 that another
+thread of the process (or zygote's) had translated. **About 54% of the
+start's translation repeats work already done**, because every thread but
+the main one starts with an empty cache (the GL thread 86%, RenderThread
+half). One code cache per process, which a fork keeps, would remove it.
+
+**No IR optimisation passes (tried, dropped).** Without `GetSetElimination`
+and `ConstProp`: cold start 2.94 s against 3.01 s (within the runs'
+spread, 2.79-3.16 s), but the CPU benchmark 1 058 ms against 795 ms
+(+33%; crc32 and matmul twice as slow) and hello32's work per frame
+14.6 ms against 12.5 ms. The passes are a small part of a translation, and
+translating hot blocks again later could win back at most that.
+
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
 Old JITs (Unity's Mono before 2017) write code into writable and

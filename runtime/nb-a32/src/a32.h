@@ -143,6 +143,12 @@ void invalidate_all(uint32_t start, uint32_t len);
 // Card Y10's page protection (Space::fetch), on unless NB_A32_SMC=0 or an
 // `a32-no-smc` file in the container turns it off.
 extern bool smc_protect;
+// Measuring translation (container file `a32-stats`, main.cpp): see
+// stats_code_read and stats_log in thread.cpp.
+extern bool stats_on;
+struct Thread;
+void stats_log(Thread* t, const char* why);
+void stats_log_all();
 
 // Applies the ranges other threads queued for this one (its own thread).
 struct Thread;
@@ -238,6 +244,10 @@ struct Thread {
     // before the Jit is freed); the process's first thread has none.
     pthread_t host{};
     bool joinable = false;
+    // stats_on: instructions this thread translated (one bit per halfword
+    // of the guest's address space) and the counts stats_log reports.
+    uint8_t* seen = nullptr;
+    uint64_t st_new = 0, st_other = 0, st_self = 0;
     uint32_t tpidruro = 0, tpidrurw = 0;
     uint32_t clear_tid = 0;           // set_tid_address / CLONE_CHILD_CLEARTID
     uint32_t robust_list = 0;

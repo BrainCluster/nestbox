@@ -1,0 +1,96 @@
+Translation speed (cold starts): each IR block's Pool slab was malloc'd and freed,
+which gave its pages back to the kernel every block (a third of a translated app's
+start); freed slabs are now kept per thread. RegAlloc seeded its spill choice from
+std::random_device, which opened /dev/urandom for every block; a fixed seed now.
+
+diff --git a/src/dynarmic/backend/arm64/reg_alloc.h b/src/dynarmic/backend/arm64/reg_alloc.h
+index 3a2d5388..4ea9c7a3 100644
+--- a/src/dynarmic/backend/arm64/reg_alloc.h
++++ b/src/dynarmic/backend/arm64/reg_alloc.h
+@@ -158,7 +158,7 @@ public:
+     using ArgumentInfo = std::array<Argument, IR::max_arg_count>;
+ 
+     explicit RegAlloc(oaknut::CodeGenerator& code, FpsrManager& fpsr_manager, std::vector<int> gpr_order, std::vector<int> fpr_order)
+-            : code{code}, fpsr_manager{fpsr_manager}, gpr_order{gpr_order}, fpr_order{fpr_order}, rand_gen{std::random_device{}()} {}
++            : code{code}, fpsr_manager{fpsr_manager}, gpr_order{gpr_order}, fpr_order{fpr_order}, rand_gen{0x6e62a32u} {}  // Nestbox: fixed seed, not std::random_device (it opened /dev/urandom for every block)
+ 
+     ArgumentInfo GetArgumentInfo(IR::Inst* inst);
+     bool WasValueDefined(IR::Inst* inst) const;
+diff --git a/src/dynarmic/common/memory_pool.cpp b/src/dynarmic/common/memory_pool.cpp
+index a62cd112..ff2831e7 100644
+--- a/src/dynarmic/common/memory_pool.cpp
++++ b/src/dynarmic/common/memory_pool.cpp
+@@ -9,16 +9,62 @@
+ 
+ namespace Dynarmic::Common {
+ 
++namespace {
++
++// Freed slabs kept per thread for the next Pool (Nestbox, nb-a32). Every IR
++// block has a Pool whose slab (4096 instructions) is larger than what the
++// allocator serves from its own pools; freeing it gave the pages back to
++// the kernel and the next block faulted new zeroed ones in: about a third
++// of a translated app's start-up time.
++struct SlabCache {
++    static constexpr size_t N = 8;
++    size_t size[N] = {};
++    char* slab[N] = {};
++    size_t count = 0;
++
++    char* Take(size_t bytes) {
++        for (size_t i = 0; i < count; i++) {
++            if (size[i] == bytes) {
++                char* s = slab[i];
++                count--;
++                size[i] = size[count];
++                slab[i] = slab[count];
++                return s;
++            }
++        }
++        return static_cast<char*>(std::malloc(bytes));
++    }
++
++    void Give(char* s, size_t bytes) {
++        if (!s) return;
++        if (count < N) {
++            size[count] = bytes;
++            slab[count] = s;
++            count++;
++        } else {
++            std::free(s);
++        }
++    }
++
++    ~SlabCache() {
++        for (size_t i = 0; i < count; i++) std::free(slab[i]);
++    }
++};
++
++thread_local SlabCache slab_cache;
++
++}  // namespace
++
+ Pool::Pool(size_t object_size, size_t initial_pool_size)
+         : object_size(object_size), slab_size(initial_pool_size) {
+     AllocateNewSlab();
+ }
+ 
+ Pool::~Pool() {
+-    std::free(current_slab);
++    slab_cache.Give(current_slab, object_size * slab_size);
+ 
+     for (char* slab : slabs) {
+-        std::free(slab);
++        slab_cache.Give(slab, object_size * slab_size);
+     }
+ }
+ 
+@@ -36,7 +82,7 @@ void* Pool::Alloc() {
+ }
+ 
+ void Pool::AllocateNewSlab() {
+-    current_slab = static_cast<char*>(std::malloc(object_size * slab_size));
++    current_slab = slab_cache.Take(object_size * slab_size);
+     current_ptr = current_slab;
+     remaining = slab_size;
+ }

@@ -347,6 +347,10 @@ void install_host_handlers() {
 
 void on_sample(int, siginfo_t*, void*) {
     Thread* t = self;
+    // With `a32-stats`, every thread's translation counts, at once: an idle
+    // app's threads would only take the sample when they next run (debug
+    // only; skipped if the thread list is busy).
+    if (stats_on) stats_log_all();
     sample_request.store(true);
     if (t && t->jit) t->jit->HaltExecution(HALT_SAMPLE);
 }

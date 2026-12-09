@@ -130,10 +130,87 @@ template<typename T> bool Env::cas(uint32_t a, T v, T expected) {
     return __atomic_compare_exchange_n(reinterpret_cast<T*>(g2h(a)), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
+// ---------------------------------------------------------------------------
+// Measuring translation (container file `a32-stats`): Dynarmic reads each
+// instruction it translates through MemoryReadCode, so counting those reads
+// counts translated instructions. Per thread: those translated for the
+// first time in the process, those another thread had translated (what one
+// code cache per process would save) and the thread's own repeats (after
+// an invalidation or a full code cache). A fork keeps the counts and the
+// bitmaps, as it keeps the translations.
+
+namespace {
+
+std::atomic<int> stats_state{0};  // 0 not known yet, 1 on, 2 off
+uint8_t* proc_seen = nullptr;
+std::mutex proc_seen_lock;
+
+// One bit per halfword of the 32-bit address space: 256 MB reserved, pages
+// only where code was translated.
+uint8_t* new_bitmap() {
+    void* p = mmap(nullptr, size_t{1} << 28, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1,
+                   0);
+    return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+}
+
+void stats_code_read(Thread* t, uint32_t a) {
+    int s = stats_state.load(std::memory_order_relaxed);
+    if (s == 0) {
+        if (!log_init()) return;  // the process state is not mapped yet
+        s = stats_on ? 1 : 2;
+        stats_state.store(s);
+    }
+    if (s != 1) return;
+    if (!proc_seen) {
+        std::lock_guard g(proc_seen_lock);
+        if (!proc_seen) proc_seen = new_bitmap();
+    }
+    if (!t->seen) t->seen = new_bitmap();
+    if (!proc_seen || !t->seen) return;
+    uint32_t i = a >> 1;
+    uint8_t bit = uint8_t(1u << (i & 7));
+    uint8_t& mine = t->seen[i >> 3];
+    uint8_t any = __atomic_fetch_or(&proc_seen[i >> 3], bit, __ATOMIC_RELAXED);
+    if (mine & bit)
+        t->st_self++;
+    else if (any & bit)
+        t->st_other++;
+    else
+        t->st_new++;
+    mine |= bit;
+}
+
+}  // namespace
+
+void stats_log(Thread* t, const char* why) {
+    if (stats_state.load() != 1) return;
+    char comm[32] = "?";
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/task/%d/comm", t->tid);
+    long fd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>(path), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        long n = raw(__NR_read, fd, reinterpret_cast<long>(comm), sizeof comm - 1);
+        raw(__NR_close, fd);
+        comm[n > 0 ? n : 0] = 0;
+        if (char* nl = strchr(comm, '\n')) *nl = 0;
+    }
+    logf("stats %s pid %d tid %d %s: translated new %llu, other threads' %llu, own again %llu\n", why,
+         static_cast<int>(raw(__NR_getpid)), t->tid, comm, static_cast<unsigned long long>(t->st_new),
+         static_cast<unsigned long long>(t->st_other), static_cast<unsigned long long>(t->st_self));
+}
+
+// Every thread's counts (the SIGURG handler; skipped if the list is busy).
+void stats_log_all() {
+    if (!proc().lock.try_lock()) return;
+    for (Thread* o : proc().threads) stats_log(o, "now");
+    proc().lock.unlock();
+}
+
 std::optional<uint32_t> Env::MemoryReadCode(uint32_t a) {
     // As the kernel: code runs only from executable pages. So only those
     // hold translated code, and only changes to them invalidate it (card Y9).
     if (!space.fetch(a)) return std::nullopt;
+    if (stats_state.load(std::memory_order_relaxed) != 2) stats_code_read(t, a);
     if ((a & (PAGE - 1)) > PAGE - 4 && !space.fetch(a + 3)) {
         // The word ends on the next page: its first half may still be a
         // whole 16-bit Thumb instruction.
@@ -272,6 +349,7 @@ void take_sample(Thread* t) {
         for (Thread* o : proc().threads)
             if (o != t && o->jit) o->jit->HaltExecution(HALT_SAMPLE);
     }
+    stats_log(t, "sample");
     auto& r = t->jit->Regs();
     logf("sample tid %d pc %08x%s lr %08x sp %08x r0 %08x r1 %08x r2 %08x r3 %08x\n", t->tid, r[15],
          (t->jit->Cpsr() & 0x20) ? " thumb" : "", r[14], r[13], r[0], r[1], r[2], r[3]);
@@ -336,6 +414,7 @@ void exit_robust_list(Thread* t) {
 
 [[noreturn]] void thread_exit(int code) {
     Thread* t = self;
+    stats_log(t, "exit");
     exit_robust_list(t);
     {
         std::lock_guard g(proc().lock);

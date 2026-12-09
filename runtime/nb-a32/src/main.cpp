@@ -53,6 +53,7 @@ std::string log_path;
 
 bool log_ready = false;
 bool smc_protect = true;
+bool stats_on = false;
 bool trace_some = false;
 std::bitset<512> trace_only;
 
@@ -74,6 +75,11 @@ std::string find_log_path() {
     // turns it off (pages protected until now are released as written).
     if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-no-smc").c_str()), F_OK) == 0)
         smc_protect = false;
+    // Measuring: what each thread translates, logged on SIGURG and at
+    // thread exit, while the container has an `a32-stats` file
+    // (thread.cpp, stats_code_read).
+    if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-stats").c_str()), F_OK) == 0)
+        stats_on = true;
     // Debugging: guest syscalls into the log while the container has an
     // `a32-trace` file: every one, or those whose numbers it lists.
     long tfd = raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-trace").c_str()),
