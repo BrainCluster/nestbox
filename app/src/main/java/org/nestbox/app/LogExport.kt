@@ -50,8 +50,14 @@ object LogExport {
                 names += "log/${f.name}"
             }
             if (running) {
+                // `-b all` came with Android 5.0; older logcat takes the buffers one by one.
+                val buffers = if (Library.containerApi(dir) in 1..20) {
+                    listOf("-b", "main", "-b", "system", "-b", "radio", "-b", "events")
+                } else {
+                    listOf("-b", "all")
+                }
                 val r = GuestShell.run(
-                    context, listOf("/system/bin/logcat", "-d", "-b", "all", "-v", "threadtime"), 60, containerId,
+                    context, listOf("/system/bin/logcat", "-d") + buffers + listOf("-v", "threadtime"), 60, containerId,
                 )
                 put(GUEST_LOGCAT, (r.output + if (r.exitCode != 0) "\n(logcat exited with ${r.exitCode})\n" else "").toByteArray())
             }

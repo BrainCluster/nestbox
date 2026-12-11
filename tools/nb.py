@@ -370,7 +370,8 @@ def cmd_instrument(args) -> int:
               timeout=args.timeout)
     # `am instrument -r` prints one status block per test start and end:
     # INSTRUMENTATION_STATUS: key=value lines, then
-    # INSTRUMENTATION_STATUS_CODE: 1 (start), 0 (pass), -2 (fail), -1 (error), -3 (skipped).
+    # INSTRUMENTATION_STATUS_CODE: 1 (start), 0 (pass), -2 (fail), -1 (error), -3 (ignored),
+    # -4 (an assumption failed: skipped, as JUnit counts it).
     tests, failures, fields = 0, [], {}
     for line in out.splitlines():
         m = re.match(r"INSTRUMENTATION_STATUS: (\w+)=(.*)", line)
@@ -384,8 +385,9 @@ def cmd_instrument(args) -> int:
             if code != "1":
                 tests += 1
                 name = f"{fields.get('class', '?').rsplit('.', 1)[-1]}.{fields.get('test', '?')}"
-                word = {"0": "ok", "-3": "ok"}.get(code, "not ok")
-                print(f"{word} {tests} - {name}{' # SKIP' if code == '-3' else ''}")
+                skipped = code in ("-3", "-4")
+                word = "ok" if code == "0" or skipped else "not ok"
+                print(f"{word} {tests} - {name}{' # SKIP' if skipped else ''}")
                 if word == "not ok":
                     failures.append(name)
             fields = {}

@@ -45,7 +45,7 @@ file picker, `CreateDocument`), then writes one zip:
 |---|---|
 | `info.txt` | app version; phone maker, model, Android version, ABIs, kernel; `container.json`; running or not; the phone check's results |
 | `log/<name>` | every file in the container's `log/`: `supervisor.log` (the supervisor's stdout and stderr; empty after a run without errors), `kmsg.log` (guest kernel log), `netd.log` |
-| `guest-logcat.txt` | `logcat -d -b all -v threadtime` in the guest; only while it runs |
+| `guest-logcat.txt` | `logcat -d -b all -v threadtime` in the guest (below API 21, which lacks `-b all`: `-b main -b system -b radio -b events`); only while it runs |
 | `app-logcat.txt` | `logcat -d -v threadtime` as the app, which shows only the app's own processes |
 
 The screen warns that the logs can name the apps and websites used in the

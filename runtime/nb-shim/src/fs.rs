@@ -992,7 +992,7 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
         }
     }
     // The kernel log is a plain file on the host; every writer must append.
-    let flags = if g.bytes() == b"/dev/kmsg" {
+    let flags = if g.bytes() == b"/dev/kmsg" || g.bytes() == b"/dev/__kmsg__" {
         flags | O_APPEND
     } else {
         flags
@@ -1303,6 +1303,26 @@ fn is_unpacked_apex(guest: &[u8], hp: &HostPath) -> bool {
     unsafe { sys!(nr::FACCESSAT, AT_FDCWD, p.ptr(), 0usize) == 0 }
 }
 
+/// Makes `hp` a symlink to the host file bound at the guest's `/dev/kmsg`.
+/// None when there is no such binding.
+fn kmsg_node(hp: &HostPath) -> Option<isize> {
+    let st = st();
+    for i in 0..(st.n_bindings as usize).min(st.bindings.len()) {
+        if st.bindings[i].guest.as_bytes() != b"/dev/kmsg" {
+            continue;
+        }
+        let host = st.bindings[i].host.as_bytes();
+        let mut target = [0u8; 256];
+        if host.len() >= target.len() {
+            return None;
+        }
+        target[..host.len()].copy_from_slice(host);
+        // SAFETY: valid NUL-terminated paths.
+        return Some(unsafe { sys!(nr::SYMLINKAT, target.as_ptr(), AT_FDCWD, hp.ptr()) });
+    }
+    None
+}
+
 /// # Safety
 /// Guest pointers must be valid per the syscall's contract.
 pub unsafe fn mknodat(dirfd: i32, p: *const u8, mode: u32, dev: u32) -> R {
@@ -1327,6 +1347,14 @@ pub unsafe fn mknodat(dirfd: i32, p: *const u8, mode: u32, dev: u32) -> R {
         if let Some(node) = host_node {
             // SAFETY: valid NUL-terminated paths.
             return Ok(unsafe { sys!(nr::SYMLINKAT, node.as_ptr(), AT_FDCWD, hp.ptr()) });
+        }
+        // The kernel log. Android 4.4's init makes its own node for it
+        // (/dev/__kmsg__) instead of opening /dev/kmsg; link the node to
+        // the file the guest's /dev/kmsg is bound to.
+        if (dev >> 8 & 0xfff, dev & 0xff) == (1, 11) {
+            if let Some(r) = kmsg_node(&hp) {
+                return Ok(r);
+            }
         }
     }
     // Other device nodes become empty placeholder files (SP4 section 6).
