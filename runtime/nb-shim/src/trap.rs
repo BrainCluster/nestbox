@@ -2185,7 +2185,13 @@ unsafe fn rt_sigprocmask(a: &[usize; 6], uc: *mut u8) -> isize {
 ///
 /// # Safety
 /// Pointers in `a` follow the syscall's contract.
-unsafe fn with_clean_mask(n: u32, a: &[usize; 6], idx: usize, size_idx: usize, strip: bool) -> isize {
+unsafe fn with_clean_mask(
+    n: u32,
+    a: &[usize; 6],
+    idx: usize,
+    size_idx: usize,
+    strip: bool,
+) -> isize {
     let set = a[idx] as *const u8;
     let size = a[size_idx];
     // SAFETY: caller contract.
