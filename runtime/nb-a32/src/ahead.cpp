@@ -257,7 +257,11 @@ void dump() {
 
 // Spares (zygote makes them; its children take them).
 constexpr size_t SPARES = 6;         // thread roles with a spare
-constexpr size_t SPARE_MAX = 30'000;  // blocks translated ahead per spare
+// Zygote's memory: a translated block costs it about 3 KB, so what it
+// translates ahead has a budget (about 240 MB), the main threads' first.
+constexpr size_t AHEAD_MAX = 80'000;  // blocks in all
+constexpr size_t MAIN_MAX = 35'000;   // for the main threads
+constexpr size_t SPARE_MAX = 15'000;  // per spare
 constexpr size_t APPS_MAX = 16;       // records zygote reads
 
 struct Spare {
@@ -363,7 +367,8 @@ void load(Thread* me) {
         for (auto& [n, loc] : v) todo.locs.emplace_back(t, loc);
         return v.size();
     };
-    size_t main_n = count.count("main") ? add(me, count["main"], SIZE_MAX) : 0;
+    size_t main_n = count.count("main") ? add(me, count["main"], MAIN_MAX) : 0;
+    size_t budget = AHEAD_MAX - main_n;
     std::vector<std::pair<size_t, std::string>> roles;
     for (auto& [role, c] : count)
         if (role != "main") roles.emplace_back(c.size(), role);
@@ -376,6 +381,7 @@ void load(Thread* me) {
     if (roles.size() > n_spares) roles.resize(n_spares);
     std::string spare_text;
     for (auto& [size, role] : roles) {
+        if (budget < 1000) break;
         Thread* s = nullptr;
         {
             std::lock_guard g(spares_lock);
@@ -386,7 +392,9 @@ void load(Thread* me) {
                 spares.push_back({role, s});
             }
         }
-        spare_text += " " + role + "=" + std::to_string(add(s, count[role], SPARE_MAX));
+        size_t n = add(s, count[role], std::min(SPARE_MAX, budget));
+        budget -= n;
+        spare_text += " " + role + "=" + std::to_string(n);
     }
     logf("ahead: zygote %s: %zu apps; main=%zu; spares:%s; read in %lld ms\n", wall().c_str(), apps, main_n,
          spare_text.c_str(), static_cast<long long>((now_ns() - t0) / 1'000'000));

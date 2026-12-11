@@ -765,6 +765,13 @@ fork keeps the forking thread's code cache. So:
 
 A container file `a32-no-ahead` turns all of it off.
 
+**Budget.** A translated block costs zygote about 3 KB, so zygote
+translates at most 80 000 blocks ahead (about 240 MB): the main threads'
+first (at most 35 000), then at most 15 000 per spare while the budget
+lasts. Without it, Android 4.4 on the F6 (where every process, system
+ones too, is a zygote child: 16 records) took about 150 000 blocks, and
+the phone's low-memory killer stopped the virtual phone's process.
+
 Measured on `a32-bench-7-1` (7.1, hello32's cold start, median of 6-8;
 zygote's resident memory):
 
@@ -774,6 +781,10 @@ zygote's resident memory):
 | main threads only | 2.17 s | 428 MB |
 | and 2 spares (RenderThread, GLThread) | 1.83 s | 517 MB |
 | and 6 spares | 1.48 s | 564-620 MB |
+
+On the F6 (Android 16, no AArch32), a new phone from `nbox-7-1-arm64`
+(2026-12-11, with the budget): 2.47 s without, 1.26 s with (`guest
+app32bench`, median of 5).
 
 Zygote translates ahead 80 000 blocks in about 1.9 s of idle time after
 boot; reading the records takes 60-70 ms. Translated code costs about
