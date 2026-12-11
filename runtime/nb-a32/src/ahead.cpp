@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <malloc.h>
 
 #include <algorithm>
 #include <new>
@@ -176,6 +177,7 @@ void dump() {
     std::string dir = container_dir();
     std::string name = comm_of(static_cast<int>(raw(__NR_getpid)));
     if (dir.empty() || name.empty() || name[0] == '<') return;  // not named yet
+    if (name == "system_server") return;                           // see load_begin
     for (char& c : name)
         if (!isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-') c = '_';
     std::vector<std::pair<std::string, uint64_t>> recs;
@@ -257,8 +259,8 @@ void dump() {
 
 // Spares (zygote makes them; its children take them).
 constexpr size_t SPARES = 6;         // thread roles with a spare
-// Zygote's memory: a translated block costs it about 3 KB, so what it
-// translates ahead has a budget (about 240 MB), the main threads' first.
+// Zygote's memory: a translated block costs it about 1 KB (spec 9.5), so
+// what it translates ahead has a budget (about 80 MB), the main threads' first.
 constexpr size_t AHEAD_MAX = 80'000;  // blocks in all
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
 constexpr size_t SPARE_MAX = 15'000;  // per spare
@@ -296,26 +298,31 @@ std::string normal_role(const char* s, size_t n) {
     return r;
 }
 
-// Reads every app's record: the blocks that are in files zygote has mapped
-// executable, most common first; the main threads' for zygote's own Jit,
-// those of the SPARES most active other roles for a spare each.
-void load(Thread* me) {
-    int64_t t0 = now_ns();
-    std::string dir = container_dir() + "/a32-ahead";
-    todo.locs.clear();
-    todo.next = 0;
-    std::vector<Mapping> maps = file_mappings();
+// Reading the records, a step at a time (zygote answers no request
+// during a step): one app's record per step, then the choice.
+struct Loader {
+    bool active = false;
+    std::vector<std::string> names;  // records still to read
+    std::vector<Mapping> maps;       // zygote's, when the reading began
     std::unordered_map<std::string, std::vector<const Mapping*>> by_path;
-    for (const auto& m : maps) by_path[m.path].push_back(&m);
-    std::map<std::string, std::unordered_map<uint64_t, uint32_t>> count;  // role -> location -> apps
-    // The apps started most recently (a reload must stay short: zygote
-    // answers no request meanwhile).
+    // role -> location -> apps whose record has it; role -> those apps
+    std::unordered_map<std::string, std::unordered_map<uint64_t, uint32_t>> count;
+    std::unordered_map<std::string, uint32_t> role_apps;
+    size_t apps = 0;
+    int64_t spent_ns = 0;
+} loader;
+
+// Begins reading the records of the apps started most recently.
+void load_begin() {
+    std::string dir = container_dir() + "/a32-ahead";
+    loader = Loader{};
     std::vector<std::pair<int64_t, std::string>> recent;
     DIR* d = opendir(dir.c_str());
     if (!d) return;
     while (dirent* e = readdir(d)) {
         std::string n = e->d_name;
         if (n[0] == '.' || (n.size() > 4 && n.compare(n.size() - 4, 4, ".tmp") == 0)) continue;
+        if (n == "system_server") continue;  // zygote forks it once, before translating ahead
         struct stat st;
         if (stat((dir + "/" + n).c_str(), &st) != 0) continue;
         recent.emplace_back(st.st_mtim.tv_sec, n);
@@ -323,41 +330,90 @@ void load(Thread* me) {
     closedir(d);
     std::sort(recent.rbegin(), recent.rend());
     if (recent.size() > APPS_MAX) recent.resize(APPS_MAX);
-    size_t apps = 0;
-    for (auto& [mtime, n] : recent) {
-        std::string text = read_file(dir + "/" + n);
-        apps++;
-        std::vector<const std::vector<const Mapping*>*> files;
-        std::unordered_map<std::string, uint32_t> seen_here;
-        size_t pos = 0;
-        while (pos < text.size()) {
-            size_t eol = text.find('\n', pos);
-            if (eol == std::string::npos) eol = text.size();
-            const char* line = text.c_str() + pos;
-            size_t len = eol - pos;
-            pos = eol + 1;
-            if (len > 2 && line[0] == 'F' && line[1] == '\t') {
-                auto it = by_path.find(std::string(line + 2, len - 2));
-                files.push_back(it == by_path.end() ? nullptr : &it->second);
-                continue;
-            }
-            const char* tab = static_cast<const char*>(memchr(line, '\t', len));
-            if (!tab) continue;
-            unsigned f;
-            unsigned long long off;
-            unsigned hi;
-            if (!parse_entry(tab + 1, line + len, f, off, hi) || f >= files.size() || !files[f]) continue;
-            std::string role = normal_role(line, static_cast<size_t>(tab - line));
-            if (role.empty() || role == "?") continue;
-            for (const Mapping* m : *files[f]) {
-                if (off < m->off || off >= m->off + (m->end - m->start)) continue;
-                uint32_t pc = static_cast<uint32_t>(m->start + (off - m->off));
-                if (space.allows(pc, 2, PROT_EXEC)) count[role][(uint64_t(hi) << 32) | pc]++;
-                break;
+    for (auto& [mtime, n] : recent) loader.names.push_back(dir + "/" + n);
+    loader.maps = file_mappings();
+    for (const auto& m : loader.maps) loader.by_path[m.path].push_back(&m);
+    loader.active = true;
+}
+
+// Reads one record: its blocks in files zygote has mapped executable.
+void load_step() {
+    std::string text = read_file(loader.names.back());
+    loader.names.pop_back();
+    loader.apps++;
+    std::vector<const std::vector<const Mapping*>*> files;
+    // A record lists each role's entries together: the role is looked up
+    // once per run of lines.
+    std::string raw_role;
+    std::unordered_map<uint64_t, uint32_t>* counts = nullptr;
+    std::set<std::string> roles_here;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        const char* line = text.c_str() + pos;
+        size_t len = eol - pos;
+        pos = eol + 1;
+        if (len > 2 && line[0] == 'F' && line[1] == '\t') {
+            auto it = loader.by_path.find(std::string(line + 2, len - 2));
+            files.push_back(it == loader.by_path.end() ? nullptr : &it->second);
+            continue;
+        }
+        const char* tab = static_cast<const char*>(memchr(line, '\t', len));
+        if (!tab) continue;
+        size_t rlen = static_cast<size_t>(tab - line);
+        if (raw_role.size() != rlen || memcmp(raw_role.data(), line, rlen) != 0) {
+            raw_role.assign(line, rlen);
+            std::string role = normal_role(line, rlen);
+            if (role.empty() || role == "?") {
+                counts = nullptr;
+            } else {
+                counts = &loader.count[role];
+                if (roles_here.insert(role).second) loader.role_apps[role]++;
             }
         }
+        if (!counts) continue;
+        unsigned f;
+        unsigned long long off;
+        unsigned hi;
+        if (!parse_entry(tab + 1, line + len, f, off, hi) || f >= files.size() || !files[f]) continue;
+        for (const Mapping* m : *files[f]) {
+            if (off < m->off || off >= m->off + (m->end - m->start)) continue;
+            uint32_t pc = static_cast<uint32_t>(m->start + (off - m->off));
+            if (space.allows(pc, 2, PROT_EXEC)) (*counts)[(uint64_t(hi) << 32) | pc]++;
+            break;
+        }
     }
+}
 
+// The work list: the main threads' blocks, most common first, for zygote's
+// own Jit; then those of the roles most apps have, for a spare each.
+// Heap and resident memory before and after translating ahead (spec 9.5).
+static long long m_heap0, m_rss0;
+static void measure(long long& heap, long long& rss) {
+    heap = static_cast<long long>(mallinfo().uordblks);
+    std::string st = read_file("/proc/self/status");
+    size_t p = st.find("VmRSS:");
+    rss = p == std::string::npos ? 0 : atoll(st.c_str() + p + 6) * 1024;
+}
+
+static bool measure_log() {
+    // The first pass only: later ones mostly find their blocks translated.
+    static bool once = false;
+    if (once) return true;
+    once = true;
+    long long h, r;
+    measure(h, r);
+    logf("ahead: zygote: heap +%lld KB, resident +%lld KB for %zu blocks\n", (h - m_heap0) / 1024, (r - m_rss0) / 1024, todo.locs.size());
+    return true;
+}
+
+void load_finish(Thread* me) {
+    measure(m_heap0, m_rss0);
+    loader.active = false;
+    todo.locs.clear();
+    todo.next = 0;
+    auto& count = loader.count;
     auto add = [](Thread* t, const std::unordered_map<uint64_t, uint32_t>& c, size_t max) {
         std::vector<std::pair<uint32_t, uint64_t>> v;
         v.reserve(c.size());
@@ -369,18 +425,20 @@ void load(Thread* me) {
     };
     size_t main_n = count.count("main") ? add(me, count["main"], MAIN_MAX) : 0;
     size_t budget = AHEAD_MAX - main_n;
-    std::vector<std::pair<size_t, std::string>> roles;
+    // By how many apps have the role (RenderThread: every app with a
+    // window; a provider's worker: one), then by its blocks.
+    std::vector<std::tuple<uint32_t, size_t, std::string>> roles;
     for (auto& [role, c] : count)
-        if (role != "main") roles.emplace_back(c.size(), role);
+        if (role != "main") roles.emplace_back(loader.role_apps[role], c.size(), role);
     std::sort(roles.rbegin(), roles.rend());
     // The container's `a32-ahead-spares` may say how many (memory: each
-    // costs zygote about 3 KB per block).
+    // costs zygote about 1 KB per block).
     size_t n_spares = SPARES;
     std::string want = read_file(container_dir() + "/a32-ahead-spares");
     if (!want.empty() && isdigit(static_cast<unsigned char>(want[0]))) n_spares = strtoul(want.c_str(), nullptr, 10);
     if (roles.size() > n_spares) roles.resize(n_spares);
     std::string spare_text;
-    for (auto& [size, role] : roles) {
+    for (auto& [apps, size, role] : roles) {
         if (budget < 1000) break;
         Thread* s = nullptr;
         {
@@ -394,10 +452,11 @@ void load(Thread* me) {
         }
         size_t n = add(s, count[role], std::min(SPARE_MAX, budget));
         budget -= n;
-        spare_text += " " + role + "=" + std::to_string(n);
+        spare_text += " " + role + "=" + std::to_string(n) + "/" + std::to_string(apps);
     }
-    logf("ahead: zygote %s: %zu apps; main=%zu; spares:%s; read in %lld ms\n", wall().c_str(), apps, main_n,
-         spare_text.c_str(), static_cast<long long>((now_ns() - t0) / 1'000'000));
+    logf("ahead: zygote %s: %zu apps; main=%zu; spares (blocks/apps):%s; read in %lld ms of steps\n", wall().c_str(),
+         loader.apps, main_n, spare_text.c_str(), static_cast<long long>(loader.spent_ns / 1'000'000));
+    loader = Loader{};
 }
 
 // Zygote's main thread about to wait with no timeout for its next request:
@@ -518,7 +577,7 @@ void ahead_for_each_spare(void (*f)(Thread*, void*), void* arg) {
 
 bool ahead_wanted(Thread* t) {
     if (!is_zygote || !is_zygote_idle_poll(t)) return false;
-    if (todo.next < todo.locs.size()) return true;
+    if (loader.active || todo.next < todo.locs.size()) return true;
     if (off_switch()) return false;
     int64_t m = dir_mtime();
     return m >= 0 && m != todo.dir_mtime;
@@ -529,17 +588,27 @@ void ahead_idle(Thread* t) {
     int64_t m = dir_mtime();
     if (m != todo.dir_mtime) {
         todo.dir_mtime = m;
-        load(t);
+        load_begin();
     }
     Thread* last = nullptr;
     int64_t entered = now_ns();
-    while (todo.next < todo.locs.size()) {
+    while (loader.active || todo.next < todo.locs.size()) {
         if (t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred) return;
         if (request_waiting(t)) {
             if (now_ns() - entered > 50'000'000)
                 logf("ahead: zygote %s: a request after %lld ms of work\n", wall().c_str(),
                      static_cast<long long>((now_ns() - entered) / 1'000'000));
             return;
+        }
+        if (loader.active) {
+            int64_t start = now_ns();
+            if (loader.names.empty()) {
+                load_finish(t);
+            } else {
+                load_step();
+                loader.spent_ns += now_ns() - start;
+            }
+            continue;
         }
         int64_t start = now_ns(), stop = start + CHUNK_NS;
         do {
@@ -556,7 +625,7 @@ void ahead_idle(Thread* t) {
             }
         } while (todo.next < todo.locs.size() && now_ns() < stop);
         todo.spent_ns += now_ns() - start;
-        if (todo.next == todo.locs.size())
+        if (todo.next == todo.locs.size() && measure_log())
             logf("ahead: zygote %s: translated ahead, %zu blocks looked at in all, %lld ms\n", wall().c_str(), todo.done,
                  static_cast<long long>(todo.spent_ns / 1'000'000));
     }

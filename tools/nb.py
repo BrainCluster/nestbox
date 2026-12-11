@@ -2508,6 +2508,23 @@ def cmd_licences(_args) -> int:
         "licence": "Apache-2.0 WITH LLVM-exception", "origin": "C++, SwiftShader's JIT",
         "texts": [add_text(extra / "LLVM-10.0.LICENSE.TXT")],
     }]
+    # nb-a32's translator (card Y0) and what it compiles in: its libraries
+    # (fmt, mcl) and header-only ones (oaknut, robin-map, Boost).
+    tp = A32_DIR / "third_party"
+    dyn = tp / "dynarmic"
+    if not (dyn / "LICENSE.txt").exists():
+        die("Dynarmic's source is missing: git submodule update --init")
+    dyn_version = git("-C", str(dyn), "rev-parse", "--short=12", "HEAD")
+    for name, version, licence, origin, path in [
+        ("Dynarmic", dyn_version, "0BSD", "C++, 32-bit ARM translation (nb-a32), with Nestbox's patches", dyn / "LICENSE.txt"),
+        ("fmt (in Dynarmic)", "", "MIT", "C++, nb-a32", dyn / "externals" / "fmt" / "LICENSE.rst"),
+        ("mcl (in Dynarmic)", "", "MIT", "C++, nb-a32", dyn / "externals" / "mcl" / "LICENSE"),
+        ("oaknut (in Dynarmic)", "", "MIT", "C++, nb-a32's arm64 assembler", dyn / "externals" / "oaknut" / "LICENSE"),
+        ("robin-map (in Dynarmic)", "", "MIT", "C++, nb-a32", dyn / "externals" / "robin-map" / "LICENSE"),
+        ("Boost (headers)", "", "BSL-1.0", "C++, nb-a32", tp / "ext-boost" / "LICENSE_1_0.txt"),
+    ]:
+        components.append({"name": name, "version": version, "licence": licence, "origin": origin,
+                           "texts": [add_text(path)]})
     for c in rust:
         components.append({k: c[k] for k in ("name", "version", "licence", "origin")}
                           | {"texts": [add_text(f) for f in c["files"]]})

@@ -37,6 +37,60 @@
    ]
   },
   {
+   "name": "Dynarmic",
+   "version": "dee4fc9afe16",
+   "licence": "0BSD",
+   "origin": "C++, 32-bit ARM translation (nb-a32), with Nestbox's patches",
+   "texts": [
+    "d8d045bca1c0.txt"
+   ]
+  },
+  {
+   "name": "fmt (in Dynarmic)",
+   "version": "",
+   "licence": "MIT",
+   "origin": "C++, nb-a32",
+   "texts": [
+    "1606b4a09dd2.txt"
+   ]
+  },
+  {
+   "name": "mcl (in Dynarmic)",
+   "version": "",
+   "licence": "MIT",
+   "origin": "C++, nb-a32",
+   "texts": [
+    "da59fe7ab3d4.txt"
+   ]
+  },
+  {
+   "name": "oaknut (in Dynarmic)",
+   "version": "",
+   "licence": "MIT",
+   "origin": "C++, nb-a32's arm64 assembler",
+   "texts": [
+    "6bdf7b63555e.txt"
+   ]
+  },
+  {
+   "name": "robin-map (in Dynarmic)",
+   "version": "",
+   "licence": "MIT",
+   "origin": "C++, nb-a32",
+   "texts": [
+    "e0d5bca8b8d5.txt"
+   ]
+  },
+  {
+   "name": "Boost (headers)",
+   "version": "",
+   "licence": "BSL-1.0",
+   "origin": "C++, nb-a32",
+   "texts": [
+    "3cba29011be2.txt"
+   ]
+  },
+  {
    "name": "libc",
    "version": "0.2.191",
    "licence": "MIT OR Apache-2.0",

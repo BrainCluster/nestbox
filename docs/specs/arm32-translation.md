@@ -742,15 +742,17 @@ fork keeps the forking thread's code cache. So:
    mode).
 2. **Translating ahead.** When zygote's main thread is about to wait for
    its next request (`ppoll`, or `select` on 4.4, with no timeout) and the
-   records changed, the call goes through the run loop, and zygote
-   translates their blocks
-   (patch 0006's `Jit::Precompile`, which never clears a cache) in 2 ms
-   chunks, checking its sockets between them: a request waits at most one
-   chunk. It reads the 16 most recent records; blocks in files it has not
-   mapped executable are skipped. The main threads' blocks go into its own
+   records changed, the call goes through the run loop, and zygote reads
+   the records and translates their blocks (patch 0006's
+   `Jit::Precompile`, which never clears a cache) in steps: one record, or
+   2 ms of translating, checking its sockets between them, so a request
+   waits at most one step. It reads the 16 most recent records (not
+   system_server's: zygote forks it once, before this); blocks in files it
+   has not mapped executable are skipped. The main threads' blocks go into its own
    Jit, which every child's main thread inherits.
-3. **Spares.** For the six roles with the most blocks (container file
-   `a32-ahead-spares` for another number), zygote makes a spare: a whole
+3. **Spares.** For the six roles that the most apps have, and among
+   those the most blocks (container file `a32-ahead-spares` for another
+   number), zygote makes a spare: a whole
    `Thread` (Env, TLS words, Jit) that no thread runs, and translates that
    role's blocks into it. A child's thread that names itself
    (`prctl(PR_SET_NAME)`, which bionic's and libutils' thread starts and
@@ -765,9 +767,9 @@ fork keeps the forking thread's code cache. So:
 
 A container file `a32-no-ahead` turns all of it off.
 
-**Budget.** A translated block costs zygote about 3 KB, so zygote
-translates at most 80 000 blocks ahead (about 240 MB): the main threads'
-first (at most 35 000), then at most 15 000 per spare while the budget
+**Budget.** A translated block costs zygote about 1 KB (3 KB before
+9.5), so zygote translates at most 80 000 blocks ahead (about 80 MB): the
+main threads' first (at most 35 000), then at most 15 000 per spare while the budget
 lasts. Without it, Android 4.4 on the F6 (where every process, system
 ones too, is a zygote child: 16 records) took about 150 000 blocks, and
 the phone's low-memory killer stopped the virtual phone's process.
@@ -787,9 +789,9 @@ On the F6 (Android 16, no AArch32), a new phone from `nbox-7-1-arm64`
 app32bench`, median of 5).
 
 Zygote translates ahead 80 000 blocks in about 1.9 s of idle time after
-boot; reading the records takes 60-70 ms. Translated code costs about
-3 KB per block, most of it Dynarmic's bookkeeping, so the spares are
-where the memory goes. What a start still translates is mostly in
+boot; reading the records takes 60-70 ms. Translated code cost about
+3 KB per block before 9.5, most of it Dynarmic's bookkeeping, so the
+spares are where the memory goes. What a start still translates is mostly in
 threads it does not wait for: the second and third binder threads,
 Profile Saver, JDWP, Signal Catcher.
 
@@ -797,6 +799,42 @@ One lesson on the way: bionic's `sscanf` measures the whole rest of its
 input for every call. Called on lines of a 4 MB record in place, reading
 it took 15 s, during which zygote answered no request (an app start took
 13 s).
+
+### 9.5 Memory per translated block (2026-12-11)
+
+Zygote's heap and resident memory before and after it translated the
+same 79 732 blocks ahead (F3, `a32-bench-7-1`; nb-a32 logs both):
+
+| | heap | resident |
+|---|---|---|
+| before | +182 MB (2.3 KB a block) | +203 MB |
+| after Dynarmic patch 0007 | +59 MB (0.74 KB a block) | +81 MB |
+
+The code itself is a small part; the rest was Dynarmic's bookkeeping,
+mostly small hash tables, each with its own bucket array. Patch 0007:
+
+- `BlockRangeInformation` (which blocks came from which addresses, for
+  invalidation) was an icl `interval_map` of `std::set`s: every overlap
+  between blocks split an interval and copied a set, and invalidated
+  ranges were never removed (an upstream TODO). It is now an index by
+  4 KiB page: each block's first and last address and descriptor, in each
+  page it spans, removed when invalidated.
+- A block's info no longer keeps its relocations to the prelude (applied
+  once, when it is linked); its block links and fastmem patch sites are
+  flat vectors (the patch sites sorted by offset, found by binary
+  search) instead of `tsl::robin_map`s.
+- `block_infos` is a node-based map (the open-addressing one held the
+  large info inline in twice as many slots); `block_references` holds a
+  vector of referrers per target instead of a hash set, and relinking no
+  longer adds an empty entry for every new block.
+
+Every translated process gains, not only zygote: an app's own threads
+keep the same bookkeeping for what they translate.
+
+No cost in speed: hello32's cold start with translating ahead, the same
+phone and records, seven runs each, 1.54 s with the patch and 1.59 s
+without it; the 32-bit zygote holds 328 MB with six spares (564-620 MB
+before, 344 MB without translating ahead).
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 

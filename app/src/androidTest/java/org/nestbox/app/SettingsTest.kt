@@ -157,5 +157,7 @@ class SettingsTest {
         }
         assertTrue(Licences.text(app, all.first { it.name == "Nestbox" }).contains("GNU GENERAL PUBLIC LICENSE"))
         assertTrue(Licences.text(app, all.first { it.name == "dev.rikka.shizuku:api" }).contains("RikkaW"))
+        // nb-a32's translator (card Y0).
+        assertTrue(Licences.text(app, all.first { it.name == "Dynarmic" }).contains("merryhime"))
     }
 }

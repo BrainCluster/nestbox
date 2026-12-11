@@ -1,0 +1,367 @@
+Memory per translated block (spec 9.5): 2.3 KB of heap -> 0.74 KB.
+BlockRangeInformation indexes blocks by page and forgets invalidated ones
+(was an icl interval_map of std::sets, copied at every overlap, never
+pruned); EmittedBlockInfo keeps no applied prelude relocations, and its
+block links and fastmem patch sites are flat vectors; block_infos is
+node-based; block_references holds vectors and no empty entries.
+
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index eac738d..c23a496 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <algorithm>
+ #include <cstdio>
+ 
+ #include <mcl/bit_cast.hpp>
+@@ -126,7 +127,8 @@ void AddressSpace::FreeBlockInfo(CodePtr entry_point) {
+     if (const auto info = block_infos.find(entry_point); info != block_infos.end()) {
+         for (const auto& [target, relocations] : info->second.block_relocations) {
+             if (auto refs = block_references.find(target); refs != block_references.end()) {
+-                refs.value().erase(entry_point);
++                auto& v = refs.value();
++                v.erase(std::remove(v.begin(), v.end(), entry_point), v.end());
+                 if (refs->second.empty()) {
+                     block_references.erase(refs);
+                 }
+@@ -165,20 +167,36 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+     UnprotectCodeMemory();
+ 
+     EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager);
++    const CodePtr entry_point = block_info.entry_point;
++    const size_t size = block_info.size;
+ 
+-    ASSERT(block_entries.insert({block.Location(), block_info.entry_point}).second);
+-    ASSERT(reverse_block_entries.insert({block_info.entry_point, block.Location()}).second);
+-    ASSERT(block_infos.insert({block_info.entry_point, block_info}).second);
++    ASSERT(block_entries.insert({block.Location(), entry_point}).second);
++    ASSERT(reverse_block_entries.insert({entry_point, block.Location()}).second);
+ 
+     Link(block_info);
+-    RelinkForDescriptor(block.Location(), block_info.entry_point);
+ 
+-    mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
++    // Nestbox: what is kept per block (spec 9.5). The relocations to the
++    // prelude are applied once, by Link; the maps get buckets for what
++    // they hold, not their default minimum.
++    block_info.relocations = {};
++    block_info.block_relocations.shrink_to_fit();
++    std::sort(block_info.fastmem_patch_info.begin(), block_info.fastmem_patch_info.end(),
++              [](const auto& a, const auto& b) { return a.first < b.first; });
++    block_info.fastmem_patch_info.shrink_to_fit();
++    const auto stored = block_infos.emplace(entry_point, std::move(block_info));
++    ASSERT(stored.second);
++
++    RelinkForDescriptor(block.Location(), entry_point);
++
++    mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
+     ProtectCodeMemory();
+ 
+-    RegisterNewBasicBlock(block, block_info);
++    RegisterNewBasicBlock(block, stored.first->second);
+ 
+-    return block_info;
++    EmittedBlockInfo result;
++    result.entry_point = entry_point;
++    result.size = size;
++    return result;
+ }
+ 
+ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+@@ -315,17 +333,27 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+         }
+     }
+ 
+-    for (auto [target_descriptor, list] : block_info.block_relocations) {
+-        block_references[target_descriptor].insert(block_info.entry_point);
+-        LinkBlockLinks(block_info.entry_point, Get(target_descriptor), list);
++    for (const auto& [target_descriptor, relocation] : block_info.block_relocations) {
++        auto& refs = block_references[target_descriptor];
++        if (std::find(refs.begin(), refs.end(), block_info.entry_point) == refs.end()) {
++            refs.push_back(block_info.entry_point);
++        }
++        LinkBlockLink(block_info.entry_point, Get(target_descriptor), relocation);
+     }
+ }
+ 
+ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list) {
++    for (const auto& relocation : block_relocations_list) {
++        LinkBlockLink(entry_point, target_ptr, relocation);
++    }
++}
++
++void AddressSpace::LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const BlockRelocation relocation) {
+     using namespace oaknut;
+     using namespace oaknut::util;
+ 
+-    for (auto [ptr_offset, type] : block_relocations_list) {
++    {
++        const auto [ptr_offset, type] = relocation;
+         CodeGenerator c{mem.ptr(), mem.ptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+@@ -351,12 +379,18 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+ }
+ 
+ void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr) {
+-    for (auto code_ptr : block_references[target_descriptor]) {
++    const auto refs = block_references.find(target_descriptor);
++    if (refs == block_references.end()) {
++        return;
++    }
++    for (auto code_ptr : refs->second) {
+         if (auto block_iter = block_infos.find(code_ptr); block_iter != block_infos.end()) {
+             const EmittedBlockInfo& block_info = block_iter->second;
+ 
+-            if (auto relocation_iter = block_info.block_relocations.find(target_descriptor); relocation_iter != block_info.block_relocations.end()) {
+-                LinkBlockLinks(block_info.entry_point, target_ptr, relocation_iter->second);
++            for (const auto& [target, relocation] : block_info.block_relocations) {
++                if (target == target_descriptor) {
++                    LinkBlockLink(block_info.entry_point, target_ptr, relocation);
++                }
+             }
+ 
+             mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
+@@ -378,8 +412,11 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+             goto fail;
+         }
+ 
+-        const auto patch_entry = block_info->second.fastmem_patch_info.find(host_ptr - entry_point);
+-        if (patch_entry == block_info->second.fastmem_patch_info.end()) {
++        const auto& patches = block_info->second.fastmem_patch_info;
++        const std::ptrdiff_t offset = host_ptr - entry_point;
++        const auto patch_entry = std::lower_bound(patches.begin(), patches.end(), offset,
++                                                  [](const auto& p, std::ptrdiff_t o) { return p.first < o; });
++        if (patch_entry == patches.end() || patch_entry->first != offset) {
+             goto fail;
+         }
+ 
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 5abd943..582c398 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -11,6 +11,8 @@
+ #include <mcl/stdint.hpp>
+ #include <oaknut/code_block.hpp>
+ #include <oaknut/oaknut.hpp>
++#include <unordered_map>
++
+ #include <tsl/robin_map.h>
+ #include <tsl/robin_set.h>
+ 
+@@ -82,6 +84,7 @@ protected:
+     EmittedBlockInfo Emit(IR::Block ir_block);
+     void Link(EmittedBlockInfo& block);
+     void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
++    void LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const BlockRelocation relocation);
+     void FreeBlockInfo(CodePtr entry_point);
+     std::vector<CodePtr> deferred_free;  // Nestbox, see InvalidateBasicBlocks
+ 
+@@ -97,8 +100,12 @@ protected:
+     // However, there can be multiple other CodePtrs which are older, previously invalidated blocks.
+     tsl::robin_map<IR::LocationDescriptor, CodePtr> block_entries;
+     std::map<CodePtr, IR::LocationDescriptor> reverse_block_entries;
+-    tsl::robin_map<CodePtr, EmittedBlockInfo> block_infos;
+-    tsl::robin_map<IR::LocationDescriptor, tsl::robin_set<CodePtr>> block_references;
++    // Nestbox: memory per block (spec 9.5). Node-based: an open-addressing
++    // map holds the large EmittedBlockInfo inline in twice as many slots.
++    std::unordered_map<CodePtr, EmittedBlockInfo> block_infos;
++    // The blocks that link to a block: a few, so a vector, not a hash set
++    // with its own bucket array.
++    tsl::robin_map<IR::LocationDescriptor, std::vector<CodePtr>> block_references;
+     std::unique_ptr<FastDispatchEntry[]> fast_dispatch_table = std::make_unique<FastDispatchEntry[]>(fast_dispatch_table_size);
+ 
+     ExceptionHandler exception_handler;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.cpp b/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 04670b4..0680aaf 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -277,7 +277,7 @@ void EmitRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, LinkTarget li
+ }
+ 
+ void EmitBlockLinkRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, const IR::LocationDescriptor& descriptor, BlockRelocationType type) {
+-    ctx.ebi.block_relocations[descriptor].emplace_back(BlockRelocation{code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
++    ctx.ebi.block_relocations.emplace_back(descriptor, BlockRelocation{code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
+     switch (type) {
+     case BlockRelocationType::Branch:
+         code.NOP();
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.h b/src/dynarmic/backend/arm64/emit_arm64.h
+index 91654ba..1401a51 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.h
++++ b/src/dynarmic/backend/arm64/emit_arm64.h
+@@ -102,8 +102,10 @@ struct EmittedBlockInfo {
+     CodePtr entry_point;
+     size_t size;
+     std::vector<Relocation> relocations;
+-    tsl::robin_map<IR::LocationDescriptor, std::vector<BlockRelocation>> block_relocations;
+-    tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo> fastmem_patch_info;
++    // Nestbox: one flat list (spec 9.5), a few per block.
++    std::vector<std::pair<IR::LocationDescriptor, BlockRelocation>> block_relocations;
++    // Nestbox: sorted by code offset (spec 9.5), a few per block.
++    std::vector<std::pair<std::ptrdiff_t, FastmemPatchInfo>> fastmem_patch_info;
+ };
+ 
+ struct EmitConfig {
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+index 3b2bd1a..d22792d 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+@@ -583,7 +583,7 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+     const auto fastmem_location = EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
+-        ctx.ebi.fastmem_patch_info.emplace(
++        ctx.ebi.fastmem_patch_info.emplace_back(
+             fastmem_location - ctx.ebi.entry_point,
+             FastmemPatchInfo{
+                 .marker = marker,
+@@ -637,7 +637,7 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     const auto fastmem_location = EmitMemoryStr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
+-        ctx.ebi.fastmem_patch_info.emplace(
++        ctx.ebi.fastmem_patch_info.emplace_back(
+             fastmem_location - ctx.ebi.entry_point,
+             FastmemPatchInfo{
+                 .marker = marker,
+diff --git a/src/dynarmic/backend/block_range_information.cpp b/src/dynarmic/backend/block_range_information.cpp
+index 47e512f..60a461f 100644
+--- a/src/dynarmic/backend/block_range_information.cpp
++++ b/src/dynarmic/backend/block_range_information.cpp
+@@ -5,7 +5,8 @@
+ 
+ #include "dynarmic/backend/block_range_information.h"
+ 
+-#include <boost/icl/interval_map.hpp>
++#include <algorithm>
++
+ #include <boost/icl/interval_set.hpp>
+ #include <mcl/stdint.hpp>
+ #include <tsl/robin_set.h>
+@@ -14,26 +15,72 @@ namespace Dynarmic::Backend {
+ 
+ template<typename ProgramCounterType>
+ void BlockRangeInformation<ProgramCounterType>::AddRange(boost::icl::discrete_interval<ProgramCounterType> range, IR::LocationDescriptor location) {
+-    block_ranges.add(std::make_pair(range, std::set<IR::LocationDescriptor>{location}));
++    const Entry e{boost::icl::first(range), boost::icl::last(range), location};
++    for (ProgramCounterType p = e.first >> page_bits; p <= (e.last >> page_bits); p++) {
++        auto& v = pages[p];
++        // A block translated again (fastmem fallback, an invalidation by
++        // other means) replaces its old entry.
++        v.erase(std::remove_if(v.begin(), v.end(), [&](const Entry& o) { return o.location == location; }), v.end());
++        v.push_back(e);
++        if (p == (e.last >> page_bits)) {
++            break;  // also ends the loop at the top of the address space
++        }
++    }
+ }
+ 
+ template<typename ProgramCounterType>
+ void BlockRangeInformation<ProgramCounterType>::ClearCache() {
+-    block_ranges.clear();
++    pages.clear();
++}
++
++template<typename ProgramCounterType>
++void BlockRangeInformation<ProgramCounterType>::Remove(const Entry& e) {
++    for (ProgramCounterType p = e.first >> page_bits;; p++) {
++        if (auto it = pages.find(p); it != pages.end()) {
++            auto& v = it.value();
++            v.erase(std::remove_if(v.begin(), v.end(), [&](const Entry& o) { return o.location == e.location; }), v.end());
++            if (v.empty()) {
++                pages.erase(it);
++            }
++        }
++        if (p == (e.last >> page_bits)) {
++            break;
++        }
++    }
+ }
+ 
+ template<typename ProgramCounterType>
+ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>::InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges) {
+     tsl::robin_set<IR::LocationDescriptor> erase_locations;
+-    for (auto invalidate_interval : ranges) {
+-        auto pair = block_ranges.equal_range(invalidate_interval);
+-        for (auto it = pair.first; it != pair.second; ++it) {
+-            for (const auto& descriptor : it->second) {
+-                erase_locations.insert(descriptor);
++    std::vector<Entry> gone;
++    auto check = [&](const std::vector<Entry>& v, ProgramCounterType lo, ProgramCounterType hi) {
++        for (const Entry& e : v) {
++            if (e.first <= hi && lo <= e.last && erase_locations.insert(e.location).second) {
++                gone.push_back(e);
+             }
+         }
++    };
++    for (auto interval : ranges) {
++        const ProgramCounterType lo = boost::icl::first(interval), hi = boost::icl::last(interval);
++        const ProgramCounterType first_page = lo >> page_bits, last_page = hi >> page_bits;
++        if (last_page - first_page >= pages.size()) {
++            for (const auto& [p, v] : pages) {
++                check(v, lo, hi);
++            }
++        } else {
++            for (ProgramCounterType p = first_page;; p++) {
++                if (auto it = pages.find(p); it != pages.end()) {
++                    check(it->second, lo, hi);
++                }
++                if (p == last_page) {
++                    break;
++                }
++            }
++        }
++    }
++    for (const Entry& e : gone) {
++        Remove(e);
+     }
+-    // TODO: EFFICIENCY: Remove ranges that are to be erased.
+     return erase_locations;
+ }
+ 
+diff --git a/src/dynarmic/backend/block_range_information.h b/src/dynarmic/backend/block_range_information.h
+index 3402b15..eb7faec 100644
+--- a/src/dynarmic/backend/block_range_information.h
++++ b/src/dynarmic/backend/block_range_information.h
+@@ -5,16 +5,21 @@
+ 
+ #pragma once
+ 
+-#include <set>
++#include <vector>
+ 
+-#include <boost/icl/interval_map.hpp>
++#include <boost/icl/discrete_interval.hpp>
+ #include <boost/icl/interval_set.hpp>
++#include <tsl/robin_map.h>
+ #include <tsl/robin_set.h>
+ 
+ #include "dynarmic/ir/location_descriptor.h"
+ 
+ namespace Dynarmic::Backend {
+ 
++// Nestbox (spec 9.5): which blocks were translated from which addresses,
++// indexed by 4 KiB page; a block is listed in every page it spans. Was an
++// icl interval_map of std::sets, which copied a set at every overlap and
++// never forgot an invalidated range: most of the memory a block cost.
+ template<typename ProgramCounterType>
+ class BlockRangeInformation {
+ public:
+@@ -23,7 +28,13 @@ public:
+     tsl::robin_set<IR::LocationDescriptor> InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges);
+ 
+ private:
+-    boost::icl::interval_map<ProgramCounterType, std::set<IR::LocationDescriptor>> block_ranges;
++    struct Entry {
++        ProgramCounterType first, last;  // inclusive
++        IR::LocationDescriptor location;
++    };
++    static constexpr int page_bits = 12;
++    void Remove(const Entry& e);
++    tsl::robin_map<ProgramCounterType, std::vector<Entry>> pages;
+ };
+ 
+ }  // namespace Dynarmic::Backend
