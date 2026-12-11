@@ -279,35 +279,192 @@ mod android {
         ctx(fs::rename(&tmp, dir.join(PRECOMPILED)), "rename", &tmp)
     }
 
+    /// The container's own copies of its precompiled files, zstd-compressed,
+    /// each with the original's guest metadata. ART Service's cleanup does
+    /// not look here (no `oat/<isa>/` directory, no `.odex` name), and the
+    /// copies let a container restore its files when the installed ROM is
+    /// a later build than the one it was made from. (Hard links would take
+    /// no space, but SELinux denies apps `link` in their data.)
+    const KEEP: &str = "precompiled.keep";
+
+    /// A precompiled file's name in KEEP: its path with `/` as `%`.
+    fn keep_name(rel: &str) -> String {
+        format!("{}.zst", rel.replace('/', "%"))
+    }
+
+    /// Copies the guest metadata and the host mode from one file to another.
+    fn copy_meta(from: &Path, to: &Path) -> Res<()> {
+        let mut buf = [0u8; 64];
+        // SAFETY: valid path, name and buffer of the given length.
+        let n = unsafe {
+            libc::lgetxattr(
+                cpath(from).as_ptr(),
+                META_XATTR.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(format!(
+                "getxattr {}: {}",
+                from.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: valid path, name and value buffer.
+        let r = unsafe {
+            libc::lsetxattr(
+                cpath(to).as_ptr(),
+                META_XATTR.as_ptr(),
+                buf.as_ptr().cast(),
+                n as usize,
+                0,
+            )
+        };
+        if r != 0 {
+            return Err(format!(
+                "setxattr {}: {}",
+                to.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        let perm = ctx(fs::metadata(from), "stat", from)?.permissions();
+        ctx(fs::set_permissions(to, perm), "chmod", to)
+    }
+
+    /// Writes `dst` through a temporary file beside it, so that an
+    /// interrupted write leaves no partial file under the final name.
+    fn write_via_tmp(
+        dst: &Path,
+        meta_from: &Path,
+        fill: impl FnOnce(&mut fs::File) -> Res<()>,
+    ) -> Res<()> {
+        let mut tmp = dst.as_os_str().to_owned();
+        tmp.push(".nbtmp");
+        let tmp = PathBuf::from(tmp);
+        let mut out = ctx(fs::File::create(&tmp), "create", &tmp)?;
+        let r = fill(&mut out)
+            .and_then(|()| copy_meta(meta_from, &tmp))
+            .and_then(|()| ctx(fs::rename(&tmp, dst), "rename", &tmp));
+        if r.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        r
+    }
+
+    /// Restores each listed file missing from root/ from its copy in KEEP.
+    /// Returns (restored, missing without a copy).
+    fn restore_from_keep(dir: &Path, list: &str) -> Res<(u32, u32)> {
+        let (root, keep) = (dir.join("root"), dir.join(KEEP));
+        let (mut restored, mut missing) = (0u32, 0u32);
+        for l in list.lines().filter(|l| !l.is_empty()) {
+            let file = safe_join(&root, Path::new(l))?;
+            if fs::symlink_metadata(&file).is_ok() {
+                continue;
+            }
+            let kept = keep.join(keep_name(l));
+            let Ok(src) = fs::File::open(&kept) else {
+                missing += 1;
+                continue;
+            };
+            // ART Service leaves the directories, but be sure.
+            if let Some(parent) = file.parent() {
+                ctx(fs::create_dir_all(parent), "mkdir", parent)?;
+            }
+            let r = write_via_tmp(&file, &kept, |out| {
+                let mut z = ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(src))
+                    .map_err(|e| format!("{}: not a zstd file: {e}", kept.display()))?;
+                ctx(io::copy(&mut z, out), "restore", &file).map(drop)
+            });
+            match r {
+                Ok(()) => restored += 1,
+                Err(e) => {
+                    // A damaged copy: the ROM may still have the file.
+                    eprintln!("nb-run: {e}");
+                    let _ = fs::remove_file(&kept);
+                    missing += 1;
+                }
+            }
+        }
+        Ok((restored, missing))
+    }
+
+    /// Copies each listed file present in root/ into KEEP if it has no
+    /// copy yet. Returns how many it copied.
+    fn back_up_precompiled(dir: &Path, list: &str) -> Res<u32> {
+        use ruzstd::encoding::{CompressionLevel, compress};
+        let (root, keep) = (dir.join("root"), dir.join(KEEP));
+        let mut copied = 0;
+        for l in list.lines().filter(|l| !l.is_empty()) {
+            let kept = keep.join(keep_name(l));
+            if fs::symlink_metadata(&kept).is_ok() {
+                continue;
+            }
+            let file = safe_join(&root, Path::new(l))?;
+            let Ok(src) = fs::File::open(&file) else {
+                continue;
+            };
+            ctx(fs::create_dir_all(&keep), "mkdir", &keep)?;
+            write_via_tmp(&kept, &file, |out| {
+                let mut w = io::BufWriter::with_capacity(1 << 20, out);
+                compress(
+                    io::BufReader::with_capacity(1 << 20, src),
+                    &mut w,
+                    CompressionLevel::Fastest,
+                );
+                ctx(io::Write::flush(&mut w), "write", &kept)
+            })?;
+            copied += 1;
+        }
+        Ok(copied)
+    }
+
+    /// back_up_precompiled for a container whose list was just written; a
+    /// failure only warns, as the files themselves are in place.
+    fn back_up_listed(dir: &Path) {
+        let r = ctx(
+            fs::read_to_string(dir.join(PRECOMPILED)),
+            "read",
+            &dir.join(PRECOMPILED),
+        )
+        .and_then(|list| back_up_precompiled(dir, &list));
+        if let Err(e) = r {
+            eprintln!("nb-run: precompiled files not backed up: {e}");
+        }
+    }
+
     /// Restores the ROM's precompiled files that are missing from the
     /// container (rompkg::precompiled_path: Android 14's ART Service
     /// deletes them in its cleanup, and the guest's system then fails to
-    /// start). Fast when the list says nothing is missing; otherwise one
-    /// pass over the installed ROM's rootfs, which must be the very one
-    /// the container was made from: code compiled for another build of the
-    /// boot image would not load. Returns how many files it restored.
+    /// start). First from the container's own copies (KEEP); then, for
+    /// files without one, one pass over the installed ROM's rootfs, which
+    /// must be the very one the container was made from: code compiled for
+    /// another build of the boot image would not load. Afterwards it copies
+    /// into KEEP every file that has no copy yet. Returns how many files it
+    /// restored.
     fn repair_precompiled(dir: &Path) -> Res<u32> {
         use nb_supervisor::rompkg;
         let root = dir.join("root");
-        if let Ok(list) = fs::read_to_string(dir.join(PRECOMPILED))
-            && list
-                .lines()
-                .filter(|l| !l.is_empty())
-                .all(|l| fs::symlink_metadata(root.join(l)).is_ok())
-        {
-            return Ok(0);
+        let mut from_keep = 0;
+        if let Ok(list) = fs::read_to_string(dir.join(PRECOMPILED)) {
+            let (restored, missing) = restore_from_keep(dir, &list)?;
+            if missing == 0 {
+                back_up_listed(dir);
+                return Ok(restored);
+            }
+            from_keep = restored;
         }
         // Development containers have no ROM to restore from.
         let Ok(copy) = fs::read(dir.join(ROM_COPY)) else {
-            return Ok(0);
+            return Ok(from_keep);
         };
         let Ok(mine) = rompkg::parse_manifest(&copy) else {
-            return Ok(0);
+            return Ok(from_keep);
         };
         // files/containers/<id> and files/roms/<rom id>.
         let rom_dir = match dir.parent().and_then(Path::parent) {
             Some(files) => files.join("roms").join(&mine.id),
-            None => return Ok(0),
+            None => return Ok(from_keep),
         };
         let installed = fs::read(rom_dir.join("rom.json"))
             .ok()
@@ -316,8 +473,8 @@ mod android {
             Some(m) if m.rootfs.sha256.eq_ignore_ascii_case(&mine.rootfs.sha256) => {}
             _ => {
                 return Err(format!(
-                    "the installed ROM {} is not the build this virtual phone was made from; \
-                     cannot check its precompiled files",
+                    "precompiled files are missing and have no copy, and the installed \
+                     ROM {} is not the build this virtual phone was made from",
                     mine.id
                 ));
             }
@@ -350,7 +507,8 @@ mod android {
             names.push(rel);
         }
         write_list(dir, &names)?;
-        Ok(restored)
+        back_up_listed(dir);
+        Ok(from_keep + restored)
     }
 
     pub fn extract(tar_path: &str, dir: &str, rom: Option<&str>) -> Res<()> {
@@ -513,6 +671,9 @@ mod android {
             ctx(fs::write(&copy, bytes), "write", &copy)?;
         }
         write_list(&dir, &precompiled)?;
+        // The container's own copies, so a later ROM update cannot leave it
+        // without them (KEEP).
+        back_up_listed(&dir);
         println!(
             "extracted {files} files, {dirs} directories, {links} symlinks into {}",
             root.display()
@@ -868,7 +1029,7 @@ mod android {
             // without it (its apps run slower), so a failure only warns.
             match repair_precompiled(&dir) {
                 Ok(0) => {}
-                Ok(n) => eprintln!("nb-run: restored {n} precompiled files from the ROM"),
+                Ok(n) => eprintln!("nb-run: restored {n} precompiled files"),
                 Err(e) => eprintln!("nb-run: precompiled files not checked: {e}"),
             }
         }

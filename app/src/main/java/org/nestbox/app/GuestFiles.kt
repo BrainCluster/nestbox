@@ -84,7 +84,10 @@ object GuestFiles {
         // privileged permissions come from /system/priv-app, not from the
         // signature. The ROM's precompiled code belongs to the ROM's copy.
         val netDir = File(Vm.containerDir(context, id), NET_DIR)
-        if (romHasNet(context, id)) File(netDir, "oat").deleteRecursively()
+        if (romHasNet(context, id)) {
+            File(netDir, "oat").deleteRecursively()
+            forgetPrecompiled(context, id, NET_DIR.removePrefix("root/") + "/")
+        }
         copyApk(context, NET_ASSET, netDir)
         copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
         writeFile(File(Vm.containerDir(context, id), PRIVAPP_FILE), PRIVAPP_XML.toByteArray())
@@ -106,6 +109,29 @@ object GuestFiles {
             </privapp-permissions>
         </permissions>
     """.trimIndent() + "\n"
+
+    /**
+     * Takes the ROM's precompiled files under [prefix] (relative to root/)
+     * off the container's list, so that nb-run no longer restores them
+     * before a boot (container-layout.md section 4.1), and drops its copies
+     * of them.
+     */
+    private fun forgetPrecompiled(context: Context, id: String, prefix: String) {
+        val dir = Vm.containerDir(context, id)
+        val list = File(dir, "precompiled")
+        try {
+            if (!list.isFile) return
+            val lines = list.readLines()
+            val gone = lines.filter { it.startsWith(prefix) }
+            if (gone.isEmpty()) return
+            val tmp = File(dir, "precompiled.tmp")
+            tmp.writeText(lines.filterNot { it.startsWith(prefix) }.joinToString("") { "$it\n" })
+            if (!tmp.renameTo(list)) throw IllegalStateException("rename failed")
+            for (g in gone) File(dir, "precompiled.keep/${g.replace('/', '%')}.zst").delete()
+        } catch (e: Exception) {
+            Log.e(Vm.TAG, "cannot update ${list.path}", e)
+        }
+    }
 
     /** Writes [bytes] to [target], readable by every guest uid, unless it holds them already. */
     private fun writeFile(target: File, bytes: ByteArray) {

@@ -459,14 +459,38 @@ Android 16, with Google's 7.1 image). The boot image in
 
 `nb-run extract` writes `precompiled`: those files of the ROM
 (`rompkg::precompiled_path`), one path per line, relative to `root/`.
-Before every boot `nb-run run --boot` checks them. If one is missing, or
-the container has no list yet (made before 2026-12-04), it reads the
-installed ROM's rootfs once, restores the missing files with their owner
-and mode, and writes the list; `supervisor.log` says how many. It
-restores only from the very rootfs the container was made from (the
-same `rootfs.sha256` in both manifests): code compiled against another
-build's boot image would not load. Otherwise, and for containers without
-a ROM, it warns and boots as before.
+It also keeps a copy of each in `precompiled.keep/`, beside `root/`:
+the path with `/` as `%` and `.zst` added, zstd-compressed (about half
+the size: 80 MB for the 147 MB of the 7.1 image), carrying the original's
+`user.nb` metadata and mode. ART Service's cleanup does not touch them:
+they are in no `oat/<isa>/` directory and have no `.odex` name. Hard
+links would take no space, but SELinux denies apps `link` in their data.
+
+Before every boot `nb-run run --boot` checks the listed files:
+
+1. It restores each missing one from its copy, written through a
+   temporary file beside it.
+2. If some still have no copy, or the container has no list yet (made
+   before 2026-12-04), it reads the installed ROM's rootfs once,
+   restores those files with their owner and mode, and writes the list.
+   It does this only from the very rootfs the container was made from
+   (the same `rootfs.sha256` in both manifests): code compiled against
+   another build's boot image would not load. Otherwise, and for
+   containers without a ROM, it warns and boots as before.
+3. It copies every listed file that has no copy yet. A container made
+   before the copies (2026-12-10) gets them on its next boot, as long as
+   its files are still there, so a later ROM update cannot strand it;
+   that first boot takes a few seconds longer.
+
+`supervisor.log` says how many files it restored. The copies are part of
+the container's directory and go when it is deleted.
+
+Files the app replaces are not the ROM's any more: where a Nestbox ROM
+has its own NestboxNet, the app installs its newer APK and deletes the
+ROM's `oat/` for it before every boot (`GuestFiles.install`), and takes
+those files off `precompiled` and out of `precompiled.keep/`. Until
+2026-12-10 the repair put them back on every boot, reading the whole
+rootfs to do it.
 
 Files the guest compiles itself (apps it installed, in `/data/app/*/oat`)
 are deleted the same way. The guest compiles them again or runs them
