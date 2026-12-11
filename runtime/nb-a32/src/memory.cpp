@@ -134,6 +134,13 @@ void invalidate_all(uint32_t start, uint32_t len) {
         }
         t->jit->HaltExecution(HALT_INVAL);
     }, &r);
+    // Spares (ahead.cpp) are no thread's yet: queued, applied before zygote
+    // translates into one and when a thread takes it.
+    ahead_for_each_spare([](Thread* t, void* p) {
+        auto* r = static_cast<Range*>(p);
+        std::lock_guard g(t->inval_lock);
+        t->inval.emplace_back(r->start, r->len);
+    }, &r);
 }
 
 void apply_invalidations(Thread* t) {

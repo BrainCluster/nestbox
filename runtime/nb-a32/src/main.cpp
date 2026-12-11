@@ -48,6 +48,7 @@ namespace {
 // version, used_len, filter_installed, then `root`, a u16 length and 254
 // bytes). Opened for each message, so that the guest never sees the fd.
 std::string log_path;
+std::string container_path;
 
 }  // namespace
 
@@ -71,6 +72,7 @@ std::string find_log_path() {
     auto slash = r.rfind('/');
     if (slash == std::string::npos) return {};
     log_path = r.substr(0, slash) + "/log/a32.log";
+    container_path = r.substr(0, slash);
     // Card Y10: protection of writable code pages, unless the container
     // turns it off (pages protected until now are released as written).
     if (raw(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>((r.substr(0, slash) + "/a32-no-smc").c_str()), F_OK) == 0)
@@ -124,6 +126,11 @@ void emit(const char* text, int n) {
 }  // namespace
 
 bool log_init() { return !find_log_path().empty(); }
+
+std::string container_dir() {
+    find_log_path();
+    return container_path;
+}
 
 // nb-a32's own copies of the guest's argument strings, at the end of its
 // command line (main), and their length: 0 where they are not one block.
@@ -274,6 +281,8 @@ int main(int argc, char** argv, char** envp) {
         }
     }
     if (guest_exe.empty()) guest_exe = args[0];
+    for (const auto& a : args)
+        if (a == "--zygote") is_zygote = true;
     std::string exe_path = args[0][0] == '/' && !root.empty() ? root + args[0] : args[0];
     Image exe = load_elf(exe_path, false);
     {

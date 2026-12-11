@@ -632,6 +632,161 @@ spread, 2.79-3.16 s), but the CPU benchmark 1 058 ms against 795 ms
 14.6 ms against 12.5 ms. The passes are a small part of a translation, and
 translating hot blocks again later could win back at most that.
 
+### 9.2 One code cache per process (option 2): design (2026-12-09)
+
+Goal: the threads of a process, and the threads of a zygote child, use
+one Dynarmic code cache (`A32AddressSpace`), so that what one thread
+translated the others run (section 9.1: 54% of a cold start's
+translation repeats another thread's). A fork keeps the cache.
+
+What ties a cache to one thread in Dynarmic's arm64 backend, and the
+change for each (a Dynarmic patch, 0006, and nb-a32):
+
+1. **The prelude's callback trampolines** embed `conf.callbacks` (nb-a32's
+   per-thread `Env`) and `&conf` (the exclusive monitor's
+   `processor_id`). The shared cache gets one forwarding `UserCallbacks`
+   whose methods call the current thread's `Env` (nb-a32's thread-local
+   `self`), and `UserConfig::current_processor` (new, a function) gives
+   the exclusive trampolines the thread's processor id. Translation-time
+   reads (`MemoryReadCode`, constant memory reads) run on the translating
+   thread, so they forward correctly too.
+2. **CP15's TLS registers.** nb-a32's coprocessor returns `&t->tpidruro`
+   and `&t->tpidrurw`, which Dynarmic compiles in. The registers move into
+   `A32JitState` (`coproc_user[4]`, new; `Jit::CoprocUser()`), and a
+   coprocessor pointer below 16 means "word n of `coproc_user`": the
+   emitter loads or stores it relative to the state register (TLS reads
+   stay one load).
+3. **Fast dispatch (patch 0002)** has one table per `AddressSpace`, written
+   by the dispatcher and read by emitted code; shared, a reader could see
+   a torn 16-byte entry. Each `Jit` gets its own table, its address in
+   `A32JitState`, which the probe loads; the dispatcher records into the
+   running thread's table, under the cache's lock. Invalidation clears
+   every registered table by storing only descriptors (8-byte stores), so
+   a concurrent reader sees either the old entry or a miss.
+4. **Block links** are patched in code other threads may be running. A
+   direct link is one `B` or `NOP` (allowed to change while executed); the
+   return stack buffer's `ADRP`+`ADD` pair (`MoveToScratch1`) is not, so it
+   becomes `LDR` from an 8-byte literal, patched with one store.
+5. **The bookkeeping** (`block_entries`, `block_infos`, ...) and emission
+   are guarded by one mutex per cache: `GetOrEmit`, invalidation,
+   `FastmemCallback`, the reverse lookups.
+6. **A full cache** resets its code pointer and overwrites old code, which
+   another thread may still be running (even returning from a syscall
+   into the middle of a block). Instead, a full cache is retired: a new
+   `A32AddressSpace` becomes the process's current one, and each `Jit`
+   moves to it at its next run boundary (the retired cache's dispatcher
+   halts the thread instead of emitting). The retired one is freed when
+   no `Jit` holds it (shared_ptr).
+7. **Fork**: nb-a32 holds the cache's lock across `fork`, so that the
+   child's copy is consistent.
+8. **Invalidation** (nb-a32's `code_write`, `mprotect`, `munmap`, card Y10)
+   is applied once, by the thread that causes it, to the shared cache,
+   instead of queued to every thread (`HALT_INVAL`).
+
+Order of work: 2 and 4 first (they change nothing about sharing and are
+tested alone), then 1, 3, 5 and 6 in Dynarmic, then nb-a32's side (one
+cache per process, 7, 8), then `test a32`, `e4` and `m4` translated, the
+cold start and the `a32-stats` counts.
+
+### 9.3 One code cache per process: first results (2026-12-09)
+
+Built as in 9.2 (Dynarmic patch 0006, nb-a32's `SharedEnv`, `invalidate_all`,
+`sys_fork`), with two lessons on the way:
+
+- A forked child cannot unlock the cache's `std::recursive_mutex`: bionic
+  records the owner's tid, and the child's thread has another; the child's
+  first translation then waited forever (`t_signals`' fork). The child
+  makes the locks anew (`ResetSharedCodeLocksInChild`).
+- A new virtual phone's first boot of 7.1 with translation did not
+  finish within 16 minutes; its second and later boots pass. Measure and
+  bisect on later boots only.
+
+Correct: `test a32`, `e4` and `m4` translated pass. Measured on a new 7.1
+phone (`a32-bench-7-1`, the same container for both):
+
+| | per-thread caches (patch 0005) | one cache per process |
+|---|---|---|
+| hello32 cold start, median of 5 | 2.87 s | 3.53 s |
+| instructions translated in the start | ~279 000 | ~125 000 |
+
+The repeats are gone (`a32-stats`: "other threads'" near zero in every
+thread), but the start is slower: one lock now serialises all translation,
+where the main thread and RenderThread/GLThread used to translate in
+parallel on different cores, and the main thread waits for the others.
+(Lock waits do not show in a CPU profile: futex 4%, mutex 4%.)
+
+Next, if this is pursued: translate in parallel into one cache. Each
+thread emits into its own chunk of the cache's code memory without the
+lock (allocating chunks, inserting the block and linking under it); two
+threads translating the same block keep the first. Until then the shared
+cache is not worth turning on.
+
+Set aside (2026-12-10) for translating ahead (9.4), which gains more with
+no locking and no change to how Dynarmic shares code. The patch was not
+merged; its design is above.
+
+### 9.4 Translating ahead (2026-12-10)
+
+Zygote's children run much the same code in their first seconds, and a
+fork keeps the forking thread's code cache. So:
+
+1. **Recording.** For 10 s after zygote forks it, a child records each
+   block its threads translate (Dynarmic patch 0006: the
+   `UserCallbacks::BlockTranslated` callback, a lock-free buffer per
+   thread). Then it writes the container's `a32-ahead/<process name>`,
+   merged with what earlier starts recorded: per entry the thread's role
+   (`main`, or its name without digits, as `GLThread 24` and
+   `Binder:4711_2` change with every start), the file and offset of the
+   block (`/proc/self/maps`: the record survives a reboot and other
+   load addresses) and the descriptor's upper half (Thumb, IT state, FPSCR
+   mode).
+2. **Translating ahead.** When zygote's main thread is about to wait for
+   its next request (`ppoll`, or `select` on 4.4, with no timeout) and the
+   records changed, the call goes through the run loop, and zygote
+   translates their blocks
+   (patch 0006's `Jit::Precompile`, which never clears a cache) in 2 ms
+   chunks, checking its sockets between them: a request waits at most one
+   chunk. It reads the 16 most recent records; blocks in files it has not
+   mapped executable are skipped. The main threads' blocks go into its own
+   Jit, which every child's main thread inherits.
+3. **Spares.** For the six roles with the most blocks (container file
+   `a32-ahead-spares` for another number), zygote makes a spare: a whole
+   `Thread` (Env, TLS words, Jit) that no thread runs, and translates that
+   role's blocks into it. A child's thread that names itself
+   (`prctl(PR_SET_NAME)`, which bionic's and libutils' thread starts and
+   ART's do first) and finds a spare for its role takes it: in its run
+   loop, under the process lock and with host signals blocked, the spare
+   gets the thread's registers, ids, signal state and queued
+   invalidations, replaces it in the thread list, and becomes `self`. The
+   translated code's pointers into the Env and TLS words are the spare's
+   own, so they stay right. Spares get every invalidation zygote makes
+   (queued, applied when it translates into one and when a thread takes
+   it), and their processor ids stay out of the child's free list.
+
+A container file `a32-no-ahead` turns all of it off.
+
+Measured on `a32-bench-7-1` (7.1, hello32's cold start, median of 6-8;
+zygote's resident memory):
+
+| | cold start | 32-bit zygote |
+|---|---|---|
+| without (`a32-no-ahead`) | 2.85 s | 344 MB |
+| main threads only | 2.17 s | 428 MB |
+| and 2 spares (RenderThread, GLThread) | 1.83 s | 517 MB |
+| and 6 spares | 1.48 s | 564-620 MB |
+
+Zygote translates ahead 80 000 blocks in about 1.9 s of idle time after
+boot; reading the records takes 60-70 ms. Translated code costs about
+3 KB per block, most of it Dynarmic's bookkeeping, so the spares are
+where the memory goes. What a start still translates is mostly in
+threads it does not wait for: the second and third binder threads,
+Profile Saver, JDWP, Signal Catcher.
+
+One lesson on the way: bionic's `sscanf` measures the whole rest of its
+input for every call. Called on lines of a 4 MB record in place, reading
+it took 15 s, during which zygote answered no request (an app start took
+13 s).
+
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
 Old JITs (Unity's Mono before 2017) write code into writable and

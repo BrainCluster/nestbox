@@ -188,6 +188,8 @@ void on_sample(int sig, siginfo_t* info, void* ucv);
 void take_sample(Thread* t);
 
 struct Thread;
+extern std::atomic<bool> ahead_recording;
+void ahead_record(Thread* t, uint64_t location);
 
 struct Env final : Dynarmic::A32::UserCallbacks {
     Thread* t = nullptr;
@@ -213,6 +215,9 @@ struct Env final : Dynarmic::A32::UserCallbacks {
     void InterpreterFallback(uint32_t pc, size_t n) override;
     void CallSVC(uint32_t s) override;
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) override;
+    void BlockTranslated(uint64_t location) override {
+        if (ahead_recording.load(std::memory_order_relaxed)) ahead_record(t, location);
+    }
     void AddTicks(uint64_t) override {}
     uint64_t GetTicksRemaining() override { return UINT64_MAX / 2; }
 };
@@ -248,6 +253,10 @@ struct Thread {
     // of the guest's address space) and the counts stats_log reports.
     uint8_t* seen = nullptr;
     uint64_t st_new = 0, st_other = 0, st_self = 0;
+    // ahead_recording: the blocks this thread translated (location
+    // descriptors), published by rec_n.
+    uint64_t* rec = nullptr;
+    std::atomic<uint32_t> rec_n{0};
     uint32_t tpidruro = 0, tpidrurw = 0;
     uint32_t clear_tid = 0;           // set_tid_address / CLONE_CHILD_CLEARTID
     uint32_t robust_list = 0;
@@ -266,6 +275,30 @@ struct Thread {
 };
 
 extern thread_local Thread* self;
+
+// Translating ahead (ahead.cpp, spec section 9.4).
+extern bool is_zygote;                    // this process is a zygote (`--zygote`)
+extern std::atomic<bool> ahead_recording;  // a zygote child's first seconds
+// The container's directory (main.cpp), empty outside one.
+std::string container_dir();
+void ahead_fork_child();                   // in a fork's child, when the parent was zygote
+void ahead_record(Thread* t, uint64_t location);
+void ahead_check();                        // dumps the record once its time is up
+void ahead_thread_exit(Thread* t);
+void ahead_free(Thread* t);
+// Zygote's main thread about to wait for its next request: whether there is
+// work to do first (the call then goes through the run loop), and the work.
+bool ahead_wanted(Thread* t);
+void ahead_idle(Thread* t);
+// Spares: threads made in zygote, with blocks of a thread role translated
+// ahead; a zygote child's thread takes the one for its role when it names
+// itself (ahead_named, returning the thread it now is).
+Thread* new_spare_thread();
+Thread* adopt_spare(Thread* old, Thread* spare);
+bool ahead_spares_left();
+Thread* ahead_named(Thread* t);
+bool ahead_cpu_reserved(size_t cpu);
+void ahead_for_each_spare(void (*f)(Thread*, void*), void* arg);
 
 Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Thread* parent);
 [[noreturn]] void run(Thread* t);

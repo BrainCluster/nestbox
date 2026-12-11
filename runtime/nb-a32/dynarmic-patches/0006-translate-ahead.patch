@@ -1,0 +1,96 @@
+Translating ahead (spec 9.4): UserCallbacks::BlockTranslated reports each block before it is
+translated, and Jit::Precompile translates a block without running it (never clearing the
+cache: it refuses below 16 MiB left).
+
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index f74f6b3..04b3c03 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -162,6 +162,7 @@ A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
+ }
+ 
+ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
++    conf.callbacks->BlockTranslated(descriptor.Value());
+     IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
+ 
+     Optimization::PolyfillPass(ir_block, {});
+diff --git a/src/dynarmic/backend/arm64/a32_interface.cpp b/src/dynarmic/backend/arm64/a32_interface.cpp
+index 6bb24fd..f0132c5 100644
+--- a/src/dynarmic/backend/arm64/a32_interface.cpp
++++ b/src/dynarmic/backend/arm64/a32_interface.cpp
+@@ -115,6 +115,15 @@ struct Jit::Impl final {
+         current_state = {};
+     }
+ 
++    bool Precompile(u64 location) {
++        // Emit clears the cache below 1 MiB left; stay well clear of that.
++        if (current_address_space.RemainingCodeSize() < 16 * 1024 * 1024) {
++            return false;
++        }
++        current_address_space.GetOrEmit(IR::LocationDescriptor{location});
++        return true;
++    }
++
+     void HaltExecution(HaltReason hr) {
+         Atomic::Or(&halt_reason, static_cast<u32>(hr));
+         Atomic::Barrier();
+@@ -219,6 +228,11 @@ void Jit::ClearCache() {
+     impl->ClearCache();
+ }
+ 
++bool Jit::Precompile(std::uint64_t location) {
++    ASSERT(!is_executing);
++    return impl->Precompile(location);
++}
++
+ void Jit::InvalidateCacheRange(std::uint32_t start_address, std::size_t length) {
+     impl->InvalidateCacheRange(start_address, length);
+ }
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 7afbded..5abd943 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -38,6 +38,7 @@ public:
+     CodePtr ReverseGetEntryPoint(CodePtr host_pc);
+ 
+     CodePtr GetOrEmit(IR::LocationDescriptor descriptor);
++    size_t RemainingCodeSize() { return GetRemainingSize(); }
+ 
+     // free_now false (Nestbox): from FastmemCallback, where the block may
+     // still be running; its bookkeeping is freed by the next call.
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index e1c5b40..70119a4 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -47,6 +47,15 @@ public:
+      */
+     void InvalidateCacheRange(std::uint32_t start_address, std::size_t length);
+ 
++    /**
++     * Translates the block at a location descriptor (as BlockTranslated
++     * reported it) without running it, if it is not translated yet.
++     * Must not be called while executing. Returns false, translating
++     * nothing, when the code cache is nearly full (translating ahead never
++     * clears the cache).
++     */
++    bool Precompile(std::uint64_t location);
++
+     /**
+      * Reset CPU state to state at startup. Does not clear code cache.
+      * Cannot be called from a callback.
+diff --git a/src/dynarmic/interface/A32/config.h b/src/dynarmic/interface/A32/config.h
+index 360df06..ef18425 100644
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -110,6 +110,11 @@ struct UserCallbacks : public TranslateCallbacks {
+ 
+     virtual void InstructionSynchronizationBarrierRaised() {}
+ 
++    // Called before a block is translated, with its location descriptor
++    // (the PC in the low 32 bits). For recording what to translate ahead
++    // (Jit::Precompile).
++    virtual void BlockTranslated(std::uint64_t /*location*/) {}
++
+     // Timing-related callbacks
+     // ticks ticks have passed
+     virtual void AddTicks(std::uint64_t ticks) = 0;

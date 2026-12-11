@@ -255,6 +255,11 @@ void Env::CallSVC(uint32_t s) {
     uint32_t nr = t->jit->Regs()[7];
     bool outer = nr == 1 || nr == 248 || nr == 11 || nr == 120 || nr == 2 || nr == 190 || nr == 119 || nr == 173 ||
                  nr == 387;  // exit, exit_group, execve, clone, fork, vfork, sigreturn, rt_sigreturn, execveat
+    if (ahead_recording.load(std::memory_order_relaxed)) ahead_check();
+    // Zygote translates ahead outside Run(), before it waits (ahead.cpp).
+    if (is_zygote && ahead_wanted(t)) outer = true;
+    // A thread naming itself may take a spare (ahead.cpp), outside Run().
+    if (nr == 172 && t->jit->Regs()[0] == 15 /* PR_SET_NAME */ && ahead_spares_left()) outer = true;
     if (outer || t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred) {
         t->jit->HaltExecution(HALT_SVC);
         return;
@@ -303,7 +308,9 @@ void Env::ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) {
 
 // ---------------------------------------------------------------------------
 
-Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Thread* parent) {
+namespace {
+
+Thread* make_thread() {
     auto* t = new Thread;
     t->env.t = t;
     t->cp15 = std::make_shared<Cp15>(t);
@@ -327,6 +334,15 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     // 26 MB more in zygote (card Y9, spec section 9).
     cfg.code_cache_size = 128u << 20;
     t->jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
+    return t;
+}
+
+}  // namespace
+
+Thread* new_spare_thread() { return make_thread(); }
+
+Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Thread* parent) {
+    Thread* t = make_thread();
     t->jit->Regs() = regs;
     t->jit->SetCpsr(cpsr);
     if (parent) {
@@ -339,6 +355,59 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     std::lock_guard g(proc().lock);
     proc().threads.push_back(t);
     return t;
+}
+
+Thread* adopt_spare(Thread* old, Thread* s) {
+    // The swap is atomic for every other user of a Thread: they find
+    // threads under the process lock, and this thread's own host signal
+    // handler uses `self`, so host signals wait until it is done.
+    sigset_t all, prev;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &prev);
+    {
+        std::lock_guard g(proc().lock);
+        s->jit->Regs() = old->jit->Regs();
+        s->jit->ExtRegs() = old->jit->ExtRegs();
+        s->jit->SetCpsr(old->jit->Cpsr());
+        s->jit->SetFpscr(old->jit->Fpscr());
+        s->tid = old->tid;
+        s->host = old->host;
+        s->joinable = old->joinable;
+        s->seen = old->seen;
+        s->st_new = old->st_new, s->st_other = old->st_other, s->st_self = old->st_self;
+        s->rec = old->rec;
+        old->rec = nullptr;
+        s->rec_n.store(old->rec_n.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        s->tpidruro = old->tpidruro, s->tpidrurw = old->tpidrurw;
+        s->clear_tid = old->clear_tid;
+        s->robust_list = old->robust_list;
+        s->mask = old->mask;
+        s->altstack = old->altstack;
+        s->has_deferred = old->has_deferred;
+        memcpy(s->queue, old->queue, sizeof s->queue);
+        s->q_head.store(old->q_head.load());
+        s->q_tail.store(old->q_tail.load());
+        s->pending.store(old->pending.load());
+        s->fault_sig = old->fault_sig, s->fault_code = old->fault_code;
+        s->fault_addr = old->fault_addr, s->fault_pc = old->fault_pc;
+        s->fault_pc_valid = old->fault_pc_valid, s->fault_write = old->fault_write;
+        memcpy(s->faulted, old->faulted, sizeof s->faulted);
+        s->n_faulted.store(old->n_faulted.load());
+        {
+            std::lock_guard a(old->inval_lock);
+            std::lock_guard b(s->inval_lock);
+            s->inval.insert(s->inval.end(), old->inval.begin(), old->inval.end());
+        }
+        std::replace(proc().threads.begin(), proc().threads.end(), old, s);
+        proc().free_cpus.push_back(old->cpu);
+        self = s;
+    }
+    pthread_sigmask(SIG_SETMASK, &prev, nullptr);
+    // Ranges zygote invalidated after it translated into the spare, and
+    // those queued for the old Jit.
+    apply_invalidations(s);
+    delete old;  // its Jit runs nothing: this thread is in its run loop
+    return s;
 }
 
 std::atomic<bool> sample_request{false};
@@ -373,7 +442,10 @@ void take_sample(Thread* t) {
         apply_invalidations(t);
         if (Has(hr, HALT_SVC)) {
             t->jit->ClearHalt(HALT_SVC);
+            if (is_zygote && !t->fault_sig) ahead_idle(t);
+            bool naming = t->jit->Regs()[7] == 172 && t->jit->Regs()[0] == 15;  // prctl(PR_SET_NAME)
             if (!t->fault_sig) do_syscall(t);
+            if (naming) t = ahead_named(t);
         }
     }
 }
@@ -415,6 +487,7 @@ void exit_robust_list(Thread* t) {
 [[noreturn]] void thread_exit(int code) {
     Thread* t = self;
     stats_log(t, "exit");
+    ahead_thread_exit(t);
     exit_robust_list(t);
     {
         std::lock_guard g(proc().lock);
@@ -448,6 +521,7 @@ void reap_threads() {
     for (Thread* t : gone) {
         pthread_join(t->host, nullptr);
         size_t cpu = t->cpu;
+        ahead_free(t);
         delete t;
         std::lock_guard g(proc().lock);
         proc().free_cpus.push_back(cpu);
@@ -543,8 +617,9 @@ long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
         proc().exited.clear();
         proc().free_cpus.clear();
         for (size_t i = MAX_THREADS; i-- > 0;)
-            if (i != t->cpu) proc().free_cpus.push_back(i);
+            if (i != t->cpu && !ahead_cpu_reserved(i)) proc().free_cpus.push_back(i);
     }
+    if (pid == 0 && is_zygote) ahead_fork_child();
     return pid;
 }
 
