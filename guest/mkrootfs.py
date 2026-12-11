@@ -9,7 +9,9 @@ tool out/host/linux-x86/bin/fs_config (`make fs_config`). Writes to OUT_DIR:
 
 - rootfs.tar: the ramdisk (PRODUCT_OUT/root) with PRODUCT_OUT/system at
   /system and, where the build has a vendor partition (Android 8 and
-  later), PRODUCT_OUT/vendor at /vendor, as a pax tar for container-layout.md section 3.1. Owners, groups
+  later), PRODUCT_OUT/vendor at /vendor (and product, system_ext and odm
+  at theirs from Android 11; flattened APEX modules at /apex/<name>, see
+  flatten_apex), as a pax tar for container-layout.md section 3.1. Owners, groups
   and modes come from fs_config, the table system.img and the ramdisk are
   made with; every entry gets the build's time; entries are sorted, so the
   same build gives the same archive.
@@ -74,6 +76,58 @@ def fs_config(tool, product_out, entries, api):
     return meta
 
 
+def apex_name(manifest):
+    """The module's name: field 1 of apex_manifest.pb (a short string)."""
+    with open(manifest, "rb") as f:
+        data = f.read()
+    if len(data) < 2 or data[0] != 0x0A or data[1] >= 0x80 or len(data) < 2 + data[1]:
+        sys.exit("mkrootfs: no name in " + manifest)
+    return data[2:2 + data[1]].decode()
+
+
+def flatten_apex(paths, meta):
+    """Android 10 and later: the APEX modules, built flattened
+    (TARGET_FLATTEN_APEX, as directories /system/apex/<module>), go to
+    /apex/<name>, their name from apex_manifest.pb (com.android.art.release
+    holds com.android.art). The sandbox has no loop devices for apexd and
+    init's bind mounts would be symlinks in the shim, while the linker
+    checks a library's real path against /apex/<name>. /system/apex/<name>
+    keeps only apex_manifest.pb: init lists such directories as the active
+    modules in /apex/apex-info-list.xml. The same layout nb.py makes from
+    Google's images (unpack_super_images)."""
+    modules = {}
+    for guest, host in paths:
+        p = guest.split("/")
+        if len(p) == 3 and p[:2] == ["system", "apex"]:
+            if not os.path.isdir(host) or os.path.islink(host):
+                sys.exit("mkrootfs: %s is not a flattened module; build with TARGET_FLATTEN_APEX" % guest)
+            modules[p[2]] = apex_name(os.path.join(host, "apex_manifest.pb"))
+    if not modules:
+        return paths, meta
+    if len(set(modules.values())) != len(modules):
+        sys.exit("mkrootfs: two APEX modules with one name: %r" % modules)
+    out = []
+    for guest, host in paths:
+        p = guest.split("/")
+        if len(p) >= 3 and p[:2] == ["system", "apex"]:
+            name = modules[p[2]]
+            new = "/".join(["apex", name] + p[3:])
+            out.append((new, host))
+            meta[new] = (0, 0, 0o755) if len(p) == 3 else meta[guest]
+            if len(p) == 3:
+                out.append(("system/apex/" + name, host))
+                meta["system/apex/" + name] = (0, 0, 0o755)
+            elif p[3:] == ["apex_manifest.pb"]:
+                out.append(("system/apex/%s/apex_manifest.pb" % name, host))
+                meta["system/apex/%s/apex_manifest.pb" % name] = meta[guest]
+            continue
+        out.append((guest, host))
+    if not any(g == "apex" for g, _ in out):
+        sys.exit("mkrootfs: no /apex directory in the root")
+    print("mkrootfs: %d APEX modules at /apex" % len(modules))
+    return out, meta
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
@@ -87,19 +141,24 @@ def main():
     # partition's files go there. The same for "vendor" with a vendor
     # partition (Android 8 and later; 7.1's "vendor" is a link into
     # /system and stays).
+    # Android 11 and later also have product, system_ext (and maybe odm)
+    # partitions, mounted at their own directories in the root.
     parts = ["system"]
-    vendor = os.path.join(product_out, "vendor")
-    if os.path.isdir(vendor) and not os.path.islink(vendor) and os.listdir(vendor):
-        parts.append("vendor")
+    for name in ("vendor", "product", "system_ext", "odm"):
+        d = os.path.join(product_out, name)
+        if os.path.isdir(d) and not os.path.islink(d) and os.listdir(d):
+            parts.append(name)
     paths = [p for p in walk(root, "") if p[0].split("/")[0] not in parts]
     for part in parts:
         paths.append((part, os.path.join(product_out, part)))
         paths += walk(os.path.join(product_out, part), part)
-    paths.sort(key=lambda p: p[0].split("/"))
 
     # Links too: system.img gives them fs_config's owner and group.
     queries = [(g, stat.S_ISDIR(os.lstat(h).st_mode)) for g, h in paths]
     meta = fs_config(tool, product_out, queries, int(props["ro.build.version.sdk"]))
+
+    paths, meta = flatten_apex(paths, meta)
+    paths.sort(key=lambda p: p[0].split("/"))
 
     os.makedirs(out_dir, exist_ok=True)
     tar_path = os.path.join(out_dir, "rootfs.tar")
@@ -142,7 +201,8 @@ def main():
         "android_api": int(props["ro.build.version.sdk"]),
         "android_version": props["ro.build.version.release"],
         "abis": [a for a in abis if a],
-        "fingerprint": props["ro.build.fingerprint"],
+        # Android 11 and later keep only the partition's own fingerprint.
+        "fingerprint": props.get("ro.build.fingerprint") or props["ro.system.build.fingerprint"],
         "build_id": props["ro.build.id"],
         "build_type": props["ro.build.type"],
         "date_utc": mtime,

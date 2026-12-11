@@ -2,7 +2,7 @@
 
 Status: card R8, done 2026-11-28. The first release, 0.1.0, was made with
 the pipeline below and published at
-`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
+`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.2.2 (2026-12-11) adds Nestbox's Android 11, 12 and 13 ROMs, built from its tag's `guest/` (rom-build.md section 11), and carries the same four older ROM builds as 0.2.0 (their sources are unchanged in effect: `guest/`'s changes apply to Android 10 and later). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
 tag's `guest/` on one pod (`build/pod-all.sh`, 1 h 40 min). Code: `tools/nb.py release`,
 `.github/workflows/release.yml`, `app/.../Updates.kt`,
 `runtime/nb-supervisor/src/rompkg.rs` (ROM updates).
@@ -16,7 +16,7 @@ A GitHub release `v<version>` with:
 | `nestbox-<version>.apk` | the app, signed with the release key (section 3) |
 | `nbox-7-1-arm64.nbrom` | Nestbox's own ROM (rom-build.md section 5), signed with the ROM key |
 | `nbox-7-1-arm64.json` | that ROM's manifest, the same bytes as inside the package: the app's update check reads it instead of the 290 MB package |
-| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` and their `.json` | Nestbox's other ROMs (from 0.2.0, `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; installed with **Import ROM…** or **Download ROM…** and their address |
+| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` (from 0.2.0), `nbox-11-arm64.nbrom`, `nbox-12-arm64.nbrom`, `nbox-13-arm64.nbrom` (from 0.2.2) and their `.json` | Nestbox's other ROMs ( `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; installed with **Import ROM…** or **Download ROM…** and their address |
 | `SHA256SUMS` | checksums of all of them |
 
 The ROM's file name has no version, so that

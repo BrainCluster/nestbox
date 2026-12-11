@@ -1,0 +1,37 @@
+# Nestbox's Android 11 virtual phone: AOSP 11's emulator phone
+# (sdk_phone_arm64, the product Google's emulator image is built from and
+# which Nestbox boots with its Android 11 profile), without the SDK's
+# add-ons and smoke tests, under Nestbox's name and with its boot animation.
+
+QEMU_USE_SYSTEM_EXT_PARTITIONS := true
+PRODUCT_USE_DYNAMIC_PARTITIONS := true
+
+$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/mainline_system.mk)
+
+$(call inherit-product, $(SRC_TARGET_DIR)/product/handheld_system_ext.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/telephony_system_ext.mk)
+
+$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_product.mk)
+
+$(call inherit-product-if-exists, device/generic/goldfish/arm64-vendor.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/emulator_vendor.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/board/emulator_arm64/device.mk)
+
+LOCAL_PATH := device/nestbox/nbox11_arm64
+
+# The emulator's vendor manifest lists the SurfaceFlinger configstore HAL,
+# which base_vendor.mk builds only for products shipping with API 29 or
+# lower: without the service surfaceflinger waited for it forever.
+PRODUCT_PACKAGES += android.hardware.configstore@1.1-service
+
+# The boot animation (guest/build.sh draws it); Android 10 and later look
+# in /product/media first.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/bootanimation/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation.zip
+
+PRODUCT_NAME := nbox11_arm64
+PRODUCT_DEVICE := nbox11_arm64
+PRODUCT_BRAND := Nestbox
+PRODUCT_MANUFACTURER := Nestbox
+PRODUCT_MODEL := Nestbox virtual phone

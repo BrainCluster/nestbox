@@ -487,3 +487,54 @@ the later boots (the first boot after each import had the ContactsProvider
 crash), `installtest`, `keytest` and `audiotest` pass. Package
 `nbox-4-4-arm` (150 MiB, signed) passes `rom test`; the app's importer
 accepts 32-bit arm ROMs since this card.
+
+## 11. Android 11, 12 and 13: `nbox11_arm64`, `nbox12_arm64`, `nbox13_arm64`
+
+Built on 2026-12-11 on one RunPod CPU pod (32 vCPU, 64 GB, 320 GB), one
+tree at a time: `android-11.0.0_r48` (71 GB synced), `android-12.0.0_r34`
+(88 GB; API 31, the level of Google's Android 12 image Nestbox boots) and
+`android-13.0.0_r84` (101 GB). A first build takes 30 to 90 minutes.
+
+The devices are AOSP's emulator phone, `sdk_phone_arm64`: the product
+Google's emulator images are built from, which Nestbox boots with the
+profiles of card E11. Each product inherits what `sdk_phone_arm64.mk`
+inherits, without the SDK's add-ons and smoke tests, under Nestbox's name,
+with its boot animation (in `/product/media`, where Android 10 and later
+look first). The board includes `emulator_arm64`'s. What differs from
+Google's images and from the older devices:
+
+| | |
+|---|---|
+| APEX | built flattened (`OVERRIDE_TARGET_FLATTEN_APEX=true` in `build.sh`, supported up to Android 13): the sandbox has no loop devices for apexd. `mkrootfs.py` moves each module from `/system/apex/<module>` to `/apex/<name>` (the name from `apex_manifest.pb`) and leaves only the manifest in `/system/apex/<name>`: the layout `nb.py rootfs fetch` makes from Google's images |
+| Partitions | `mkrootfs.py` also packs `product`, `system_ext` and `odm` where the build has them, each at its own directory in the root |
+| 32-bit side | 11 has one (12's and 13's emulator boards are 64-bit only). Built for ARMv7-A with NEON (`TARGET_2ND_ARCH_VARIANT`), as the older ROMs: an `armv8-a` build's linker uses Thumb `LDAB`, which Dynarmic does not translate (nb-a32 on 64-bit-only phones) |
+| configstore | 11 only: the emulator's vendor manifest lists the SurfaceFlinger configstore HAL, which `base_vendor.mk` builds only for products shipping with API 29 or lower. The device adds the service; without it surfaceflinger waited for it forever |
+| Patches | `patches10`: the fast path in bionic's syscall stub generator (`fastpath.py` patches `libc/tools/gensyscalls.py` where the tree has no stub files: the listed stubs call `__nb_svc`, which the generator also emits; two of the wrappers have two underscores now, `__close`...) and `su` (`su.py`, unchanged). No network app in the ROM: the app installs its own, as for Google's images |
+| Checks | `WITHOUT_CHECK_API=true`: Android 11's test API lint failed on the unchanged tree, and Nestbox changes no API |
+
+`build.sh` changes for these trees: `make` runs without `set -u`
+(Android 13's `envsetup.sh` reads unset variables), and each build gets a
+fresh time also from Android 10 on, which copies `build.prop` from an
+intermediate file that is otherwise not made again
+(`obj/ETC/*_build_prop_intermediates`). `mkrootfs.py` reads
+`ro.system.build.fingerprint` where `ro.build.fingerprint` is gone.
+
+Runtime fixes found by these builds: the shim's `rt_sigprocmask` through
+the fast path read the signal set's size from the wrong argument, so
+SIGSYS stayed blocked; Android 11's `pthread_create` blocks every signal
+around `clone`, and a new thread's first trapped call killed init (exit
+159). nb-a32 now reports `AT_HWCAP2` (AES, SHA2, CRC32; with 0, BoringSSL
+read the 64-bit CPU's `/proc/cpuinfo`), and Dynarmic patch 0008
+transfers a Thumb `LDM`/`STM` with one register (`pop.w {lr}` in
+Android 11's `boot.oat`).
+
+Results on the Poco F3: `nb.py rom test` imports each package through
+the app and makes, boots and deletes a phone from it. `guest test m4`
+gives 11 of 17 on both Nestbox's ROMs and Google's images of the same
+versions, failing the same checks (7.1's storage and input layout
+expectations); `m5` gives 7 of 10 on Android 11 for both (no default
+network yet). The 11 ROM also boots translated (nb-a32 for its 32-bit
+side, `--translate32`) in about 40 s, `m4` 11 of 17.
+Android 13's ROM gives `m4` 10 of 17: one check more than Google's
+image fails, "its keys use the generic layout" (as both Android 11
+images do; open).

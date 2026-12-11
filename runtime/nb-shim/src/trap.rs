@@ -1502,9 +1502,9 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::RT_SIGPROCMASK => rt_sigprocmask(a, uc),
             nr::SIGALTSTACK => sigaltstack(a),
             nr::MPROTECT => mprotect_exec(a),
-            nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, true),
+            nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, 5, true),
             nr::EPOLL_CTL => crate::fs::epoll_add(a),
-            nr::PPOLL => with_clean_mask(n, a, 3, true),
+            nr::PPOLL => with_clean_mask(n, a, 3, 4, true),
             nr::PSELECT6 => pselect6(a),
 
             nr::BIND if net::is_fake_netlink_bind(fd(0), p(1), a[2]) => 0,
@@ -2146,9 +2146,13 @@ unsafe fn old_sigaction(a: &[usize; 6]) -> isize {
 /// current signal frame.
 unsafe fn rt_sigprocmask(a: &[usize; 6], uc: *mut u8) -> isize {
     if uc.is_null() {
-        // Direct call: the caller's thread mask is the live one.
+        // Direct call: the caller's thread mask is the live one. The size
+        // is the fourth argument (the old set comes between): read as the
+        // third, the strip never happened, and Android 11's pthread_create,
+        // which blocks every signal around clone, left new threads with
+        // SIGSYS blocked: their first trapped call killed the process.
         // SAFETY: caller contract.
-        return unsafe { with_clean_mask(nr::RT_SIGPROCMASK, a, 1, a[0] != 1) };
+        return unsafe { with_clean_mask(nr::RT_SIGPROCMASK, a, 1, 3, a[0] != 1) };
     }
     if a[3] != 8 {
         return -(EINVAL as isize);
@@ -2177,13 +2181,13 @@ unsafe fn rt_sigprocmask(a: &[usize; 6], uc: *mut u8) -> isize {
 }
 
 /// Passes the syscall with SIGSYS cleared in the signal mask at `a[idx]`
-/// (whose size is in `a[idx + 1]`).
+/// (whose size is in `a[size_idx]`).
 ///
 /// # Safety
 /// Pointers in `a` follow the syscall's contract.
-unsafe fn with_clean_mask(n: u32, a: &[usize; 6], idx: usize, strip: bool) -> isize {
+unsafe fn with_clean_mask(n: u32, a: &[usize; 6], idx: usize, size_idx: usize, strip: bool) -> isize {
     let set = a[idx] as *const u8;
-    let size = a[idx + 1];
+    let size = a[size_idx];
     // SAFETY: caller contract.
     unsafe {
         if set.is_null() || !strip || size <= SIGSYS_BYTE || size > 16 {

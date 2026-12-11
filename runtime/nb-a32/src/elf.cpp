@@ -80,6 +80,12 @@ Image load_elf(const std::string& path, bool is_interp) {
 // HWCAP bits (arch/arm/include/uapi/asm/hwcap.h) for what Dynarmic runs:
 // SWP HALF THUMB FAST_MULT VFP EDSP NEON VFPv3 TLS VFPv4 IDIVA IDIVT VFPD32 LPAE.
 constexpr uint32_t HWCAP = 1 | 2 | 4 | 16 | 64 | 128 | 4096 | 8192 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576;
+// HWCAP2: AES SHA2 CRC32, the ARMv8 extensions Dynarmic's A32 decoder
+// translates (not PMULL, VMULL.P64, nor SHA1). Never 0: with 0, BoringSSL
+// and others read the features from /proc/cpuinfo, which lists the 64-bit
+// CPU's (pmull sha1 too), and Android 11's 32-bit BoringSSL self test died
+// on an instruction Dynarmic does not translate (the boot then rebooted).
+constexpr uint32_t HWCAP2 = 1 | 8 | 16;
 
 uint32_t build_stack(const Image& exe, const Image* interp, const std::vector<std::string>& args, char** envp,
                      const std::string& execfn) {
@@ -128,7 +134,7 @@ uint32_t build_stack(const Image& exe, const Image* interp, const std::vector<st
         AT_PHDR, exe.phdr, AT_PHENT, sizeof(Elf32_Phdr), AT_PHNUM, exe.phnum, AT_PAGESZ, PAGE,
         AT_BASE, interp ? interp->bias : 0, AT_FLAGS, 0, AT_ENTRY, exe.entry,
         AT_UID, uint32_t(getuid()), AT_EUID, uint32_t(geteuid()), AT_GID, uint32_t(getgid()), AT_EGID, uint32_t(getegid()),
-        AT_HWCAP, HWCAP, AT_HWCAP2, 0, AT_CLKTCK, 100, AT_PLATFORM, platform, AT_SECURE, 0,
+        AT_HWCAP, HWCAP, AT_HWCAP2, HWCAP2, AT_CLKTCK, 100, AT_PLATFORM, platform, AT_SECURE, 0,
         AT_RANDOM, random, AT_EXECFN, execfn_at, AT_NULL, 0,
     };
     std::vector<uint32_t> words;

@@ -14,8 +14,10 @@
 #include "a32.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -243,6 +245,33 @@ static void log_guest_fault(Thread* t, int sig) {
             reinterpret_cast<long>(&remote), 1, 0) == static_cast<long>(sizeof w)) {
         logf("  stack %08x %08x %08x %08x %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
         logf("        %08x %08x %08x %08x %08x %08x %08x %08x\n", w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+    }
+    // The instruction and the mapping it is in: which file, at which offset
+    // (pc minus the mapping's start plus its file offset).
+    uint32_t insn[2] = {0, 0};
+    struct iovec il{insn, sizeof insn}, ir{g2h(R[15] & ~1u), sizeof insn};
+    if (raw(__NR_process_vm_readv, raw(__NR_getpid), reinterpret_cast<long>(&il), 1, reinterpret_cast<long>(&ir), 1,
+            0) == static_cast<long>(sizeof insn))
+        logf("  at pc: %08x %08x\n", insn[0], insn[1]);
+    int fd = static_cast<int>(raw(__NR_openat, AT_FDCWD, reinterpret_cast<long>("/proc/self/maps"), O_RDONLY | O_CLOEXEC));
+    if (fd < 0) return;
+    static char buf[1 << 16];
+    size_t n = 0;
+    for (long r; n < sizeof buf - 1 && (r = raw(__NR_read, fd, reinterpret_cast<long>(buf + n), sizeof buf - 1 - n)) > 0;)
+        n += static_cast<size_t>(r);
+    raw(__NR_close, fd);
+    buf[n] = 0;
+    uintptr_t want = reinterpret_cast<uintptr_t>(g2h(R[15] & ~1u));
+    for (char* line = buf; line && *line;) {
+        char* next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        uintptr_t lo = 0, hi = 0;
+        unsigned long long off = 0;
+        if (sscanf(line, "%lx-%lx %*s %llx", &lo, &hi, &off) == 3 && want >= lo && want < hi) {
+            logf("  in: %s (file offset %#llx)\n", line, off + (want - lo));
+            break;
+        }
+        line = next;
     }
 }
 

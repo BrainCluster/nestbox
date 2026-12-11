@@ -2581,6 +2581,10 @@ RELEASE_EXTRA_ROMS = {
     "nbox-4-4-arm": "android-4.4.4_r2",
     "nbox-5-1-arm64": "android-5.1.1_r38",
     "nbox-9-arm64": "android-9.0.0_r61",
+    # From 0.2.2 (rom-build.md section 11).
+    "nbox-11-arm64": "android-11.0.0_r48",
+    "nbox-12-arm64": "android-12.0.0_r34",
+    "nbox-13-arm64": "android-13.0.0_r84",
 }
 
 

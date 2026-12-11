@@ -175,7 +175,9 @@ So:
 - `/proc/self/maps` (and other translated processes' maps): rewritten to
   guest addresses, only the arena's mappings; ART and the linker read it.
 - Auxv: `AT_HWCAP`/`AT_HWCAP2` for what Dynarmic implements (VFPv4, NEON,
-  IDIV, LPAE, AES/SHA if supported), `AT_PLATFORM` `v7l`, no `AT_SYSINFO_EHDR`
+  IDIV, LPAE; `AT_HWCAP2` AES, SHA2 and CRC32, never 0: with 0, BoringSSL
+  reads the features from `/proc/cpuinfo`, the 64-bit CPU's, and picks
+  PMULL and SHA1, which Dynarmic's A32 decoder lacks), `AT_PLATFORM` `v7l`, no `AT_SYSINFO_EHDR`
   at first (no vdso; `clock_gettime` becomes a syscall, made cheap in
   `nb-a32`).
 
@@ -893,3 +895,26 @@ thread while the first keeps running that code), has `nb-a32` write a
 page, and flips W^X. Cost on the F3: a rewrite and a call take 20 µs
 without `cacheflush` and 23 µs with it (each retranslates the page's code);
 code in read-only executable pages, nearly all code, costs nothing.
+
+## 11. Fixes found by Android 11 and old games (2026-12-11)
+
+- **ARMv6 barriers.** `mcr p15, 0, rX, c7, c10, 5` (DMB), `c10, 4` (DSB)
+  and `c5, 4` (ISB) were no-op callbacks. They issue `dmb ish` now: code
+  built for ARMv6, and Mono in old Unity games (Temple Run's `libmono.so`
+  has 14 and no `dmb`), orders memory with them, and on an 8-core phone
+  other cores saw its accesses out of order. Dynarmic emits real barriers
+  for `dmb` and `dsb` themselves.
+- **Thumb LDM/STM with one register** (patch 0008). UNPREDICTABLE in the
+  architecture, executed as one transfer by cores; Android 11's ART
+  `boot.oat` uses `pop.w {lr}`, and the 32-bit zygote died of SIGILL.
+- **ARMv8 load-acquire in Thumb.** Dynarmic's Thumb decoder has `LDA` and
+  `STL` only, not `LDAB`, `LDAEX` and the rest. Nestbox's ROMs build their
+  32-bit side for ARMv7 (rom-build.md section 11); third-party code built
+  for ARMv8 AArch32 would still stop on them (open).
+- **Fault reports.** A fatal guest fault's report in `a32.log` gives the
+  instruction words at pc and the mapping it is in, with the file offset.
+- **Open: Temple Run on the Poco F6.** Its title screen data fails to
+  inflate (`Inflate Error: invalid distance code`, or a crash) in about a
+  third of the starts on the F6's main (own 4.4 ROM, translated), with
+  translate-ahead and without, with patch 0007 and without, and with the
+  barrier fix too; never in 5 starts with the guest pinned to one CPU.

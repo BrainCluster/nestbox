@@ -143,10 +143,89 @@ def patch(bionic, arch, names, trap_re, call, android44=False):
     print("fastpath: %s: %d wrappers" % (arch, len(names)))
 
 
+MARK = "# Nestbox fast path (guest/patches/bionic/fastpath.py)"
+
+
+def generator_names(names):
+    """Android 10 and later name libc's checking wrappers with two
+    underscores (___close was __close)."""
+    return [n[1:] if n.startswith("___") else n for n in names]
+
+
+def patch_generator(bionic):
+    """Android 10 and later have no stub files in the tree: the build makes
+    them with libc/tools/gensyscalls.py (a genrule per architecture). The
+    generator is changed to replace the trap of the listed stubs and to emit
+    the helper into the same file, so libc's sources stay as they are. The
+    added code runs under the generator's Python 2 (Android 11) or 3."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    gen = os.path.join(bionic, "libc", "tools", "gensyscalls.py")
+    with open(gen) as f:
+        text = f.read()
+    if MARK in text:
+        sys.exit("fastpath: %s is patched already; reset it first" % gen)
+    helpers = {}
+    for arch in ("arm64", "arm"):
+        with open(os.path.join(here, "__nb_svc_%s.S" % arch)) as f:
+            helper = f.read()
+        inc = "#include <private/bionic_asm.h>\n"
+        if helper.count(inc) != 1:
+            sys.exit("fastpath: __nb_svc_%s.S: include line not found" % arch)
+        helpers[arch] = helper.replace(inc, "")
+    table = (
+        "\n%s\n"
+        "NB_NAMES = %r\n"
+        "NB_TRAP = %r\n"
+        "NB_CALL = %r\n"
+        "NB_HELPER = %r\n"
+        "\n"
+        "def nb_fastpath(arch, syscalls):\n"
+        "    key = 'asm-' + arch\n"
+        "    want = set(NB_NAMES.get(arch, []))\n"
+        "    done = set()\n"
+        "    for s in syscalls:\n"
+        "        if s['func'] in want and key in s:\n"
+        "            new, n = re.subn(NB_TRAP[arch], NB_CALL[arch], s[key])\n"
+        "            if n != 1:\n"
+        "                raise SystemExit('fastpath: %%s: %%d traps, expected 1' %% (s['func'], n))\n"
+        "            s[key] = new\n"
+        "            done.add(s['func'])\n"
+        "    if want - done:\n"
+        "        raise SystemExit('fastpath: no stubs for ' + ' '.join(sorted(want - done)))\n"
+        "    return NB_HELPER.get(arch, '')\n"
+        "\n"
+    ) % (
+        MARK,
+        {"arm64": generator_names(ARM64), "arm": generator_names(ARM)},
+        {"arm64": r"(?m)^    svc     #0\n", "arm": r"(?m)^    swi     #0\n"},
+        {"arm64": CALL_ARM64, "arm": CALL_ARM},
+        helpers,
+    )
+    anchor = "\ndef main("
+    if text.count(anchor) != 1:
+        sys.exit("fastpath: %s: no main()" % gen)
+    text = text.replace(anchor, table + anchor)
+    # After the include line the generated file starts with: the helper.
+    inc = re.compile(r"(?m)^(    )print\(\"#include <private/bionic_asm.h>\\n\"\)\n")
+    m = inc.search(text)
+    if not m or len(inc.findall(text)) != 1:
+        sys.exit("fastpath: %s: include print not found" % gen)
+    ind = m.group(1)
+    text = (text[:m.end()]
+            + "%sprint(nb_fastpath(arch, parser.syscalls))\n" % ind
+            + text[m.end():])
+    with open(gen, "w") as f:
+        f.write(text)
+    print("fastpath: gensyscalls.py: arm64 %d, arm %d wrappers" % (len(ARM64), len(ARM)))
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     bionic = sys.argv[1]
+    if not os.path.isdir(os.path.join(bionic, "libc", "arch-arm64", "syscalls")):
+        patch_generator(bionic)
+        return
     if os.path.exists(os.path.join(bionic, "libc", "arch-arm", "syscalls.mk")):
         patch(bionic, "arm", ARM44, r"(?m)^    swi     #0\n", CALL_ARM44, android44=True)
         return

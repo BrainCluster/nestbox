@@ -41,7 +41,10 @@ Process& proc() {
 class Cp15 final : public Dynarmic::A32::Coprocessor {
     using Reg = Dynarmic::A32::CoprocReg;
     Thread* t;
-    static uint64_t nop(void*, uint32_t, uint32_t) { return 0; }
+    static uint64_t barrier(void*, uint32_t, uint32_t) {
+        asm volatile("dmb ish" ::: "memory");
+        return 0;
+    }
     static uint64_t counter(void*, uint32_t, uint32_t) {
         uint64_t v;
         asm volatile("mrs %0, cntvct_el0" : "=r"(v));
@@ -53,10 +56,13 @@ public:
     std::optional<Callback> CompileInternalOperation(bool, unsigned, Reg, Reg, Reg, unsigned) override { return std::nullopt; }
     CallbackOrAccessOneWord CompileSendOneWord(bool two, unsigned opc1, Reg n, Reg m, unsigned opc2) override {
         if (two || opc1 != 0) return std::monostate{};
-        // ARMv6 barriers (c7): DSB, DMB, ISB. Translated code orders memory
-        // as the guest's would.
+        // ARMv6 barriers (c7): DSB, DMB, ISB, as code built for ARMv6 (and
+        // Mono in old Unity games, which never uses DMB) writes them. A
+        // host barrier: the call keeps this thread's accesses in program
+        // order around it, and without one other cores saw them out of
+        // order (Temple Run's data came out corrupt on 8-core phones).
         if (n == Reg::C7 && ((m == Reg::C10 && (opc2 == 4 || opc2 == 5)) || (m == Reg::C5 && opc2 == 4)))
-            return Callback{&nop, std::nullopt};
+            return Callback{&barrier, std::nullopt};
         if (n == Reg::C13 && m == Reg::C0 && opc2 == 2) return &t->tpidrurw;
         return std::monostate{};
     }

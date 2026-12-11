@@ -8,14 +8,17 @@
 #   guest/build.sh sync           AOSP $AOSP_TAG into $AOSP (shallow, about 30 GB
 #                                 for 7.1; android-9.0.0_r61 for Android 9, card E9;
 #                                 android-5.1.1_r38 for Android 5.1, card E5;
-#                                 android-4.4.4_r2 for Android 4.4, card E4)
+#                                 android-4.4.4_r2 for Android 4.4, card E4;
+#                                 android-11.0.0_r48, android-12.0.0_r34 and
+#                                 android-13.0.0_r84 for Android 11 to 13)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
 #                                 rootfs.json, for `nb.py rom pack` on the PC
 #
 # For a stock target (aosp_*: card R1, and E9's first step) build makes the
-# tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*, nbox4_*) it first copies Nestbox's device tree (guest/device next to this
+# tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*, nbox4_*,
+# nbox11_*, nbox12_*, nbox13_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
@@ -151,6 +154,14 @@ build() {
         nbox9_*) nestbox9_tree ;;
         nbox5_*) nestbox5_tree ;;
         nbox4_*) nestbox4_tree ;;
+        nbox1[0-9]_*)
+            nestbox_new_tree "${target%-*}"
+            # The sandbox has no loop devices for apexd: modules as
+            # directories (mkrootfs.py moves them to /apex/<name>).
+            export OVERRIDE_TARGET_FLATTEN_APEX=true
+            # Nestbox changes no API; Android 11's test API lint
+            # failed on the unchanged tree.
+            export WITHOUT_CHECK_API=true ;;
     esac
     cd "$AOSP"
     # Android 5 wants Java 7 (setup installs it).
@@ -187,13 +198,19 @@ build() {
     # INSTALLCLEAN=1 after a change to the product's packages: files of
     # packages taken out stay in out/ otherwise, and end up in the ROM.
     if [ "${INSTALLCLEAN:-0}" = 1 ]; then
-        make installclean
+        set +u; make installclean; set -u
     fi
     # A fresh build.prop, so every build has its own date: the ROM's
     # version comes from it (rom pack), and the app replaces an installed
     # ROM only with a later one. Android 5.1 kept the first build's.
     rm -f "$AOSP/out/target/product/"*/system/build.prop
+    # Android 10 and later copy it from an intermediate one, which is not
+    # made again either.
+    rm -f "$AOSP/out/target/product/"*/obj/ETC/*_build_prop_intermediates/build.prop
+    # envsetup.sh's make wrapper reads unset variables (Android 13: USE_RBE).
+    set +u
     make -j"$JOBS" droid fs_config
+    set -u
     echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
 }
 
@@ -220,6 +237,26 @@ nestbox_tree() {
     bootanimation nbox_arm64
     guest_net
     patches
+}
+
+# Nestbox's Android 11, 12 and 13 devices (nbox11_arm64, nbox12_arm64,
+# nbox13_arm64): the emulator phone of Google's images, which Nestbox
+# boots, with Nestbox's name, boot animation and patches (patches10).
+nestbox_new_tree() {
+    device_tree "$1"
+    bootanimation "$1"
+    patches10
+}
+
+# The patches for Android 10 and later: the libc fast path (R4) in the
+# syscall stub generator (the tree has no stub files any more) and su (R7).
+patches10() {
+    local bionic=$AOSP/bionic
+    git -C "$bionic" checkout -q -- libc/tools/gensyscalls.py
+    python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
+    git -C "$AOSP/system/extras" checkout -q -- su/su.cpp
+    git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.cpp
+    python3.8 "$HERE/patches/system/su.py" "$AOSP"
 }
 
 # Nestbox's Android 9 device tree, network app and patches (card E9).
