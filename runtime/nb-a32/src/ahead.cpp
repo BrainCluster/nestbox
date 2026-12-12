@@ -525,7 +525,25 @@ void ahead_record(Thread* t, uint64_t loc) {
 void ahead_check() {
     if (now_ns() < deadline_ns || dumped.exchange(true)) return;
     ahead_recording = false;
-    dump();
+    // On a thread of its own: the dump takes a few tenths of a second in a
+    // big app, which the guest thread whose call found the time up would
+    // otherwise spend stopped, in the middle of whatever it was doing (apps
+    // race their own threads; see quirks.cpp). No guest signal may reach
+    // the thread (it has no `self`): all blocked, as it inherits the mask.
+    sigset_t all, prev;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &prev);
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    bool ok = pthread_create(&th, &a, [](void*) -> void* {
+        dump();
+        return nullptr;
+    }, nullptr) == 0;
+    pthread_attr_destroy(&a);
+    pthread_sigmask(SIG_SETMASK, &prev, nullptr);
+    if (!ok) dump();
 }
 
 void ahead_thread_exit(Thread* t) {

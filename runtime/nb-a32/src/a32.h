@@ -100,6 +100,13 @@ public:
     // reaches Env::store, which drops their code (code_write).
     std::set<uint32_t> code_pages;
     std::atomic<uint32_t> n_code_pages{0};
+    // Guest buffers a syscall is writing into now (KernelWrite), with
+    // whether code was translated from them meanwhile.
+    struct InFlight {
+        uint64_t start, end;  // whole pages
+        bool fetched;
+    };
+    std::vector<InFlight*> kwrites;
     // The same pages as bits, for the host fault handler (no lock there):
     // nb-a32's own writes into them fault on the host (code_fault).
     std::atomic<uint64_t> code_bits[(1ull << 32) / PAGE / 64] = {};
@@ -146,6 +153,9 @@ extern bool smc_protect;
 // Measuring translation (container file `a32-stats`, main.cpp): see
 // stats_code_read and stats_log in thread.cpp.
 extern bool stats_on;
+// Guest code translated differently from what memory holds at a: the
+// word to translate instead of w, for apps' own races (quirks.cpp).
+std::optional<uint32_t> quirk_code(uint32_t a, uint32_t w);
 struct Thread;
 void stats_log(Thread* t, const char* why);
 void stats_log_all();
@@ -156,6 +166,26 @@ void apply_invalidations(Thread* t);
 // A guest write to [a, a + n) about to happen (Env::store, syscalls):
 // unprotects code pages in it and drops their code (card Y10).
 void code_write(uint32_t a, uint32_t n);
+// Guest buffers a syscall is about to write into, for its duration (card
+// Y10). Their code pages are released first, and no other thread's
+// translation protects them again until the call is done: the kernel would
+// stop copying at such a page, and a read() would return short with no
+// error (Mono runs code from malloc'd pages, next to apps' buffers). Code
+// translated from them meanwhile is invalidated at the end.
+class KernelWrite {
+public:
+    KernelWrite() = default;
+    KernelWrite(const KernelWrite&) = delete;
+    KernelWrite& operator=(const KernelWrite&) = delete;
+    ~KernelWrite();
+    void add(uint32_t a, uint32_t n);
+
+private:
+    static constexpr int MAX = 8;
+    Space::InFlight ranges[MAX];
+    int n = 0;
+};
+
 // Releases every code page (a syscall's kernel write into one failed with
 // EFAULT); true if there were any.
 bool release_code_pages();

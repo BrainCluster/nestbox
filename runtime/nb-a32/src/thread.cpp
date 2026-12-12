@@ -224,7 +224,9 @@ std::optional<uint32_t> Env::MemoryReadCode(uint32_t a) {
         memcpy(&lo, g2h(a), 2);
         return lo;
     }
-    return rd<uint32_t>(a);
+    uint32_t w = rd<uint32_t>(a);
+    if (auto q = quirk_code(a, w)) return *q;
+    return w;
 }
 uint8_t Env::MemoryRead8(uint32_t a) { return load<uint8_t>(a); }
 uint16_t Env::MemoryRead16(uint32_t a) { return load<uint16_t>(a); }

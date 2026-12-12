@@ -162,9 +162,18 @@ bool Space::fetch(uint32_t a) {
     // own fetch. Writable code: protect before the translator reads it, so
     // that no write slips in between.
     if (smc_protect && (it->second.prot & PROT_WRITE) && !code_pages.count(a & ~(PAGE - 1))) {
+        uint32_t page = a & ~(PAGE - 1);
+        // A syscall is writing into the page: left writable, and this code
+        // invalidated once the call is done (KernelWrite).
+        bool busy = false;
+        for (InFlight* k : kwrites)
+            if (page < k->end && page + PAGE > k->start) {
+                k->fetched = true;
+                busy = true;
+            }
+        if (busy) return true;
         // The bit first: whenever the host page is read-only its bit is
         // set, so a fault on it always reaches code_fault.
-        uint32_t page = a & ~(PAGE - 1);
         code_pages.insert(page);
         mark_code(page, true);
         n_code_pages.fetch_add(1, std::memory_order_relaxed);
@@ -180,6 +189,39 @@ void Space::forget_code(uint32_t start, uint32_t end) {
         it = code_pages.erase(it);
         n_code_pages.fetch_sub(1, std::memory_order_relaxed);
     }
+}
+
+void KernelWrite::add(uint32_t a, uint32_t len) {
+    if (!smc_protect || !len || n == MAX) return;
+    // A count far past the buffer (read(fd, buf, INT_MAX) is valid): no
+    // more than 64 MiB looked at.
+    uint64_t end = std::min<uint64_t>(uint64_t(a) + std::min<uint32_t>(len, 64u << 20), ARENA_SIZE);
+    Space::InFlight& k = ranges[n++];
+    k = {a & ~uint64_t(PAGE - 1), (end + PAGE - 1) & ~uint64_t(PAGE - 1), false};
+    {
+        std::lock_guard g(space.lock);
+        space.kwrites.push_back(&k);
+    }
+    // Registered first: a translation after this leaves the pages alone,
+    // and code_write releases those protected before.
+    code_write(a, static_cast<uint32_t>(end - a));
+}
+
+KernelWrite::~KernelWrite() {
+    if (!n) return;
+    bool any = false;
+    {
+        std::lock_guard g(space.lock);
+        auto& v = space.kwrites;
+        for (int i = 0; i < n; i++) {
+            v.erase(std::remove(v.begin(), v.end(), &ranges[i]), v.end());
+            any |= ranges[i].fetched;
+        }
+    }
+    if (!any) return;
+    for (int i = 0; i < n; i++)
+        if (ranges[i].fetched)
+            invalidate_all(static_cast<uint32_t>(ranges[i].start), static_cast<uint32_t>(ranges[i].end - ranges[i].start));
 }
 
 bool release_code_pages() {

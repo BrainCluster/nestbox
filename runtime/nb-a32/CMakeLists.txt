@@ -25,7 +25,7 @@ add_subdirectory(${NB_DYNARMIC_DIR} dynarmic EXCLUDE_FROM_ALL)
 
 # The program: static, not position independent, at its own zone (spec
 # section 3.7), so that a seccomp filter can allow syscalls from it alone.
-add_executable(nb-a32 src/main.cpp src/memory.cpp src/elf.cpp src/filter.cpp src/signals.cpp src/thread.cpp src/syscalls.cpp src/ahead.cpp)
+add_executable(nb-a32 src/main.cpp src/memory.cpp src/elf.cpp src/filter.cpp src/signals.cpp src/thread.cpp src/syscalls.cpp src/ahead.cpp src/quirks.cpp)
 target_link_libraries(nb-a32 PRIVATE dynarmic)
 target_compile_options(nb-a32 PRIVATE -O2 -fno-pic -Wall)
 target_link_options(nb-a32 PRIVATE -static -no-pie -Wl,--image-base=0x3000000000)

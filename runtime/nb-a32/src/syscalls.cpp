@@ -1313,12 +1313,33 @@ void do_syscall(Thread* t) {
     }
     auto saved = R;
     long r;
-    // Card Y10: a read into a code page would fail with EFAULT and be made
-    // again (below), but a datagram socket drops its message on the
-    // failure: release the buffer's code pages first for these calls.
-    if (space.n_code_pages.load(std::memory_order_relaxed) &&
-        (nr == 3 || nr == 180 || nr == 291 || nr == 292))
-        code_write(R[1], R[2] < (64u << 10) ? R[2] : (64u << 10));
+    // Card Y10: a call writing into a code page fails with EFAULT and is
+    // made again (below), when the page was the first it wrote. A read
+    // stops at one further in and returns short, with no error, and a
+    // datagram socket drops its message on the failure: these calls' buffers
+    // are kept writable for the whole call (KernelWrite).
+    KernelWrite kw;
+    switch (nr) {
+    case 3: case 180: case 291: case 292:  // read, pread64, recv, recvfrom
+        kw.add(R[1], R[2]);
+        break;
+    case 145: case 361: {  // readv, preadv
+        uint32_t cnt = R[2] < 8 ? R[2] : 8;
+        if (space.allows(R[1], cnt * 8, PROT_READ))
+            for (uint32_t i = 0; i < cnt; i++) kw.add(rd<uint32_t>(R[1] + i * 8), rd<uint32_t>(R[1] + i * 8 + 4));
+        break;
+    }
+    case 297:  // recvmsg: msg_name, msg_iov, msg_control
+        if (space.allows(R[1], 28, PROT_READ)) {
+            uint32_t m = R[1], iov = rd<uint32_t>(m + 8), cnt = rd<uint32_t>(m + 12);
+            kw.add(rd<uint32_t>(m), rd<uint32_t>(m + 4));
+            kw.add(rd<uint32_t>(m + 16), rd<uint32_t>(m + 20));
+            if (cnt > 6) cnt = 6;
+            if (space.allows(iov, cnt * 8, PROT_READ))
+                for (uint32_t i = 0; i < cnt; i++) kw.add(rd<uint32_t>(iov + i * 8), rd<uint32_t>(iov + i * 8 + 4));
+        }
+        break;
+    }
     for (;;) {
         r = syscall32(t, nr, R);
         // The kernel wrote into a write-protected code page (card Y10):
