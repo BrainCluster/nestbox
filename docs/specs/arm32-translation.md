@@ -917,4 +917,39 @@ code in read-only executable pages, nearly all code, costs nothing.
   inflate (`Inflate Error: invalid distance code`, or a crash) in about a
   third of the starts on the F6's main (own 4.4 ROM, translated), with
   translate-ahead and without, with patch 0007 and without, and with the
-  barrier fix too; never in 5 starts with the guest pinned to one CPU.
+  barrier fix too; never in 5 starts with the guest pinned to one CPU. Found and fixed: a race in Unity itself (section 12).
+
+## 12. Apps' own races: quirks (2026-12-12)
+
+Temple Run (Unity 3.x) stayed on its title screen in about one start in
+four on the F3 and the F6, translated on multi-core phones, never
+natively. Not a translation error: a race in libunity's file reader.
+`asyncProcessor` reads a request's data, sets `req->buf = 0` ("done") and
+`req->result`, and only then takes the queue's lock, removes the request
+and signals its condition variable. The waiter (`UnityPreload`'s zip
+inflater) returns as soon as it sees `buf == 0`, without the lock, queues
+its next read in the same request at once, and waits on the same
+condition variable once, with no loop. The signal for the read just done
+then wakes it for the new one: it takes `result` -1 for a failure, seeks
+back to the start of the zip entry and feeds it to its half-done
+inflater (`Inflate Error: invalid distance code`, forever). Natively the
+reader gets from `buf = 0` to the signal long before the waiter is back;
+translated, the two threads' speeds differ from native ones and the
+waiter can win.
+
+Found with probes: `nb-a32` translated two instructions of the inflater
+(its restart path and its error path) as `udf`, logged the reader's
+state and emulated them. Clean starts take the restart path once per zip
+entry (its first read), failing ones a second time with the read still
+in flight; a futex trace showed the stale signal waking that wait.
+Swapping only the two stores (result first) did not help (3 of 14 starts
+failed).
+
+`quirks.cpp` translates guest code differently from what memory holds,
+matched on exact instruction words; memory, and the app's view of its own
+code, stay as they are. The Unity quirk moves `buf = 0` after the lock
+(five instructions reordered, the `bl` retargeted), so the waiter sees
+"done" only once the signal is past, and its next request waits for the
+lock. `a32.log` notes it once per process. F3, 4.4 ROM translated: 0
+failures in 33 starts (was about one in four); F6 main: 0 in 8 (was
+about four in ten).
