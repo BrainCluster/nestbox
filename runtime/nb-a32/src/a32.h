@@ -62,6 +62,8 @@ bool log_init();
 extern bool log_ready;
 // With `trace`: only these syscall numbers, when `trace_some`.
 extern bool trace_some;
+// With `trace`: only calls that took at least this long (`ms=N` in the file).
+extern long trace_min_us;
 extern std::bitset<512> trace_only;
 
 // A raw arm64 syscall: -errno on failure.
@@ -287,6 +289,9 @@ struct Thread {
     // descriptors), published by rec_n.
     uint64_t* rec = nullptr;
     std::atomic<uint32_t> rec_n{0};
+    // rec_n when the thread first named itself: the blocks before are its
+    // start (bionic's and ART's thread start), recorded as role "+start".
+    uint32_t rec_named = UINT32_MAX;
     uint32_t tpidruro = 0, tpidrurw = 0;
     uint32_t clear_tid = 0;           // set_tid_address / CLONE_CHILD_CLEARTID
     uint32_t robust_list = 0;
@@ -327,6 +332,9 @@ Thread* new_spare_thread();
 Thread* adopt_spare(Thread* old, Thread* spare);
 bool ahead_spares_left();
 Thread* ahead_named(Thread* t);
+// A zygote child's new thread starts as a start spare, when one is left
+// (translated ahead with threads' start code), or null.
+Thread* ahead_start_spare();
 bool ahead_cpu_reserved(size_t cpu);
 void ahead_for_each_spare(void (*f)(Thread*, void*), void* arg);
 
@@ -337,6 +345,9 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
 long sys_fork(bool vfork);
 long sys_execve(uint32_t path, uint32_t argv, uint32_t envp);
 void for_each_thread(void (*f)(Thread*, void*), void* arg);
+// Threads that exited, kept with their Jits for the next new threads
+// (thread.cpp, reap_threads): they get invalidations as live ones do.
+void for_each_idle_thread(void (*f)(Thread*, void*), void* arg);
 void process_lock();
 void process_unlock();
 

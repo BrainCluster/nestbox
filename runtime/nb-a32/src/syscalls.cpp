@@ -1340,6 +1340,10 @@ void do_syscall(Thread* t) {
         }
         break;
     }
+    // Traced calls carry their start (ms on CLOCK_MONOTONIC) and duration.
+    bool traced = trace && (!trace_some || (nr < 512 && trace_only[nr]));
+    timespec t0{};
+    if (traced) clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
         r = syscall32(t, nr, R);
         // The kernel wrote into a write-protected code page (card Y10):
@@ -1351,9 +1355,14 @@ void do_syscall(Thread* t) {
         if (r != -EINTR || !interrupted_for_nothing()) break;
         R = saved;  // nothing for the guest: make the call again
     }
-    if (trace && (!trace_some || (nr < 512 && trace_only[nr])))
-        logf("[%d] %u(%#x, %#x, %#x) = %ld  pc %#x lr %#x\n", t->tid, nr, saved[0], saved[1], saved[2], r == KEEP ? 0L : r,
-             pc, saved[14]);
+    if (traced) {
+        timespec t1{};
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        long us = (t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000;
+        if (us >= trace_min_us)
+            logf("%ld.%03ld [%d] %u(%#x, %#x, %#x) = %ld  %ld us  pc %#x lr %#x\n", static_cast<long>(t0.tv_sec),
+             t0.tv_nsec / 1000000, t->tid, nr, saved[0], saved[1], saved[2], r == KEEP ? 0L : r, us, pc, saved[14]);
+    }
     // The arm32 loader maps the process state with mmap2: look for the
     // container's log then (not on every call: it takes the space lock).
     if (!log_ready && nr == 192 && r >= 0) log_ready = log_init();

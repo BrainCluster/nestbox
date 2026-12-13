@@ -20,6 +20,7 @@ thread_local Thread* self = nullptr;
 namespace {
 
 constexpr size_t MAX_THREADS = 512;
+constexpr size_t IDLE_MAX = 8;  // exited threads kept for their Jits
 
 struct Process {
     std::mutex lock;
@@ -28,6 +29,12 @@ struct Process {
     // Threads that have exited: their host threads may still be running
     // their last instructions, in code their Jit owns.
     std::vector<Thread*> exited;
+    // Exited threads, joined, whose Jits (and the code in them) the next
+    // new threads take: zygote stops its four daemon threads before every
+    // fork and starts them again after it, and apps start threads in
+    // pools; each would translate the same code again. Their cpu ids stay
+    // theirs.
+    std::vector<Thread*> idle;
     Dynarmic::ExclusiveMonitor monitor{MAX_THREADS};
     Process() {
         for (size_t i = MAX_THREADS; i-- > 0;) free_cpus.push_back(i);
@@ -89,6 +96,14 @@ void process_unlock() { proc().lock.unlock(); }
 void for_each_thread(void (*f)(Thread*, void*), void* arg) {
     std::lock_guard g(proc().lock);
     for (Thread* t : proc().threads) f(t, arg);
+}
+
+void for_each_idle_thread(void (*f)(Thread*, void*), void* arg) {
+    std::lock_guard g(proc().lock);
+    // Exited ones too: they become idle without a look at what was
+    // invalidated in between.
+    for (Thread* t : proc().exited) f(t, arg);
+    for (Thread* t : proc().idle) f(t, arg);
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +282,10 @@ void Env::CallSVC(uint32_t s) {
     // Zygote translates ahead outside Run(), before it waits (ahead.cpp).
     if (is_zygote && ahead_wanted(t)) outer = true;
     // A thread naming itself may take a spare (ahead.cpp), outside Run().
-    if (nr == 172 && t->jit->Regs()[0] == 15 /* PR_SET_NAME */ && ahead_spares_left()) outer = true;
+    if (nr == 172 && t->jit->Regs()[0] == 15 /* PR_SET_NAME */) {
+        if (t->rec_named == UINT32_MAX) t->rec_named = t->rec_n.load(std::memory_order_relaxed);
+        if (ahead_spares_left()) outer = true;
+    }
     if (outer || t->fault_sig || t->pending.load(std::memory_order_relaxed) || t->has_deferred) {
         t->jit->HaltExecution(HALT_SVC);
         return;
@@ -350,7 +368,17 @@ Thread* make_thread() {
 Thread* new_spare_thread() { return make_thread(); }
 
 Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Thread* parent) {
-    Thread* t = make_thread();
+    // A start spare first (a zygote child's: every thread's start code),
+    // then an idle thread's Jit (zygote's daemons, apps' thread pools).
+    Thread* t = parent ? ahead_start_spare() : nullptr;
+    if (!t && parent) {
+        std::lock_guard g(proc().lock);
+        if (!proc().idle.empty()) {
+            t = proc().idle.back();
+            proc().idle.pop_back();
+        }
+    }
+    if (!t) t = make_thread();
     t->jit->Regs() = regs;
     t->jit->SetCpsr(cpsr);
     if (parent) {
@@ -386,6 +414,7 @@ Thread* adopt_spare(Thread* old, Thread* s) {
         s->rec = old->rec;
         old->rec = nullptr;
         s->rec_n.store(old->rec_n.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        s->rec_named = old->rec_named;
         s->tpidruro = old->tpidruro, s->tpidrurw = old->tpidrurw;
         s->clear_tid = old->clear_tid;
         s->robust_list = old->robust_list;
@@ -518,8 +547,33 @@ void exit_robust_list(Thread* t) {
 
 namespace {
 
-// Frees the Jits of exited threads (each holds a 32 MB code cache): joins
-// their host threads, which are past their guest code by then.
+// An exited thread made ready to be a new one (new_thread sets the rest);
+// its Jit keeps its code. It left its last Run() through the run loop
+// (exit is an outer call), so the Jit is not running.
+void recycle(Thread* t) {
+    t->tid = 0;
+    t->host = {};
+    t->joinable = false;
+    t->rec_n.store(0, std::memory_order_relaxed);
+    t->rec_named = UINT32_MAX;
+    t->clear_tid = 0;
+    t->robust_list = 0;
+    t->mask = 0;
+    t->altstack = GuestAltStack{};
+    t->pending.store(0);
+    t->has_deferred = false;
+    t->q_head.store(0);
+    t->q_tail.store(0);
+    t->fault_sig = t->fault_code = 0;
+    t->fault_addr = t->fault_pc = 0;
+    t->fault_pc_valid = t->fault_write = false;
+    t->jit->ClearHalt(static_cast<Dynarmic::HaltReason>(~0u));
+    t->jit->ClearExclusiveState();
+}
+
+// Frees the Jits of exited threads (each holds a 32 MB code cache), or
+// keeps them for new threads (Process::idle): joins their host threads,
+// which are past their guest code by then.
 void reap_threads() {
     std::vector<Thread*> gone;
     {
@@ -528,8 +582,16 @@ void reap_threads() {
     }
     for (Thread* t : gone) {
         pthread_join(t->host, nullptr);
-        size_t cpu = t->cpu;
         ahead_free(t);
+        {
+            std::lock_guard g(proc().lock);
+            if (proc().idle.size() < IDLE_MAX) {
+                recycle(t);
+                proc().idle.push_back(t);
+                continue;
+            }
+        }
+        size_t cpu = t->cpu;
         delete t;
         std::lock_guard g(proc().lock);
         proc().free_cpus.push_back(cpu);
@@ -558,6 +620,9 @@ void* thread_main(void* arg) {
     if (s->flags & CLONE_CHILD_CLEARTID) t->clear_tid = s->ctid;
     apply_mask(t->mask);
     sem_post(&s->ready);
+    // A start spare: what zygote and this process invalidated since it was
+    // translated into.
+    apply_invalidations(t);
     run(t);
 }
 
@@ -607,6 +672,9 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
 }
 
 long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
+    // Zygote has just stopped its daemon threads: their Jits become idle
+    // ones, which the child's threads and zygote's own take.
+    reap_threads();
     // Hold nb-a32's locks across fork so that the child finds none taken by
     // a thread it does not have.
     process_lock();
@@ -624,8 +692,10 @@ long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
         // unfreed (their memory is this process's copy, and small).
         proc().exited.clear();
         proc().free_cpus.clear();
-        for (size_t i = MAX_THREADS; i-- > 0;)
-            if (i != t->cpu && !ahead_cpu_reserved(i)) proc().free_cpus.push_back(i);
+        for (size_t i = MAX_THREADS; i-- > 0;) {
+            bool idle = std::any_of(proc().idle.begin(), proc().idle.end(), [i](Thread* o) { return o->cpu == i; });
+            if (i != t->cpu && !idle && !ahead_cpu_reserved(i)) proc().free_cpus.push_back(i);
+        }
     }
     if (pid == 0 && is_zygote) ahead_fork_child();
     return pid;

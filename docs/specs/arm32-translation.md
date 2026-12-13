@@ -457,7 +457,8 @@ Found on the way:
 - Diagnostics: `<container>/log/a32.log`, with `nb-a32`'s own crashes
   (host signal, pc for `llvm-addr2line` on `build/a32-cmake/nb-a32`) and
   guest faults that kill; an `a32-trace` file in the container traces every
-  syscall, or the numbers it lists. `kill -URG <pid>` (2026-12-04) logs
+  syscall, or the numbers it lists (with `ms=N`, only calls that took N ms
+  or more; each line gives the call's start and duration, section 9.6). `kill -URG <pid>` (2026-12-04) logs
   each thread's guest registers there (`sample tid N pc ... lr ... sp ...
   r0-r3`), once per signal: the thread that takes it halts the others
   (`HALT_SAMPLE`), and each logs when it next leaves translated code (a
@@ -837,6 +838,85 @@ No cost in speed: hello32's cold start with translating ahead, the same
 phone and records, seven runs each, 1.54 s with the patch and 1.59 s
 without it; the 32-bit zygote holds 328 MB with six spares (564-620 MB
 before, 344 MB without translating ahead).
+
+### 9.6 Thread starts: start spares and idle threads (2026-12-13)
+
+hello32's cold start on the F3 (7.1, 32-bit side translated) was 1.48 s
+against 0.52 s native, with translating ahead (9.4) on. Its stages,
+from ActivityManager's and the app's log lines:
+
+| | translated | native |
+|---|---|---|
+| `START` to zygote's fork | 211 ms | 34 ms |
+| fork to the app's `onCreate` | 595 ms | 80 ms |
+| to EGL initialised (RenderThread) | 225 ms | 96 ms |
+| to the first frame shown | 284 ms | 326 ms |
+
+The main thread used about 0.27 s of CPU in all, most of it in translated
+code: it was waiting. The syscall trace (`a32-trace`, which now gives each
+call's start and duration, and with `ms=N` only calls that took N ms or
+more) showed what for:
+
+- **Thread starts.** A new thread took 56-89 ms from `clone` to naming
+  itself (`prctl(PR_SET_NAME)`), natively well under 1 ms, almost all of
+  it Dynarmic translating bionic's and ART's thread start code into the
+  thread's empty Jit. A spare (9.4) is only taken when the thread names
+  itself, after that code ran. The main thread waits for the first three
+  starts in turn (ART's JIT thread pool, Signal Catcher, and one more):
+  about 230 ms.
+- **Zygote's daemons.** Before every fork zygote stops its four daemon
+  threads and starts them again after it (`ZygoteHooks.preFork` and
+  `postForkCommon`). The new daemons had new Jits, so each stop and start
+  translated the same code again: four waits of 20-35 ms before the fork.
+
+Two changes:
+
+1. **Start spares.** What a thread translates before it first names
+   itself is recorded as the role `+start` (`Thread::rec_named`), the same
+   code in every thread. Zygote makes six start spares (container file
+   `a32-ahead-starts` for another number) with those blocks, at most 6 000
+   each, after the main threads' blocks and before the roles' spares. In
+   a zygote child, `new_thread` takes a start spare when one is left; the
+   thread takes its role's spare when it names itself, as before.
+2. **Idle threads.** An exited thread's Jit is kept, up to eight per
+   process, and the next new thread takes it (after the start spares in a
+   zygote child): zygote's restarted daemons find their code, and so do
+   apps' thread pools. Idle and exited threads get invalidations queued as
+   spares do (`for_each_idle_thread`). `sys_fork` reaps exited threads
+   first, so that zygote's stopped daemons become idle ones before the
+   fork. A thread that took a zygote daemon's Jit instead of a start
+   spare still waited about 60 ms for its own start code: start spares
+   come first.
+
+The budget (9.4) is now 110 000 blocks: the start spares took 13 000 of
+it, and with 80 000 the roles' spares were cut short (the JIT thread
+pool's to 7 800 of 12 700 recorded blocks, and the main thread waits for
+its start). A block costs zygote about 1.1 KB resident since 9.5 (the
+budget was set when it cost 3 KB). The 32-bit zygote holds 374-388 MB
+(328 MB before).
+
+Result on the F3, hello32's cold start (`guest app32bench`, four runs of
+five, fresh guest): medians 930, 956, 939 and 939 ms, from 1 480-1 530 ms.
+The stages: fork after 69-92 ms, `onCreate` after another 390-410 ms, EGL
+after 210-240 ms, the first frame after 310-380 ms. A new thread reaches
+its name in 3-16 ms. `test a32`, `e4` translated and native (4.4, where
+every process is translated), and the 7.1 `uitest`, `installtest`,
+`audiotest` and `app32test` pass.
+
+What remains: about 57% of the app process's CPU in the start is still
+Dynarmic, now spread over threads without a spare or with part of one
+(ART's daemons, binder threads, RenderThread), which the main thread
+waits for in condition variables (about 320 ms in bionic's
+`pthread_cond_wait`). Per-thread code caches are the limit; one code
+cache per process (9.2, 9.3) or translated code shared through a file
+are the next steps.
+
+Found on the way: the renderer keeps 20-27 MB of GPU memory (the `:vm`
+process's `gpumem_mapped`) for every app start, not freed when the app is
+stopped. After about twenty starts it held 430 MB, and the F3 (6 GB)
+killed the virtual phone (low memory and swap). Under that pressure zygote
+is swapped out and starts take 1.3-1.7 s. Not caused by translation: a
+renderer leak, open.
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 

@@ -166,11 +166,17 @@ std::string role_of(int tid) {
     return r.empty() ? "?" : r;
 }
 
+const std::string START_ROLE = "+start";  // threads' blocks before they name themselves
+
 void take_records(Thread* t, std::vector<std::pair<std::string, uint64_t>>& out) {
     uint32_t n = t->rec_n.load(std::memory_order_acquire);
     if (!n) return;
     std::string role = role_of(t->tid);
-    for (uint32_t i = 0; i < n; i++) out.emplace_back(role, t->rec[i]);
+    // A thread that named itself: what it ran before is thread start code,
+    // the same in every thread (start spares get it). The main thread's is
+    // all "main".
+    uint32_t start = role != "main" && t->rec_named != UINT32_MAX ? t->rec_named : 0;
+    for (uint32_t i = 0; i < n; i++) out.emplace_back(i < start ? START_ROLE : role, t->rec[i]);
 }
 
 void dump() {
@@ -260,10 +266,15 @@ void dump() {
 // Spares (zygote makes them; its children take them).
 constexpr size_t SPARES = 6;         // thread roles with a spare
 // Zygote's memory: a translated block costs it about 1 KB (spec 9.5), so
-// what it translates ahead has a budget (about 80 MB), the main threads' first.
-constexpr size_t AHEAD_MAX = 80'000;  // blocks in all
+// what it translates ahead has a budget (about 120 MB), the main threads' first.
+constexpr size_t AHEAD_MAX = 110'000;  // blocks in all
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
 constexpr size_t SPARE_MAX = 15'000;  // per spare
+// Start spares: a zygote child's first new threads start in one, with the
+// threads' start code translated (their own spare comes when they name
+// themselves). The app's main thread waits for several such starts.
+constexpr size_t START_SPARES = 6;
+constexpr size_t START_MAX = 6'000;   // per start spare
 constexpr size_t APPS_MAX = 16;       // records zygote reads
 
 struct Spare {
@@ -427,9 +438,33 @@ void load_finish(Thread* me) {
     size_t budget = AHEAD_MAX - main_n;
     // By how many apps have the role (RenderThread: every app with a
     // window; a provider's worker: one), then by its blocks.
+    // Start spares first: every thread of every app starts in that code.
+    size_t n_starts = START_SPARES;
+    std::string want_starts = read_file(container_dir() + "/a32-ahead-starts");
+    if (!want_starts.empty() && isdigit(static_cast<unsigned char>(want_starts[0])))
+        n_starts = strtoul(want_starts.c_str(), nullptr, 10);
+    size_t start_n = 0, starts = 0;
+    if (count.count(START_ROLE)) {
+        std::vector<Thread*> have;
+        {
+            std::lock_guard g(spares_lock);
+            for (auto& sp : spares)
+                if (sp.role == START_ROLE) have.push_back(sp.t);
+            while (have.size() < n_starts) {
+                have.push_back(new_spare_thread());
+                spares.push_back({START_ROLE, have.back()});
+            }
+        }
+        for (Thread* s : have) {
+            if (budget < 1000) break;
+            start_n = add(s, count[START_ROLE], std::min(START_MAX, budget));
+            budget -= start_n;
+            starts++;
+        }
+    }
     std::vector<std::tuple<uint32_t, size_t, std::string>> roles;
     for (auto& [role, c] : count)
-        if (role != "main") roles.emplace_back(loader.role_apps[role], c.size(), role);
+        if (role != "main" && role != START_ROLE) roles.emplace_back(loader.role_apps[role], c.size(), role);
     std::sort(roles.rbegin(), roles.rend());
     // The container's `a32-ahead-spares` may say how many (memory: each
     // costs zygote about 1 KB per block).
@@ -454,8 +489,9 @@ void load_finish(Thread* me) {
         budget -= n;
         spare_text += " " + role + "=" + std::to_string(n) + "/" + std::to_string(apps);
     }
-    logf("ahead: zygote %s: %zu apps; main=%zu; spares (blocks/apps):%s; read in %lld ms of steps\n", wall().c_str(),
-         loader.apps, main_n, spare_text.c_str(), static_cast<long long>(loader.spent_ns / 1'000'000));
+    logf("ahead: zygote %s: %zu apps; main=%zu; start spares %zu x %zu; spares (blocks/apps):%s; read in %lld ms of steps\n",
+         wall().c_str(), loader.apps, main_n, starts, start_n, spare_text.c_str(),
+         static_cast<long long>(loader.spent_ns / 1'000'000));
     loader = Loader{};
 }
 
@@ -579,6 +615,24 @@ Thread* ahead_named(Thread* t) {
     spares_free--;
     if (ahead_recording.load(std::memory_order_relaxed) || trace) logf("ahead: thread %d (%s) takes its spare\n", t->tid, role.c_str());
     return adopt_spare(t, s);
+}
+
+Thread* ahead_start_spare() {
+    if (!ahead_spares_left()) return nullptr;
+    Thread* s = nullptr;
+    {
+        std::lock_guard g(spares_lock);
+        for (auto& sp : spares)
+            if (!sp.taken && sp.role == START_ROLE) {
+                sp.taken = true;
+                s = sp.t;
+                break;
+            }
+    }
+    if (!s) return nullptr;
+    spares_free--;
+    if (ahead_recording.load(std::memory_order_relaxed) || trace) logf("ahead: a new thread takes a start spare\n");
+    return s;
 }
 
 bool ahead_cpu_reserved(size_t cpu) {

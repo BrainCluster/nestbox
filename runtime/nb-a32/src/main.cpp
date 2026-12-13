@@ -56,6 +56,7 @@ bool log_ready = false;
 bool smc_protect = true;
 bool stats_on = false;
 bool trace_some = false;
+long trace_min_us = 0;
 std::bitset<512> trace_only;
 
 namespace {
@@ -91,6 +92,11 @@ std::string find_log_path() {
         long n = raw(__NR_read, tfd, reinterpret_cast<long>(nums), sizeof nums - 1);
         raw(__NR_close, tfd);
         nums[n > 0 ? n : 0] = 0;
+        if (char* ms = strstr(nums, "ms=")) {
+            trace_min_us = strtol(ms + 3, nullptr, 10) * 1000;
+            memset(ms, ' ', 3);
+            for (char* q = ms + 3; *q >= '0' && *q <= '9'; q++) *q = ' ';
+        }
         for (char* p = nums; *p;) {
             char* end;
             long v = strtol(p, &end, 10);
