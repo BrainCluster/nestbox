@@ -55,6 +55,11 @@ struct RenderThreadInfo {
     ThreadContextSet                m_contextSet;
     // all the window surfaces that are created by this render thread
     WindowSurfaceSet                m_windowSet;
+
+    // Nestbox: the host pid of the guest process on the other end of this
+    // thread's connection, 0 if unknown. Color buffer references are
+    // counted per process (FrameBuffer::releaseProcess).
+    int                             m_pid = 0;
 };
 
 #endif

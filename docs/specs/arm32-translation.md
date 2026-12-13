@@ -916,7 +916,8 @@ process's `gpumem_mapped`) for every app start, not freed when the app is
 stopped. After about twenty starts it held 430 MB, and the F3 (6 GB)
 killed the virtual phone (low memory and swap). Under that pressure zygote
 is swapped out and starts take 1.3-1.7 s. Not caused by translation: a
-renderer leak, open.
+renderer leak, fixed the same day (color buffer references of guest
+processes that died, `renderer/README.md`, known problems).
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 

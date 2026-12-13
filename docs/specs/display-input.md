@@ -281,7 +281,24 @@ The renderer counts posted frames in the framebuffer trailer (section 2),
 which it maps through the supervisor's `host` socket like the display
 does. Tools that count frames work in both modes.
 
-### 9.4 What the guest is told
+### 9.4 Color buffers of processes that die
+
+A guest process holds references to the color buffers it uses: Android
+4.4 to 10's gralloc opens one (`rcOpenColorBuffer`) in every process a
+buffer reaches and closes it in `unregisterBuffer`, which a killed process
+never calls. The renderer counts references per guest process: each
+connection's process is its socket's peer (`SO_PEERCRED`; the shim
+connects from inside the guest process), and each render thread carries
+that pid. A close from a process without a reference to the buffer (the
+supervisor's `refcount` connection, a window surface drained on exit)
+takes one of another process's, so the counts per process always add up
+to the buffer's count. When a guest connection arrives, processes that
+hold references, have no connection left and are gone (no `/proc` entry,
+a zombie, or a later process under the pid) lose those references.
+Without this, every app start on 7.1 kept 20-27 MB of GPU memory
+(2026-12-13).
+
+### 9.5 What the guest is told
 
 GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL
 extensions, EGL 1.4 with `EGL_KHR_image_base` and
@@ -289,7 +306,7 @@ extensions, EGL 1.4 with `EGL_KHR_image_base` and
 `renderer/README.md`. The 320 dpi no longer decides the guest's density:
 `qemu.sf.lcd_density` (section 10) overrides it.
 
-### 9.5 Not done
+### 9.6 Not done
 
 Vsync from the host; screenshots and the UI test's drawer check in this
 mode (card G11); GLES 1 (G9); GLES 3; parallel decoding (G14).

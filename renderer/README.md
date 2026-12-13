@@ -39,6 +39,7 @@ Every change is marked with a `Nestbox:` comment.
 | `shared/emugl/common/lazy_instance.cpp` | memory barriers for ARM |
 | `host/libs/libOpenglRender/ColorBuffer.cpp`, `.h` | color buffers are `AHardwareBuffer`s (two per buffer) instead of plain textures, RGB565 for `GL_RGB` buffers; the blit buffer, into which `blitFromCurrentReadBuffer` copies the guest's window surface, takes that surface's format (RGBA8888, RGB565 or RGBX8888) and is made again when it changes: the GPU refuses (`GL_INVALID_OPERATION`) to copy a surface into an image with channels or a depth it does not have (card E5); each guest context keeps its texture of that image (`RenderContext::imageTexture`) instead of making one and binding the image every frame, which on Adreno mapped and cache-cleaned the whole buffer each time (two thirds of the renderer's time; a loading screen at 60 fps took a whole core per renderer thread, now a quarter); `glFlush` wherever a buffer passes from one context to another; local copy of one translator helper |
 | `host/libs/GLESv2_dec/GLESv2Decoder.cpp` | `glShaderString`: whole-word `samplerExternalOES` the guest's encoder left (Android 11's Skia writes `precision mediump samplerExternalOES;`, which the encoder skips after deleting the shader's `#extension` line) becomes `sampler2D`, as the encoder does for declarations; without it the driver refused the shader and hardware bitmaps were not drawn (card E11) |
+| `host/libs/libOpenglRender/FrameBuffer.cpp`, `.h`, `RenderThread.cpp`, `.h`, `RenderThreadInfo.h` | color buffer references are counted per guest process (each render thread knows its connection's pid); `releaseProcess` drops what a dead process still holds (see Glue) |
 | `host/libs/libOpenglRender/FbConfig.cpp` | configs do not claim `EGL_OPENGL_ES3_BIT_KHR`: Android 11's compositor asks for an ES 3 context when they do, and the guest's EGL refuses it (card E11) |
 | `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist; `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi; the calls emu-2.4 added (opcodes 10029 to 10035, `renderControl.in`) for Android 11's guest: `rcCreateColorBufferDMA` creates a buffer (`GL_RGB` there means RGBX_8888), the fence and DMA calls, which the guest uses only when the host offers them, are stubs (card E11); the later calls (opcodes 10036 to 10067, as in Android 13's guest): Android 13's composer creates the primary display with `rcCreateDisplayById` and `rcSetDisplayPoseDpi` at start whatever the host offers, so they answer success for display 0; the asynchronous forms do what their synchronous ones do; host composition, other displays, Vulkan, buffers and DMA reads are refused or ignored. `ColorBuffer.cpp`: half-float and 10-bit buffers (Android 12's surfaceflinger) are kept as RGBA8 |
 
@@ -59,6 +60,12 @@ Why the string changes matter (each cost a debugging session):
   window, takes guest connections as descriptors (upstream listens on a
   socket), attaches and detaches the display `Surface`, and copies the
   renderer's `stdout`/`stderr` to logcat (tag `NestboxGL`).
+  Each connection's guest process is its socket's peer (`SO_PEERCRED`:
+  the shim connects from inside the guest process). When a connection
+  arrives, processes with color buffer references, none of the
+  connections left and no longer alive (gone from `/proc`, a zombie, or
+  another process under the pid: the start time differs) lose those
+  references, logged as "guest process N is gone".
 - `NativeSubWindow_android.cpp`: the "sub-window" is the app's `Surface`.
 
 ## On the CPU: SwiftShader (card G15)
@@ -139,5 +146,18 @@ back and the picture is black.
   `ColorBuffer::blitFromCurrentReadBuffer`, failed with
   `GL_INVALID_OPERATION`; `-PnbGlErrors` reported it at the next decoded
   call.)
+- (Fixed 2026-12-13: every guest app start kept 20-27 MB of GPU memory.
+  Android 4.4 to 10's gralloc opens a reference to each buffer in every
+  process the buffer reaches (`registerBuffer`, `rcOpenColorBuffer`) and
+  closes it in `unregisterBuffer`, which a process that is killed never
+  calls; surfaceflinger's own close then left the count at one. After
+  about twenty starts the F3's low-memory killer stopped the virtual
+  phone. (Android 11 and later also close buffers through the refcount
+  pipe, `nb-supervisor/src/gfpipe.rs`; the two work together, because a
+  close from a process without a reference takes one of another
+  process's.) Now references are counted per process
+  and released when it is gone; 15 starts of hello32 on 7.1 kept the
+  `:vm` process's `gpumem_mapped` at 79 MB, 3 or 4 buffers freed per
+  start.)
 - The guest's Gallery logs `GL error: 1282` while drawing.
 - No vsync from the host.

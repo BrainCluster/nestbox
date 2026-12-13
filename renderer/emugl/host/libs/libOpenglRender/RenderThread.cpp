@@ -49,6 +49,7 @@ void RenderThread::forceStop() {
 intptr_t RenderThread::main() {
     RenderThreadInfo tInfo;
     ChecksumCalculatorThreadInfo tChecksumInfo;
+    tInfo.m_pid = m_pid;
 
     //
     // initialize decoders

@@ -44,6 +44,11 @@ public:
     // Force a thread to stop.
     void forceStop();
 
+    // Nestbox: the guest process on the other end, for FrameBuffer's
+    // per-process color buffer references. Call before start().
+    void setPid(int pid) { m_pid = pid; }
+    int pid() const { return m_pid; }
+
 private:
     RenderThread();  // No default constructor
 
@@ -53,6 +58,7 @@ private:
 
     emugl::Mutex* m_lock;
     IOStream* m_stream;
+    int m_pid = 0;
 };
 
 #endif

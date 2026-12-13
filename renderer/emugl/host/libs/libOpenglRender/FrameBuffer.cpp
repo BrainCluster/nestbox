@@ -154,6 +154,7 @@ static char* getGLES1ExtensionString(EGLDisplay p_dpy)
 
 void FrameBuffer::finalize(){
     m_colorbuffers.clear();
+    m_processRefs.clear();
     if (m_useSubWindow) {
         removeSubWindow();
     }
@@ -660,6 +661,7 @@ HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
         ret = genHandle();
         m_colorbuffers[ret].cb = cb;
         m_colorbuffers[ret].refcount = 1;
+        addRef_locked(ret);  // Nestbox
     }
     return ret;
 }
@@ -749,7 +751,7 @@ void FrameBuffer::drainWindowSurface()
             if (oldColorBufferHandle) {
                 ColorBufferMap::iterator cit(m_colorbuffers.find(oldColorBufferHandle));
                 if (cit != m_colorbuffers.end()) {
-                    if (--(*cit).second.refcount == 0) { m_colorbuffers.erase(cit); }
+                    dropRef_locked(cit);  // Nestbox: counted per process
                 }
             }
             m_windows.erase(windowHandle);
@@ -788,6 +790,7 @@ int FrameBuffer::openColorBuffer(HandleType p_colorbuffer)
         return -1;
     }
     (*c).second.refcount++;
+    addRef_locked(p_colorbuffer);  // Nestbox
     return 0;
 }
 
@@ -802,9 +805,77 @@ void FrameBuffer::closeColorBuffer(HandleType p_colorbuffer)
         // to give guest a notice yet)
         return;
     }
-    if (--(*c).second.refcount == 0) {
+    dropRef_locked(c);  // Nestbox: counted per process
+}
+
+// Nestbox: color buffer references per guest process (FrameBuffer.h,
+// releaseProcess), up to processesWithReferences.
+void FrameBuffer::addRef_locked(HandleType p_colorbuffer)
+{
+    RenderThreadInfo *tinfo = RenderThreadInfo::get();
+    m_processRefs[tinfo ? tinfo->m_pid : 0][p_colorbuffer]++;
+}
+
+// Drops one reference of |c|, which the current thread's process is taken
+// to have given up. A process that holds none of its references (the
+// supervisor's connection that closes buffers for Android 11's refcount
+// pipe, or a surface drained on exit) gives up someone else's: then the
+// counts per process still add up to the refcount, so releaseProcess
+// never drops more references than there are.
+void FrameBuffer::dropRef_locked(ColorBufferMap::iterator c)
+{
+    HandleType handle = c->first;
+    RenderThreadInfo *tinfo = RenderThreadInfo::get();
+    int pid = tinfo ? tinfo->m_pid : 0;
+    ProcessRefMap::iterator p = m_processRefs.find(pid);
+    if (p == m_processRefs.end() || p->second.find(handle) == p->second.end()) {
+        for (p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
+            if (p->second.find(handle) != p->second.end()) break;
+        }
+    }
+    if (p != m_processRefs.end()) {
+        std::map<HandleType, uint32_t>::iterator r = p->second.find(handle);
+        if (--r->second == 0) p->second.erase(r);
+        if (p->second.empty()) m_processRefs.erase(p);
+    }
+    if (--c->second.refcount == 0) {
         m_colorbuffers.erase(c);
     }
+}
+
+int FrameBuffer::releaseProcess(int pid, int* freed)
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    int dropped = 0, gone = 0;
+    ProcessRefMap::iterator p = m_processRefs.find(pid);
+    if (p != m_processRefs.end()) {
+        std::map<HandleType, uint32_t> refs;
+        refs.swap(p->second);
+        m_processRefs.erase(p);
+        for (std::map<HandleType, uint32_t>::iterator r = refs.begin(); r != refs.end(); ++r) {
+            ColorBufferMap::iterator c = m_colorbuffers.find(r->first);
+            if (c == m_colorbuffers.end()) continue;
+            uint32_t n = r->second < c->second.refcount ? r->second : c->second.refcount;
+            dropped += n;
+            c->second.refcount -= n;
+            if (c->second.refcount == 0) {
+                m_colorbuffers.erase(c);
+                gone++;
+            }
+        }
+    }
+    if (freed) *freed = gone;
+    return dropped;
+}
+
+std::vector<int> FrameBuffer::processesWithReferences()
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    std::vector<int> pids;
+    for (ProcessRefMap::iterator p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
+        pids.push_back(p->first);
+    }
+    return pids;
 }
 
 bool FrameBuffer::flushWindowSurfaceColorBuffer(HandleType p_surface)

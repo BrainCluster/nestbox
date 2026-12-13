@@ -28,6 +28,7 @@
 #include <EGL/egl.h>
 
 #include <map>
+#include <vector>
 
 #include <stdint.h>
 
@@ -42,6 +43,10 @@ struct ColorBufferRef {
 typedef std::map<HandleType, RenderContextPtr> RenderContextMap;
 typedef std::map<HandleType, std::pair<WindowSurfacePtr, HandleType> > WindowSurfaceMap;
 typedef std::map<HandleType, ColorBufferRef> ColorBufferMap;
+// Nestbox: for each guest process (host pid), the color buffer references
+// it holds: handle -> count. Their sum over all processes is each color
+// buffer's refcount.
+typedef std::map<int, std::map<HandleType, uint32_t> > ProcessRefMap;
 
 // A structure used to list the capabilities of the underlying EGL
 // implementation that the FrameBuffer instance depends on.
@@ -197,6 +202,18 @@ public:
     // the instance is destroyed automatically.
     void closeColorBuffer(HandleType p_colorbuffer);
 
+    // Nestbox: drops the color buffer references that guest process |pid|
+    // (RenderThreadInfo::m_pid) still holds, as if it had closed them; for
+    // a process that died without closing them (Android 4.4 to 10's gralloc
+    // opens a reference in every process a buffer reaches and closes it in
+    // unregisterBuffer, which a dying process never calls). Returns the
+    // number of references dropped; |freed|, if given, gets the number of
+    // color buffers that went away.
+    int releaseProcess(int pid, int* freed = NULL);
+
+    // Nestbox: the processes that hold color buffer references.
+    std::vector<int> processesWithReferences();
+
     // Equivalent for eglMakeCurrent() for the current display.
     // |p_context|, |p_drawSurface| and |p_readSurface| are the handle values
     // of the context, the draw surface and the read surface, respectively.
@@ -332,6 +349,11 @@ private:
     RenderContextMap m_contexts;
     WindowSurfaceMap m_windows;
     ColorBufferMap m_colorbuffers;
+    ProcessRefMap m_processRefs;
+    // Nestbox: count a reference taken, or drop one, for the current
+    // render thread's process. m_lock held.
+    void addRef_locked(HandleType p_colorbuffer);
+    void dropRef_locked(ColorBufferMap::iterator c);
     ColorBuffer::Helper* m_colorBufferHelper;
 
     EGLSurface m_eglSurface;

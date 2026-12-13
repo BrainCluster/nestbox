@@ -17,13 +17,17 @@
 
 #include <errno.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -68,6 +72,9 @@ ANativeWindow* s_surface = nullptr;
 emugl::Mutex s_decodeLock;
 std::mutex s_stateLock;
 std::vector<RenderThread*> s_threads;
+// When each guest process seen on a connection started (field 22 of
+// /proc/<pid>/stat), to tell it from a later process with the same pid.
+std::map<int, unsigned long long> s_procStart;
 
 void logLine(const char* fmt, ...) {
     va_list ap;
@@ -127,6 +134,60 @@ void redirectStdio() {
     pthread_t t;
     pthread_create(&t, nullptr, pumpStdio, (void*)(intptr_t)p[0]);
     pthread_detach(t);
+}
+
+// The host pid of the process at the other end of |fd|, 0 if unknown. The
+// shim connects the pipe socket from the guest process itself
+// (nb-shim/src/gfpipe.rs), so this is the guest process.
+int peerPid(int fd) {
+    struct ucred cred = {};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return 0;
+    return cred.pid > 0 ? cred.pid : 0;
+}
+
+// Field 22 of /proc/<pid>/stat (start time) and the state letter; false if
+// the process does not exist.
+bool procStat(int pid, unsigned long long* start, char* state, bool* known) {
+    char path[32];
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    FILE* f = fopen(path, "re");
+    *known = true;
+    if (!f) {
+        // Without the right to look, take it as alive.
+        *known = errno == ENOENT;
+        return false;
+    }
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    const char* p = strrchr(buf, ')');
+    if (!p || p[1] != ' ') {
+        *known = false;
+        return false;
+    }
+    *state = p[2];
+    // Fields after the name: 3 is the state, 22 the start time.
+    p += 2;
+    for (int field = 3; field < 22 && p; field++) {
+        p = strchr(p, ' ');
+        if (p) p++;
+    }
+    *start = p ? strtoull(p, nullptr, 10) : 0;
+    return true;
+}
+
+// Whether guest process |pid| is gone: no such process, a zombie, or
+// another process that has the pid now.
+bool processGone(int pid) {
+    unsigned long long start = 0;
+    char state = 0;
+    bool known = true;
+    if (!procStat(pid, &start, &state, &known)) return known;
+    if (state == 'Z' || state == 'X') return true;
+    auto it = s_procStart.find(pid);
+    return it != s_procStart.end() && it->second != start;
 }
 
 void reapFinished() {
@@ -220,16 +281,57 @@ Java_org_nestbox_app_Renderer_nativeAddClient(JNIEnv*, jobject, jint fd) {
         return JNI_FALSE;
     }
     RenderThread* rt = RenderThread::create(stream, &s_decodeLock);
+    int pid = peerPid(fd);
+    if (rt) rt->setPid(pid);
+    if (pid) {
+        unsigned long long start = 0;
+        char state = 0;
+        bool known = true;
+        if (procStat(pid, &start, &state, &known)) {
+            std::lock_guard<std::mutex> guard(s_stateLock);
+            s_procStart[pid] = start;
+        }
+    }
     if (!rt || !rt->start()) {
         LOGE("cannot start a render thread");
         delete rt;
         delete stream;
         return JNI_FALSE;
     }
-    std::lock_guard<std::mutex> guard(s_stateLock);
-    reapFinished();
-    s_threads.push_back(rt);
-    LOGI("guest GL connection %d attached, %zu active", fd, s_threads.size());
+    std::vector<int> gone;
+    {
+        std::lock_guard<std::mutex> guard(s_stateLock);
+        reapFinished();
+        s_threads.push_back(rt);
+        LOGI("guest GL connection %d attached, %zu active", fd, s_threads.size());
+        // Processes that died without closing their color buffer
+        // references: those that have none of the connections left.
+        for (int p : FrameBuffer::getFB()->processesWithReferences()) {
+            if (p == 0) continue;
+            bool connected = false;
+            for (RenderThread* t : s_threads) connected = connected || t->pid() == p;
+            if (!connected && processGone(p)) gone.push_back(p);
+        }
+        for (int p : gone) s_procStart.erase(p);
+        // Processes that never held a reference: forget those that are gone.
+        for (auto it = s_procStart.begin(); it != s_procStart.end();) {
+            bool connected = false;
+            for (RenderThread* t : s_threads) connected = connected || t->pid() == it->first;
+            if (!connected && processGone(it->first)) {
+                it = s_procStart.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (int p : gone) {
+        int freed = 0;
+        s_decodeLock.lock();
+        int dropped = FrameBuffer::getFB()->releaseProcess(p, &freed);
+        s_decodeLock.unlock();
+        LOGI("guest process %d is gone: dropped %d color buffer references, %d buffers freed",
+             p, dropped, freed);
+    }
     return JNI_TRUE;
 }
 
