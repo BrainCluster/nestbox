@@ -903,6 +903,13 @@ its name in 3-16 ms. `test a32`, `e4` translated and native (4.4, where
 every process is translated), and the 7.1 `uitest`, `installtest`,
 `audiotest` and `app32test` pass.
 
+On the F6 (Snapdragon SM8635, no AArch32: every 32-bit process is
+translated), the same benchmark, three runs of five per boot: medians
+1 264, 1 254 and 1 281 ms with 0.2.2; 1 013, 953 and 1 005 ms on the first
+boot with this change and 989, 989 and 986 ms on the second, about 22%
+less. The steady frame time went from 17.9 to 18.1-18.3 ms (the app's own
+work from 9.1 to 9.7-10.0 ms), not looked into.
+
 What remains: about 57% of the app process's CPU in the start is still
 Dynarmic, now spread over threads without a spare or with part of one
 (ART's daemons, binder threads, RenderThread), which the main thread
