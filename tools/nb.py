@@ -1756,7 +1756,9 @@ def cmd_guest_sh(_args) -> int:
                 f"-- /system/bin/sh"], check=False).returncode
 
 
-A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod"]
+A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod", "t_acqrel"]
+# Built for ARMv8 AArch32 (load-acquire, store-release); the others for ARMv7.
+A32_V8 = {"t_acqrel"}
 # Behaviour a real CPU does not define (code changed without cacheflush,
 # card Y10): run under nb-a32 only, which must pass every check.
 A32_TRANSLATED_ONLY = {"t_selfmod"}
@@ -1775,7 +1777,8 @@ def cmd_a32_test(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     names = args.extra or A32_TESTS
     for n in names:
-        run([str(clang), "--target=armv7a-linux-androideabi29", "-mthumb", "-O2", "-static", "-Wall",
+        arch = "armv8a" if n in A32_V8 else "armv7a"
+        run([str(clang), f"--target={arch}-linux-androideabi29", "-mthumb", "-O2", "-static", "-Wall",
              "-o", str(out / n), str(A32_DIR / "tests" / f"{n}.c")], cwd=ROOT)
     a32 = build_a32()
     sh(f"rm -rf {A32_DEV}; mkdir -p {A32_DEV}")

@@ -995,17 +995,22 @@ code in read-only executable pages, nearly all code, costs nothing.
 - **Thumb LDM/STM with one register** (patch 0008). UNPREDICTABLE in the
   architecture, executed as one transfer by cores; Android 11's ART
   `boot.oat` uses `pop.w {lr}`, and the 32-bit zygote died of SIGILL.
-- **ARMv8 load-acquire in Thumb.** Dynarmic's Thumb decoder has `LDA` and
-  `STL` only, not `LDAB`, `LDAEX` and the rest. Nestbox's ROMs build their
-  32-bit side for ARMv7 (rom-build.md section 11); third-party code built
-  for ARMv8 AArch32 would still stop on them (open).
+- **ARMv8 load-acquire in Thumb** (patch 0009, 2026-12-13). Dynarmic's
+  Thumb decoder had `LDA` and `STL` only; `LDAB`, `LDAH`, `LDAEX`,
+  `LDAEXB`, `LDAEXH`, `LDAEXD` and their `STL` forms raised an undefined
+  instruction. Nestbox's ROMs build their 32-bit side for ARMv7
+  (rom-build.md section 11), but third-party code built for ARMv8 AArch32
+  stopped on them. Now translated as the Thumb exclusives with ordered
+  accesses; `tests/t_acqrel.c` (built for ARMv8) checks each form and a
+  four-thread counter against a native run.
 - **Fault reports.** A fatal guest fault's report in `a32.log` gives the
   instruction words at pc and the mapping it is in, with the file offset.
-- **Open: Temple Run on the Poco F6.** Its title screen data fails to
-  inflate (`Inflate Error: invalid distance code`, or a crash) in about a
+- **Temple Run on the Poco F6** (fixed 2026-12-12). Its title screen data
+  failed to inflate (`Inflate Error: invalid distance code`, or a crash) in about a
   third of the starts on the F6's main (own 4.4 ROM, translated), with
   translate-ahead and without, with patch 0007 and without, and with the
-  barrier fix too; never in 5 starts with the guest pinned to one CPU. Found and fixed: a race in Unity itself (section 12).
+  barrier fix too; never in 5 starts with the guest pinned to one CPU.
+  The cause was a race in Unity itself (section 12).
 
 ## 12. Apps' own races: quirks (2026-12-12)
 

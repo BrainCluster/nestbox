@@ -1,0 +1,210 @@
+Thumb-2 load-acquire and store-release beyond LDA and STL: LDAB, LDAH,
+LDAEX, LDAEXB, LDAEXH, LDAEXD, STLB, STLH, STLEX, STLEXB, STLEXH and
+STLEXD (ARMv8 AArch32). Dynarmic decoded them in ARM code only; Thumb code
+built for ARMv8 stopped on an undefined instruction. As the Thumb
+exclusives, with ordered accesses.
+
+diff --git a/src/dynarmic/frontend/A32/decoder/thumb32.inc b/src/dynarmic/frontend/A32/decoder/thumb32.inc
+index ecc7a655..b9978d7e 100644
+--- a/src/dynarmic/frontend/A32/decoder/thumb32.inc
++++ b/src/dynarmic/frontend/A32/decoder/thumb32.inc
+@@ -21,6 +21,19 @@ INST(thumb32_LDRD_imm_1,     "LDRD (imm)",               "11101000U111nnnnttttss
+ INST(thumb32_LDRD_imm_2,     "LDRD (imm)",               "11101001U1W1nnnnttttssssiiiiiiii")
+ INST(thumb32_STL,            "STL",                      "111010001100nnnntttt111110101111") // v8
+ INST(thumb32_LDA,            "LDA",                      "111010001101nnnntttt111110101111") // v8
++// Nestbox: the rest of v8's load-acquire and store-release.
++INST(thumb32_STLB,           "STLB",                     "111010001100nnnntttt111110001111") // v8
++INST(thumb32_STLH,           "STLH",                     "111010001100nnnntttt111110011111") // v8
++INST(thumb32_STLEXB,         "STLEXB",                   "111010001100nnnntttt11111100dddd") // v8
++INST(thumb32_STLEXH,         "STLEXH",                   "111010001100nnnntttt11111101dddd") // v8
++INST(thumb32_STLEX,          "STLEX",                    "111010001100nnnntttt11111110dddd") // v8
++INST(thumb32_STLEXD,         "STLEXD",                   "111010001100nnnnttttuuuu1111dddd") // v8
++INST(thumb32_LDAB,           "LDAB",                     "111010001101nnnntttt111110001111") // v8
++INST(thumb32_LDAH,           "LDAH",                     "111010001101nnnntttt111110011111") // v8
++INST(thumb32_LDAEXB,         "LDAEXB",                   "111010001101nnnntttt111111001111") // v8
++INST(thumb32_LDAEXH,         "LDAEXH",                   "111010001101nnnntttt111111011111") // v8
++INST(thumb32_LDAEX,          "LDAEX",                    "111010001101nnnntttt111111101111") // v8
++INST(thumb32_LDAEXD,         "LDAEXD",                   "111010001101nnnnttttuuuu11111111") // v8
+ INST(thumb32_STREXB,         "STREXB",                   "111010001100nnnntttt11110100dddd")
+ INST(thumb32_STREXH,         "STREXH",                   "111010001100nnnntttt11110101dddd")
+ INST(thumb32_STREXD,         "STREXD",                   "111010001100nnnnttttuuuu0111dddd")
+diff --git a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
+index 8d0f12dd..5b1820f3 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
++++ b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
+@@ -513,6 +513,19 @@ struct TranslatorVisitor final {
+     bool thumb32_STREXH(Reg n, Reg t, Reg d);
+     bool thumb32_TBB(Reg n, Reg m);
+     bool thumb32_TBH(Reg n, Reg m);
++    // Nestbox: v8 load-acquire and store-release.
++    bool thumb32_LDAB(Reg n, Reg t);
++    bool thumb32_LDAH(Reg n, Reg t);
++    bool thumb32_LDAEX(Reg n, Reg t);
++    bool thumb32_LDAEXB(Reg n, Reg t);
++    bool thumb32_LDAEXH(Reg n, Reg t);
++    bool thumb32_LDAEXD(Reg n, Reg t, Reg t2);
++    bool thumb32_STLB(Reg n, Reg t);
++    bool thumb32_STLH(Reg n, Reg t);
++    bool thumb32_STLEX(Reg n, Reg t, Reg d);
++    bool thumb32_STLEXB(Reg n, Reg t, Reg d);
++    bool thumb32_STLEXH(Reg n, Reg t, Reg d);
++    bool thumb32_STLEXD(Reg n, Reg t, Reg t2, Reg d);
+ 
+     // thumb32 data processing (shifted register) instructions
+     bool thumb32_TST_reg(Reg n, Imm<3> imm3, Imm<2> imm2, ShiftType type, Reg m);
+diff --git a/src/dynarmic/frontend/A32/translate/impl/thumb32_load_store_dual.cpp b/src/dynarmic/frontend/A32/translate/impl/thumb32_load_store_dual.cpp
+index 17d4285c..89cd897f 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/thumb32_load_store_dual.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/thumb32_load_store_dual.cpp
+@@ -289,4 +289,151 @@ bool TranslatorVisitor::thumb32_TBH(Reg n, Reg m) {
+     return TableBranch(*this, n, m, true);
+ }
+ 
++// Nestbox: the rest of v8's load-acquire and store-release, as their ARM
++// forms (synchronization.cpp) and the Thumb exclusives above, with ordered
++// accesses.
++bool TranslatorVisitor::thumb32_LDAB(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.SetRegister(t, ir.ZeroExtendToWord(ir.ReadMemory8(address, IR::AccType::ORDERED)));
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_LDAH(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.SetRegister(t, ir.ZeroExtendToWord(ir.ReadMemory16(address, IR::AccType::ORDERED)));
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_LDAEX(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.SetRegister(t, ir.ExclusiveReadMemory32(address, IR::AccType::ORDERED));
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_LDAEXB(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.SetRegister(t, ir.ZeroExtendToWord(ir.ExclusiveReadMemory8(address, IR::AccType::ORDERED)));
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_LDAEXH(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.SetRegister(t, ir.ZeroExtendToWord(ir.ExclusiveReadMemory16(address, IR::AccType::ORDERED)));
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_LDAEXD(Reg n, Reg t, Reg t2) {
++    if (t == Reg::PC || t2 == Reg::PC || t == t2 || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    const auto [lo, hi] = ir.ExclusiveReadMemory64(address, IR::AccType::ORDERED);
++    // DO NOT SWAP hi AND lo IN BIG ENDIAN MODE, THIS IS CORRECT BEHAVIOUR
++    ir.SetRegister(t, lo);
++    ir.SetRegister(t2, hi);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLB(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.WriteMemory8(address, ir.LeastSignificantByte(ir.GetRegister(t)), IR::AccType::ORDERED);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLH(Reg n, Reg t) {
++    if (t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    ir.WriteMemory16(address, ir.LeastSignificantHalf(ir.GetRegister(t)), IR::AccType::ORDERED);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLEX(Reg n, Reg t, Reg d) {
++    if (d == Reg::PC || t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++    if (d == n || d == t) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    const auto value = ir.GetRegister(t);
++    const auto passed = ir.ExclusiveWriteMemory32(address, value, IR::AccType::ORDERED);
++    ir.SetRegister(d, passed);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLEXB(Reg n, Reg t, Reg d) {
++    if (d == Reg::PC || t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++    if (d == n || d == t) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    const auto value = ir.LeastSignificantByte(ir.GetRegister(t));
++    const auto passed = ir.ExclusiveWriteMemory8(address, value, IR::AccType::ORDERED);
++    ir.SetRegister(d, passed);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLEXH(Reg n, Reg t, Reg d) {
++    if (d == Reg::PC || t == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++    if (d == n || d == t) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    const auto value = ir.LeastSignificantHalf(ir.GetRegister(t));
++    const auto passed = ir.ExclusiveWriteMemory16(address, value, IR::AccType::ORDERED);
++    ir.SetRegister(d, passed);
++    return true;
++}
++
++bool TranslatorVisitor::thumb32_STLEXD(Reg n, Reg t, Reg t2, Reg d) {
++    if (d == Reg::PC || t == Reg::PC || t2 == Reg::PC || n == Reg::PC) {
++        return UnpredictableInstruction();
++    }
++    if (d == n || d == t || d == t2) {
++        return UnpredictableInstruction();
++    }
++
++    const auto address = ir.GetRegister(n);
++    const auto value_lo = ir.GetRegister(t);
++    const auto value_hi = ir.GetRegister(t2);
++    const auto passed = ir.ExclusiveWriteMemory64(address, value_lo, value_hi, IR::AccType::ORDERED);
++    ir.SetRegister(d, passed);
++    return true;
++}
++
+ }  // namespace Dynarmic::A32
