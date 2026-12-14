@@ -102,6 +102,17 @@ is a looper thread.
 - **Target.** Handle 0 is the context manager; another handle must be a ref
   of the caller. No ref → `BR_FAILED_REPLY`. No context manager, or the
   node's owner is dead → `BR_DEAD_REPLY`.
+- **Before the first context manager** (card Z8, a difference from the
+  kernel). The supervisor's broker holds a write that contains a
+  synchronous call to handle 0 while no context manager has ever registered
+  in that context, and runs it when the first one registers; a signal ends
+  the wait with `EINTR`, nothing consumed. The kernel answers
+  `BR_DEAD_REPLY`, and libbinder then sleeps a second before it asks again.
+  Zygote starts in a fraction of a second here, so `system_server` could
+  look for `healthd`'s `batteryproperties` before `healthd` had published
+  it, and died (`BatteryService`); init restarted it 5 s later. Writes
+  marked non-blocking, writes that pass descriptors, and calls after a
+  context manager has gone keep the kernel's answer.
 - **Nested calls.** A synchronous call from a thread that is itself handling
   a call is delivered to the thread in the target process that waits further
   up the same call chain, if there is one. Otherwise it goes to the target's

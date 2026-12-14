@@ -11,8 +11,9 @@
 use nb_abi::bipc::*;
 use nb_abi::{A32_ARENA, ProcState, STATE_OFFSET, ShortPath, ZONE_BASE_ARM, ZONE_BASE_ARM64};
 use nb_binder::wire::{
-    BC_REPLY, BC_REPLY_SG, BC_TRANSACTION, BC_TRANSACTION_SG, FDA_SIZE, OBJ_SIZE, TR_DATA_PTR,
-    TR_DATA_SIZE, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TYPE_FD, TYPE_FDA, TYPE_PTR,
+    BC_REPLY, BC_REPLY_SG, BC_TRANSACTION, BC_TRANSACTION_SG, FDA_SIZE, OBJ_SIZE, TF_ONE_WAY,
+    TR_DATA_PTR, TR_DATA_SIZE, TR_FLAGS, TR_OFFSETS_PTR, TR_OFFSETS_SIZE, TR_SIZE, TR_TARGET,
+    TYPE_FD, TYPE_FDA, TYPE_PTR,
 };
 use nb_binder::{Binder, Host, MAX_MAP, ProcId};
 use std::collections::HashMap;
@@ -256,6 +257,16 @@ struct Stalled {
     need: Vec<u32>,
 }
 
+/// An `OP_WR` with a call to the context manager, waiting for one to
+/// register (card Z8).
+struct Held {
+    fd: RawFd,
+    p: ProcId,
+    tid: i32,
+    req: Req,
+    wdata: Vec<u8>,
+}
+
 struct Conn {
     /// Held so the connection closes when the entry is dropped.
     _fd: OwnedFd,
@@ -359,6 +370,38 @@ fn send_resp(fd: RawFd, status: i32, write_consumed: u64, fix: &[u32], data: &[u
         // A failure means the thread is gone; its connection closes next.
         libc::sendmsg(fd, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL);
     }
+}
+
+/// True if the write buffer `w` holds a synchronous call to handle 0 (the
+/// context manager). Card Z8: such writes wait while no context manager
+/// has registered yet.
+fn calls_context_mgr(w: &[u8], narrow: bool) -> bool {
+    let wide;
+    let w = if narrow {
+        wide = nb_binder::narrow::widen(w).0;
+        &wide[..]
+    } else {
+        w
+    };
+    let u32at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let mut pos = 0;
+    while pos + 4 <= w.len() {
+        let cmd = u32at(w, pos);
+        let sz = ((cmd >> 16) & 0x3fff) as usize;
+        if pos + 4 + sz > w.len() {
+            break;
+        }
+        let arg = &w[pos + 4..pos + 4 + sz];
+        pos += 4 + sz;
+        if (cmd == BC_TRANSACTION || cmd == BC_TRANSACTION_SG)
+            && arg.len() >= TR_SIZE
+            && u32at(arg, TR_TARGET) == 0
+            && u32at(arg, TR_FLAGS) & TF_ONE_WAY == 0
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Descriptor numbers named by `BINDER_TYPE_FD` objects in the transactions
@@ -510,6 +553,15 @@ struct Broker {
     conns: HashMap<RawFd, Conn>,
     by_pid: HashMap<i32, ProcId>,
     threads: HashMap<(ProcId, i32), RawFd>,
+    /// A context manager has registered in this context at least once.
+    ctx_seen: bool,
+    /// Writes that call the context manager before it first registered.
+    /// The kernel answers them `BR_DEAD_REPLY`, and libbinder then sleeps a
+    /// second before it asks again; with zygote starting in a fraction of a
+    /// second here, `system_server` could look for `healthd`'s service
+    /// before `healthd` had published it, and died (card Z8). Holding them
+    /// looks to the caller like a slow ioctl.
+    held: Vec<Held>,
 }
 
 impl Broker {
@@ -621,12 +673,14 @@ impl Broker {
         // Thread connections of a dead process close by themselves; until
         // then they must not receive anything.
         self.threads.retain(|k, _| k.0 != p);
+        self.held.retain(|h| h.p != p);
     }
 
     fn close(&mut self, fd: RawFd) {
         let Some(conn) = self.conns.remove(&fd) else {
             return;
         };
+        self.held.retain(|h| h.fd != fd);
         match conn.kind {
             Kind::New => {}
             Kind::Proc(p) => self.release_proc(p),
@@ -722,6 +776,14 @@ impl Broker {
             OP_SET_CONTEXT_MGR => {
                 let st = self.core.set_context_mgr(p, tid);
                 send_resp(fd, st, 0, &[], &[], &[]);
+                if st == 0 && !self.ctx_seen {
+                    self.ctx_seen = true;
+                    for h in std::mem::take(&mut self.held) {
+                        if self.threads.get(&(h.p, h.tid)) == Some(&h.fd) {
+                            self.write_read(h.p, h.tid, &h.req, &h.wdata);
+                        }
+                    }
+                }
             }
             OP_THREAD_EXIT => {
                 self.core.thread_exit(p, tid);
@@ -729,6 +791,12 @@ impl Broker {
                 self.deliver();
             }
             OP_CANCEL => {
+                if let Some(i) = self.held.iter().position(|h| h.fd == fd) {
+                    // Interrupted while held: nothing was consumed.
+                    let h = self.held.remove(i);
+                    send_resp(fd, -libc::EINTR, h.req.a[2], &[], &[], &[]);
+                    return;
+                }
                 self.core.cancel(p, tid);
                 self.deliver();
             }
@@ -748,6 +816,16 @@ impl Broker {
                     eprintln!("binder:   {pid}:{tid} needs fds {need:?}");
                 }
                 if need.is_empty() {
+                    if !self.ctx_seen
+                        && req.op & OP_FLAG_NONBLOCK == 0
+                        && calls_context_mgr(&wdata, self.core.narrow)
+                    {
+                        if self.core.trace {
+                            eprintln!("binder:   {pid}:{tid} waits for the context manager");
+                        }
+                        self.held.push(Held { fd, p, tid, req, wdata });
+                        return;
+                    }
                     self.write_read(p, tid, &req, &wdata);
                 } else {
                     send_resp(fd, ST_NEED_FDS, 0, &need, &[], &[]);
@@ -1063,6 +1141,8 @@ pub fn supervise(
                 conns: HashMap::new(),
                 by_pid: HashMap::new(),
                 threads: HashMap::new(),
+                ctx_seen: false,
+                held: Vec::new(),
             };
             b.core.trace = trace_binder;
             b.core.narrow = compat.binder7;

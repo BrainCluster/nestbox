@@ -1010,7 +1010,8 @@ Known problems:
 
 - The guest's Gallery stops at start, as will anything that needs
   OpenGL ES 2 (card G7).
-- The first `system_server` start still fails in most boots (card Z8).
+- The first `system_server` start still fails in most boots (card Z8;
+  fixed 2026-12-14).
 - Mode is fixed at 720×1280; no rotation.
 
 New cards:
@@ -1051,7 +1052,8 @@ Problems seen during boot, not fixed:
   gets `BR_DEAD_REPLY` for its first call to handle 0, and retries once a
   second; zygote preloads in 0.1 s here (seconds on real hardware), so
   `system_server` asks first. init restarts zygote and the second start
-  succeeds, 5 s later. Card Z8.
+  succeeds, 5 s later. Card Z8 (fixed 2026-12-14: calls to handle 0 wait
+  for the first context manager).
 - **`vold` waited for FUSE forever** because `sdcard` cannot open
   `/dev/fuse`; that also kept the user locked and the launcher from
   starting. Fixed in M4 (card Z9).
@@ -1062,7 +1064,7 @@ Problems seen during boot, not fixed:
 
 New cards from this work:
 
-**Z8 — Early-boot race for handle 0** `[S]` — Decide between holding synchronous transactions to handle 0 while no context manager exists (SP6 section 5 would change), and delaying `zygote` until `batteryproperties` is registered. *Done when:* ten boots in a row show one `Entered the Android system server` each.
+**Z8 — Early-boot race for handle 0** `[S]` — *done 2026-12-14: the first option. The broker holds a synchronous call to handle 0 until the context's first context manager registers (binder-semantics.md section 5). It still happened before: 2 of 35 boots of 7.1 on the F3 started `system_server` twice (`BatteryService`: no `batteryproperties`). After: 30 of 30 boots once; a traced boot shows `healthd`'s ping held, then its `addService` at once. `guest test m2` 13/13, `e4 --gpu` 22/22, `e9 --gpu` 31/31, Android 11 boots and starts apps* — Decide between holding synchronous transactions to handle 0 while no context manager exists (SP6 section 5 would change), and delaying `zygote` until `batteryproperties` is registered. *Done when:* ten boots in a row show one `Entered the Android system server` each.
 
 **D5 — Sensors** `[S]` (G1) — *2026-12-03 (sensors.md): the phone's accelerometer, gyroscope and magnetometer through the emulator's `qemud:sensors` protocol; Nestbox's own HAL (`guest/hal/sensors`) in the 4.4, 5.1 and 7.1 ROMs; the emulator's HAL no longer hidden; `guest sensortest` 15/15 on the F3 for 4.4, 5.1 and 7.1 (2026-12-04)* — Answer the emulator's `qemud:sensors` pipe service with an empty or synthetic sensor list, and stop hiding `sensors.ranchu.so`. *Done when:* `dumpsys sensorservice` lists the sensors and `system_server` stays up.
 

@@ -3,16 +3,17 @@
 An open-source Android app that runs a complete older Android system as
 ordinary processes inside its own sandbox, without root. Working name.
 
-Status: M1 to M4 done. The Android 7.1 guest boots inside the app sandbox
-to its launcher, and the app shows its screen and passes touch and keys
-to it: start the guest from the app, open the display, use it. The guest
-renders with the phone's GPU (OpenGL ES 2.0, through the ported emulator
-renderer in `renderer/`), with the image's software renderer as fallback.
-The guest has internet through the phone's connection. Apps install into
-the guest from the phone ("Open with Nestbox", or Install app… in Nestbox),
-and the guest's `/sdcard/Shared` is a folder on the phone. Sound plays on the
-phone. The guest system still has to be installed from the PC with
-`nb.py guest setup`.
+Status (release 0.2.3): virtual phones run Android 4.4, 5.1, 7.1, 9, 11,
+12 and 13, from Nestbox's own ROMs (attached to each release; install one
+in the app with **Import ROM…** or **Download ROM…**). The app shows a
+virtual phone's screen and passes touch, keys and the phone's sensors to
+it. The guest renders with the phone's GPU through the ported emulator
+renderer in `renderer/`, or on the CPU where the GPU cannot run it. Guests
+have internet through the phone's connection and sound on the phone; apps
+install into them from the phone ("Open with Nestbox", or Install app… in
+Nestbox), and a guest's `/sdcard/Shared` is a folder on the phone. On
+phones without 32-bit support, 32-bit apps and whole 32-bit systems run
+translated. Release notes are in [docs/releases/](docs/releases/).
 
 - [docs/PLAN.md](docs/PLAN.md): architecture and roadmap
 - [docs/TASKS.md](docs/TASKS.md): task cards
