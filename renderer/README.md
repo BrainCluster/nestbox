@@ -159,5 +159,8 @@ back and the picture is black.
   and released when it is gone; 15 starts of hello32 on 7.1 kept the
   `:vm` process's `gpumem_mapped` at 79 MB, 3 or 4 buffers freed per
   start.)
-- The guest's Gallery logs `GL error: 1282` while drawing.
+- (Not seen since 2026-11-30: the guest's Gallery logged `GL error: 1282`
+  while drawing. Checked 2026-12-14 with `-PnbGlErrors` on 7.1 and 4.4:
+  no GL error. Most likely the failed per-frame copy above, which left
+  `GL_INVALID_OPERATION` for the guest's next `glGetError`; card G12.)
 - No vsync from the host.

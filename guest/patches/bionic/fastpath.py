@@ -223,11 +223,12 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     bionic = sys.argv[1]
+    # 4.4 first: it has stub files for arm only, no arm64 directory at all.
+    if not os.path.isdir(os.path.join(bionic, "libc", "arch-arm64")):
+        patch(bionic, "arm", ARM44, r"(?m)^    swi     #0\n", CALL_ARM44, android44=True)
+        return
     if not os.path.isdir(os.path.join(bionic, "libc", "arch-arm64", "syscalls")):
         patch_generator(bionic)
-        return
-    if os.path.exists(os.path.join(bionic, "libc", "arch-arm", "syscalls.mk")):
-        patch(bionic, "arm", ARM44, r"(?m)^    swi     #0\n", CALL_ARM44, android44=True)
         return
     patch(bionic, "arm64", ARM64, r"(?m)^    svc     #0\n", CALL_ARM64)
     patch(bionic, "arm", ARM, r"(?m)^    swi     #0\n", CALL_ARM)
