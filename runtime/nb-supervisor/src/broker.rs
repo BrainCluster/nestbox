@@ -823,7 +823,13 @@ impl Broker {
                         if self.core.trace {
                             eprintln!("binder:   {pid}:{tid} waits for the context manager");
                         }
-                        self.held.push(Held { fd, p, tid, req, wdata });
+                        self.held.push(Held {
+                            fd,
+                            p,
+                            tid,
+                            req,
+                            wdata,
+                        });
                         return;
                     }
                     self.write_read(p, tid, &req, &wdata);
