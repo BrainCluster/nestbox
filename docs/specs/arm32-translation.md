@@ -907,8 +907,11 @@ On the F6 (Snapdragon SM8635, no AArch32: every 32-bit process is
 translated), the same benchmark, three runs of five per boot: medians
 1 264, 1 254 and 1 281 ms with 0.2.2; 1 013, 953 and 1 005 ms on the first
 boot with this change and 989, 989 and 986 ms on the second, about 22%
-less. The steady frame time went from 17.9 to 18.1-18.3 ms (the app's own
-work from 9.1 to 9.7-10.0 ms), not looked into.
+less. The steady frame time seemed to go from 17.9 to 18.1-18.3 ms (the
+app's own work from 9.1 to 9.7-10.0 ms). It was noise: `app32bench` read one
+launch per boot, and one launch varies by about 10% (17.28 to 19.02 ms over
+15 launches in one boot, 2026-12-15). It now reports the median of five
+launches: 17.90 ms per frame (17.47-18.31), work 8.65 ms, with this change.
 
 What remains: about 57% of the app process's CPU in the start is still
 Dynarmic, now spread over threads without a spare or with part of one

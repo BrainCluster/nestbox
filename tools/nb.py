@@ -1310,14 +1310,28 @@ def cmd_guest_app32bench(_args) -> int:
         if m:
             times.append(int(m[1]))
     print(f"cold start (ms): {times}  median {sorted(times)[len(times) // 2] if times else '-'}")
+    # Frame time: a launch logs it once it has drawn 180 frames (the cold
+    # starts above are stopped before that). One launch varies by about 10%
+    # (17.3-19.0 ms on the F6 in one boot), so five launches and the median.
+    pat = re.compile(r"frames 60-179: ([\d.]+) ms per frame, work ([\d.]+) ms")
+    guest_sh("logcat -c")
+    frames: list[tuple[float, float]] = []
+    for _ in range(5):
+        guest_sh(f"sh /system/bin/am force-stop {HELLO32_PKG}; sleep 1; "
+                 f"sh /system/bin/am start -W -n {HELLO32_PKG}/.Hello32Activity >/dev/null", 120)
+        for _ in range(20):
+            found = [(float(m[1]), float(m[2])) for m in pat.finditer(guest_sh("logcat -d -s hello32:I"))]
+            if len(found) > len(frames):
+                frames = found
+                break
+            time.sleep(1)
     line = ""
-    for _ in range(30):
-        log = guest_sh("logcat -d -s hello32:I")
-        line = next((ln for ln in log.splitlines() if "frames 60-179" in ln), "")
-        if line:
-            break
-        time.sleep(2)
-    print(f"frames: {line.split('hello32', 1)[-1].lstrip(' :()0123456789').strip() if line else 'none logged'}")
+    if frames:
+        per = sorted(f[0] for f in frames)
+        work = sorted(f[1] for f in frames)
+        line = (f"{per[len(per) // 2]:.2f} ms per frame, work {work[len(work) // 2]:.2f} ms "
+                f"(median of {len(frames)}; per frame {per[0]:.2f}-{per[-1]:.2f})")
+    print(f"frames: {line or 'none logged'}")
     guest_sh(f"sh /system/bin/am force-stop {HELLO32_PKG}; input keyevent 3")
     return 0 if times and line else 1
 
