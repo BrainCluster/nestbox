@@ -3,7 +3,7 @@
 An open-source Android app that runs a complete older Android system as
 ordinary processes inside its own sandbox, without root. Working name.
 
-Status (release 0.2.3): virtual phones run Android 4.4, 5.1, 7.1, 9, 11,
+Status (release 0.3.0): virtual phones run Android 4.4, 5.1, 7.1, 9, 11,
 12 and 13, from Nestbox's own ROMs (attached to each release; install one
 in the app with **Import ROM…** or **Download ROM…**). The app shows a
 virtual phone's screen and passes touch, keys and the phone's sensors to
