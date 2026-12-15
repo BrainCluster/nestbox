@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Nestbox</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c242c"/>
+      <stop offset="1" stop-color="#0c1014"/>
+    </linearGradient>
+    <linearGradient id="roof" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fe0d5"/>
+      <stop offset="1" stop-color="#5cc2b7"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4fb3a9"/>
+      <stop offset="1" stop-color="#2f857c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#b9f3ea" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#4fb3a9" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- The box: a body with a gable -->
+  <path d="M 150 222 L 256 132 L 362 222 L 362 412 Q 362 434 340 434 L 172 434
+           Q 150 434 150 412 Z" fill="url(#body)"/>
+  <!-- The roof, overhanging -->
+  <path d="M 256 86 L 418 222 Q 428 231 418 242 L 412 248 Q 402 257 392 248 L 256 134
+           L 120 248 Q 110 257 100 248 L 94 242 Q 84 231 94 222 Z" fill="url(#roof)"/>
+  <!-- The entrance hole, with a phone inside: the phone in the box -->
+  <clipPath id="hole"><circle cx="256" cy="276" r="44"/></clipPath>
+  <circle cx="256" cy="276" r="58" fill="url(#glow)" opacity="0.45"/>
+  <circle cx="256" cy="276" r="44" fill="#0c1014"/>
+  <g clip-path="url(#hole)">
+    <rect x="230" y="246" width="52" height="84" rx="10" fill="#8fe0d5"/>
+    <rect x="236" y="256" width="40" height="64" rx="4" fill="#1c3a37"/>
+    <rect x="242" y="264" width="12" height="12" rx="3" fill="#8fe0d5" opacity="0.9"/>
+    <rect x="258" y="264" width="12" height="12" rx="3" fill="#8fe0d5" opacity="0.6"/>
+    <rect x="242" y="280" width="12" height="12" rx="3" fill="#8fe0d5" opacity="0.6"/>
+    <rect x="258" y="280" width="12" height="12" rx="3" fill="#8fe0d5" opacity="0.9"/>
+    <rect x="250" y="250" width="12" height="3" rx="1.5" fill="#0c1014" opacity="0.5"/>
+  </g>
+  <!-- The perch -->
+  <rect x="226" y="346" width="60" height="16" rx="8" fill="#8fe0d5"/>
+  <rect x="226" y="356" width="60" height="6" rx="3" fill="#0c1014" opacity="0.25"/>
+</svg>
