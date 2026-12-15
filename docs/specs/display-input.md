@@ -298,6 +298,17 @@ a zombie, or a later process under the pid) lose those references.
 Without this, every app start on 7.1 kept 20-27 MB of GPU memory
 (2026-12-13).
 
+A buffer whose last reference goes stays for 2 s, and an open in that time
+takes it back (2026-12-15; the emulator's host waits too). A process that
+hands a buffer to another frees its own reference as soon as the receiver
+has the buffer, and that close can reach the renderer before the
+receiver's open, which travels on another connection. Android 9's
+allocator service does this for every buffer SurfaceFlinger allocates, so
+the guest's screenshots (`screencap`, Recents thumbnails) found their
+buffer gone and were black from Android 9 on; 4.4's SurfaceFlinger does
+the same for its screenshots (rom-build.md, `gralloc44.py`). Closed
+buffers are freed on the next create, open, close or posted frame.
+
 ### 9.5 What the guest is told
 
 GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL

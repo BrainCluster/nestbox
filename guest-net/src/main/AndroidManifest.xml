@@ -6,6 +6,9 @@
 
     <uses-permission android:name="android.permission.CONNECTIVITY_INTERNAL" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 11 and later: registering a network. A signature permission,
+         granted with the platform-signed build (network.md section 6). -->
+    <uses-permission android:name="android.permission.NETWORK_FACTORY" />
 
     <application
         android:name=".NetApp"

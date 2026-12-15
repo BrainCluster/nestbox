@@ -6,7 +6,9 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.NetworkAgent;
 import android.net.NetworkCapabilities;
+import android.net.NetworkAgentConfig;
 import android.net.NetworkInfo;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.util.Log;
 
@@ -43,10 +45,15 @@ public class NetApp extends Application {
     private static final int CAP_NOT_RESTRICTED = 13;
     private static final int CAP_TRUSTED = 14;
     private static final int CAP_NOT_VPN = 15;
+    /**
+     * Android 12 and later: the framework's default requests ask for it, and
+     * a network that satisfies no request is torn down after 5 s.
+     */
+    private static final int CAP_NOT_VCN_MANAGED = 28;
     /** The score of a wired Ethernet network (EthernetNetworkFactory). */
     private static final int SCORE = 70;
 
-    private Agent agent;
+    private Object agent;
 
     @Override
     public void onCreate() {
@@ -62,14 +69,28 @@ public class NetApp extends Application {
         HandlerThread thread = new HandlerThread("NestboxNet");
         thread.start();
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android 12 removed the constructor below; 11 already has this
+            // one. Registering needs NETWORK_FACTORY from 11 on: the host
+            // app gives these guests a build signed with the platform key
+            // (network.md section 6).
+            AgentR a = new AgentR(context, thread, capabilities(), linkProperties(), configR());
+            agent = a;
+            a.register();
+            a.markConnected();
+            Log.i(TAG, "network registered on " + IFACE);
+            return;
+        }
+
         NetworkInfo info = newInfo();
-        agent = new Agent(thread, context, info, capabilities(), linkProperties());
+        Agent a = new Agent(thread, context, info, capabilities(), linkProperties());
+        agent = a;
         // Registration happens in the constructor; the network becomes
         // usable when the agent reports it connected.
         call(info, "setDetailedState",
                 new Class<?>[] {NetworkInfo.DetailedState.class, String.class, String.class},
                 NetworkInfo.DetailedState.CONNECTED, null, null);
-        agent.sendNetworkInfo(info);
+        a.sendNetworkInfo(info);
         Log.i(TAG, "network registered on " + IFACE);
     }
 
@@ -83,6 +104,42 @@ public class NetApp extends Application {
             // The only network: stays.
             Log.w(TAG, "network reported unwanted; keeping it");
         }
+    }
+
+    /** The agent of Android 11 and later. */
+    static final class AgentR extends NetworkAgent {
+        AgentR(Context c, HandlerThread t, NetworkCapabilities nc, LinkProperties lp,
+                NetworkAgentConfig config) {
+            super(c, t.getLooper(), TAG, nc, lp, SCORE, config, null);
+        }
+
+        @Override
+        protected void unwanted() {
+            // Not called on Android 11 and later.
+        }
+
+        @Override
+        public void onNetworkUnwanted() {
+            // The only network: stays.
+            Log.w(TAG, "network reported unwanted; keeping it");
+        }
+    }
+
+    /**
+     * Wi-Fi as the network's legacy type, which apps read from
+     * getActiveNetworkInfo(). The setters are hidden on Android 11.
+     */
+    private static NetworkAgentConfig configR() throws Exception {
+        Class<?> builder = Class.forName("android.net.NetworkAgentConfig$Builder");
+        Object b = builder.getConstructor().newInstance();
+        try {
+            call(b, "setLegacyType", new Class<?>[] {int.class}, TYPE_WIFI);
+            call(b, "setLegacyTypeName", new Class<?>[] {String.class}, "WIFI");
+        } catch (Exception e) {
+            // A network without the legacy type is still a network.
+            Log.w(TAG, "no legacy type for the network", e);
+        }
+        return (NetworkAgentConfig) call(b, "build", new Class<?>[0]);
     }
 
     private static NetworkInfo newInfo() throws Exception {
@@ -102,6 +159,9 @@ public class NetApp extends Application {
         for (int cap : new int[] {CAP_INTERNET, CAP_NOT_RESTRICTED, CAP_TRUSTED, CAP_NOT_VPN,
                 CAP_NOT_METERED}) {
             call(nc, "addCapability", new Class<?>[] {int.class}, cap);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            call(nc, "addCapability", new Class<?>[] {int.class}, CAP_NOT_VCN_MANAGED);
         }
         call(nc, "setLinkUpstreamBandwidthKbps", new Class<?>[] {int.class}, 100 * 1000);
         call(nc, "setLinkDownstreamBandwidthKbps", new Class<?>[] {int.class}, 100 * 1000);

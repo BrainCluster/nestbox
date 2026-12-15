@@ -39,6 +39,9 @@ typedef uint32_t HandleType;
 struct ColorBufferRef {
     ColorBufferPtr cb;
     uint32_t refcount;  // number of client-side references
+    // Nestbox: when refcount fell to 0 (milliseconds, GetCurrentTimeMS), or
+    // 0 while it is referenced. See FrameBuffer::sweepClosed_locked.
+    uint64_t closedAtMs;
 };
 typedef std::map<HandleType, RenderContextPtr> RenderContextMap;
 typedef std::map<HandleType, std::pair<WindowSurfacePtr, HandleType> > WindowSurfaceMap;
@@ -354,6 +357,15 @@ private:
     // render thread's process. m_lock held.
     void addRef_locked(HandleType p_colorbuffer);
     void dropRef_locked(ColorBufferMap::iterator c);
+    // Nestbox: a color buffer whose last reference is dropped stays for
+    // kClosedGraceMs, and an open in that time takes it back. A process
+    // that hands a buffer to another frees its own reference as soon as
+    // the receiver has it, and that close can reach the renderer before
+    // the receiver's open, on another connection: Android 9's allocator
+    // service and 4.4's SurfaceFlinger do so for screenshots (the
+    // emulator's host waits too). Frees the buffers past their grace.
+    void markClosed_locked(ColorBufferMap::iterator c);
+    int sweepClosed_locked();
     ColorBuffer::Helper* m_colorBufferHelper;
 
     EGLSurface m_eglSurface;

@@ -532,8 +532,8 @@ Results on the Poco F3: `nb.py rom test` imports each package through
 the app and makes, boots and deletes a phone from it. `guest test m4`
 gives 11 of 17 on both Nestbox's ROMs and Google's images of the same
 versions, failing the same checks (7.1's storage and input layout
-expectations); `m5` gives 7 of 10 on Android 11 for both (no default
-network yet). The 11 ROM also boots translated (nb-a32 for its 32-bit
+expectations); `m5` gave 7 of 10 on Android 11 for both (no default
+network; 10 of 10 since 2026-12-15, network.md section 6). The 11 ROM also boots translated (nb-a32 for its 32-bit
 side, `--translate32`) in about 40 s, `m4` 11 of 17.
 Android 13's ROM gives `m4` 10 of 17: one check more than Google's
 image fails, "its keys use the generic layout" (as both Android 11

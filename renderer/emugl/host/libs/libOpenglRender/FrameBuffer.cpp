@@ -661,7 +661,9 @@ HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
         ret = genHandle();
         m_colorbuffers[ret].cb = cb;
         m_colorbuffers[ret].refcount = 1;
+        m_colorbuffers[ret].closedAtMs = 0;
         addRef_locked(ret);  // Nestbox
+        sweepClosed_locked();
     }
     return ret;
 }
@@ -790,6 +792,7 @@ int FrameBuffer::openColorBuffer(HandleType p_colorbuffer)
         return -1;
     }
     (*c).second.refcount++;
+    (*c).second.closedAtMs = 0;  // Nestbox: taken back in its grace time
     addRef_locked(p_colorbuffer);  // Nestbox
     return 0;
 }
@@ -806,6 +809,7 @@ void FrameBuffer::closeColorBuffer(HandleType p_colorbuffer)
         return;
     }
     dropRef_locked(c);  // Nestbox: counted per process
+    sweepClosed_locked();
 }
 
 // Nestbox: color buffer references per guest process (FrameBuffer.h,
@@ -839,8 +843,34 @@ void FrameBuffer::dropRef_locked(ColorBufferMap::iterator c)
         if (p->second.empty()) m_processRefs.erase(p);
     }
     if (--c->second.refcount == 0) {
-        m_colorbuffers.erase(c);
+        markClosed_locked(c);
     }
+}
+
+// Nestbox (FrameBuffer.h). The time is never 0 after boot, so 0 can mean
+// "referenced".
+static const uint64_t kClosedGraceMs = 2000;
+
+void FrameBuffer::markClosed_locked(ColorBufferMap::iterator c)
+{
+    uint64_t now = GetCurrentTimeMS();
+    c->second.closedAtMs = now ? now : 1;
+}
+
+int FrameBuffer::sweepClosed_locked()
+{
+    uint64_t now = GetCurrentTimeMS();
+    int gone = 0;
+    for (ColorBufferMap::iterator c = m_colorbuffers.begin(); c != m_colorbuffers.end();) {
+        if (c->second.refcount == 0 && c->second.closedAtMs &&
+            now - c->second.closedAtMs >= kClosedGraceMs) {
+            m_colorbuffers.erase(c++);
+            gone++;
+        } else {
+            ++c;
+        }
+    }
+    return gone;
 }
 
 int FrameBuffer::releaseProcess(int pid, int* freed)
@@ -859,7 +889,7 @@ int FrameBuffer::releaseProcess(int pid, int* freed)
             dropped += n;
             c->second.refcount -= n;
             if (c->second.refcount == 0) {
-                m_colorbuffers.erase(c);
+                markClosed_locked(c);
                 gone++;
             }
         }
@@ -1159,6 +1189,7 @@ bool FrameBuffer::post(HandleType p_colorbuffer, bool needLock)
         m_lock.lock();
     }
     bool ret = false;
+    sweepClosed_locked();  // Nestbox: closed buffers go even when nothing else happens
 
     ColorBufferMap::iterator c( m_colorbuffers.find(p_colorbuffer) );
     if (c == m_colorbuffers.end()) {

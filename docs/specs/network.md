@@ -122,7 +122,21 @@ own ROMs build it in (card R7, rom-build.md section 7) and say so with
 app's copy replaces the ROM's there too (and the ROM's precompiled `oat/`
 for it is removed): a newer NestboxNet then needs no new ROM build. Its
 privileged permissions come from `/system/priv-app`, not from the
-signature. At start it registers a `NetworkAgent`:
+signature, up to Android 10. From Android 11, registering a network needs
+`NETWORK_FACTORY`, a signature permission, and without it the guest had no
+default network (Google's images as well as Nestbox's own ROMs). The app
+therefore carries a second build of NestboxNet, signed with AOSP's public
+test platform key (`guest-net/aosp-platform-test.p12`, from
+`build/target/product/security/platform.*`), which signs both kinds of ROM
+(`test-keys`), and copies that one into guests of API 30 and later
+(2026-12-15). The package manager takes the changed signature of a system
+app ("signature changed; retaining data"). Android 12 also removed the
+`NetworkAgent` constructor that takes a `NetworkInfo`: from API 30 NestboxNet
+uses the newer one (with a `NetworkAgentConfig` whose legacy type is Wi-Fi),
+`register()` and `markConnected()`; from API 31 it also declares
+`NOT_VCN_MANAGED`, which the framework's default requests ask for (without
+it the network satisfied no request and was torn down after 5 s). At start
+it registers a `NetworkAgent`:
 
 | | |
 |---|---|

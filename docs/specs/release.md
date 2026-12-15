@@ -62,7 +62,12 @@ NestboxNet, the network agent the app carries for Google's images
 `guest-net/nestboxnet-public.p12` (password `nestboxnet`): Android 7 asks
 nothing of a privileged system app's signature, and a fixed key keeps the
 app's build reproducible (section 5). Nestbox's own ROM builds NestboxNet
-in, with the ROM's platform key.
+in, with the ROM's platform key. For Android 11 and later guests the app
+carries a second build signed with AOSP's public test platform key,
+`guest-net/aosp-platform-test.p12` (password `android`), converted from
+AOSP's `build/target/product/security/platform.pk8` and `.x509.pem`:
+registering a network needs a signature permission there (network.md
+section 6). That key is AOSP's published test key, not a secret.
 
 ## 4. Making a release
 
@@ -159,6 +164,7 @@ Builds:
       - yes
     scanignore:
       - guest-net/nestboxnet-public.p12
+      - guest-net/aosp-platform-test.p12
     prebuild:
       - curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.0 --target aarch64-linux-android,armv7-linux-androideabi
       - $HOME/.cargo/bin/cargo install cargo-ndk --version 4.1.2 --locked
@@ -180,11 +186,12 @@ the published APK and ship ours. Things its reviewers will ask about:
 - the APK carries native executables named `lib*.so`, which Android runs
   from `nativeLibraryDir` (they are built from `runtime/` in the same
   build);
-- `assets/guest/NestboxNet.apk` and `assets/guest/NestboxDisplay.apk` are
-  built from `guest-net/` and `guest-display/` in the same build (both
-  signed with the published key below);
-- `guest-net/nestboxnet-public.p12` is a binary file, a key published on
-  purpose (section 3);
+- `assets/guest/NestboxNet.apk`, `assets/guest/NestboxNet-platform.apk`
+  and `assets/guest/NestboxDisplay.apk` are built from `guest-net/` and
+  `guest-display/` in the same build (signed with the published keys
+  below);
+- `guest-net/nestboxnet-public.p12` and `guest-net/aosp-platform-test.p12`
+  are binary files, keys published on purpose (section 3);
 - the app's only network use is what the user starts: downloading a ROM,
   and the update check (section 6). The ROM is free software built from
   AOSP with the changes in `guest/`.

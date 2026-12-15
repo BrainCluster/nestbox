@@ -24,4 +24,24 @@ public abstract class NetworkAgent extends Handler {
     }
 
     protected abstract void unwanted();
+
+    // Android 11 and later (system API there): the agent registers with
+    // register() and reports itself connected with markConnected().
+    public NetworkAgent(Context context, Looper looper, String logTag,
+            NetworkCapabilities nc, LinkProperties lp, int score, NetworkAgentConfig config,
+            NetworkProvider provider) {
+        throw new RuntimeException("stub");
+    }
+
+    public Network register() {
+        throw new RuntimeException("stub");
+    }
+
+    public void markConnected() {
+        throw new RuntimeException("stub");
+    }
+
+    public void onNetworkUnwanted() {
+        throw new RuntimeException("stub");
+    }
 }

@@ -40,8 +40,9 @@ echo "# validated after about $waited s"
 check "NestboxNet is running" '[ -n "$(pidof org.nestbox.guest.net)" ]'
 check "there is a default network" 'echo "$conn" | grep -q "^Active default network: [0-9]"'
 # Wi-Fi to apps (network.md section 6).
-check "it is Wi-Fi and connected" 'echo "$conn" | grep -q "type: WIFI\[\], state: CONNECTED/CONNECTED"'
-check "the framework validated it (internet works from Java)" 'echo "$conn" | grep -q "everValidated{true}"'
+# Android 12 and later print the agent as "ni{WIFI CONNECTED ...".
+check "it is Wi-Fi and connected" 'echo "$conn" | grep -qE "type: WIFI\[\], state: CONNECTED/CONNECTED|ni\{WIFI CONNECTED"'
+check "the framework validated it (internet works from Java)" 'echo "$conn" | grep -qE "everValidated\{true\}| everValidated "'
 
 # The netd stub served system_server's commands.
 check "netd commands succeed (no NativeDaemonConnector errors)" \

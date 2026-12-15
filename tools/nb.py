@@ -979,31 +979,46 @@ def cmd_guest_uitest(args) -> int:
     def wait_focus(what: str, seconds: int = 8) -> bool:
         deadline = time.time() + seconds
         while time.time() < deadline:
-            if what in focused():
+            f = focused()
+            if any(w in f for w in what.split("|")):
                 return True
         return False
 
-    for _ in range(60):
-        if "launcher3" in focused():
-            break
-        time.sleep(1)
+    # The launcher by the window that has the focus: Launcher3 from 5.1,
+    # Launcher2 on 4.4, whose mFocusedActivity stays on the app left.
+    def window_focus() -> str:
+        return guest_sh("dumpsys window windows | grep mCurrentFocus")
+
+    def wait_launcher(seconds: int = 8) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if re.search(r"launcher[23]", window_focus()):
+                return True
+            time.sleep(0.3)
+        return False
+
+    def ui_dump() -> str:
+        return guest_sh("EXTERNAL_STORAGE=/sdcard uiautomator dump /data/local/tmp/nb-ui.xml >/dev/null; "
+                        "cat /data/local/tmp/nb-ui.xml; "
+                        "rm -f /data/local/tmp/nb-ui.xml", 60)
+
+    wait_launcher(60)
     # A fresh instance, so that the list is at its top.
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
     check("settings opens", wait_focus("settings/.Settings "))
     # Where the Display row is depends on the ROM's settings (Nestbox's has
     # no telephony rows, card R7): ask the guest's UI.
-    ui = guest_sh("EXTERNAL_STORAGE=/sdcard uiautomator dump /data/local/tmp/nb-ui.xml >/dev/null; "
-                  "cat /data/local/tmp/nb-ui.xml; "
-                  "rm -f /data/local/tmp/nb-ui.xml", 60)
+    ui = ui_dump()
     m = re.search(r'text="Display"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
     x, y = ((int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2) if m else (360, 1090)
     print(f"# the Display row at {x},{y}")
     guest_input("tap", x, y)
-    check("a tap opens the row under it (Display)", wait_focus("DisplaySettingsActivity"))
+    # 4.4's Settings shows the page in SubSettings.
+    check("a tap opens the row under it (Display)", wait_focus("DisplaySettingsActivity|SubSettings"))
     # The activity is focused before its window is; a key sent in between
     # is dropped by the guest ("no window focus").
     for _ in range(10):
-        if "DisplaySettingsActivity" in guest_sh("dumpsys window windows | grep mCurrentFocus"):
+        if re.search(r"DisplaySettingsActivity|SubSettings", window_focus()):
             break
         time.sleep(0.5)
     time.sleep(0.5)
@@ -1032,7 +1047,22 @@ def cmd_guest_uitest(args) -> int:
     check("scrolling produces frames (more than 60 flips)", flips > 60)
 
     guest_input("key", 172)
-    check("the Home key shows the launcher", wait_focus("launcher3"))
+    check("the Home key shows the launcher", wait_launcher())
+    if "launcher2" in window_focus():
+        # Launcher2 (4.4): the drawer opens from the dock's Apps button and
+        # has an Apps and a Widgets tab.
+        m = re.search(r'content-desc="Apps"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui_dump())
+        if m:
+            guest_input("tap", (int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2)
+        time.sleep(1.5)
+        check("the Apps button opens the app drawer", 'text="Widgets"' in ui_dump())
+        guest_input("key", 172)
+        time.sleep(1)
+        check("Home closes the drawer", wait_launcher() and 'text="Widgets"' not in ui_dump())
+        print(f"1..{len(results)}")
+        okc = sum(results)
+        print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
+        return 0 if okc == len(results) else 1
     guest_input("swipe", sx(360), sy(1180), sx(360), sy(300), 300)
     time.sleep(1)
     frame = screen_rgbx()
@@ -1046,7 +1076,7 @@ def cmd_guest_uitest(args) -> int:
     else:
         print("# no screenshot (software mode needs adb root): drawer check skipped")
     guest_input("key", 172)
-    check("Home closes the drawer", wait_focus("launcher3"))
+    check("Home closes the drawer", wait_launcher())
     print(f"1..{len(results)}")
     okc = sum(results)
     print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")

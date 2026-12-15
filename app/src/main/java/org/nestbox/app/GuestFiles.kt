@@ -53,6 +53,15 @@ object GuestFiles {
     }
 
     private const val NET_ASSET = "guest/NestboxNet.apk"
+    /**
+     * The same app signed with AOSP's test platform key, for Android 11 and
+     * later: registering a network needs NETWORK_FACTORY there, a signature
+     * permission, and the ROMs Nestbox runs are signed with that key
+     * (test-keys; network.md section 6). Without it the guest had no default
+     * network on 11 to 13.
+     */
+    private const val NET_PLATFORM_ASSET = "guest/NestboxNet-platform.apk"
+    private const val NET_PLATFORM_API = 30
     private const val NET_DIR = "root/system/priv-app/NestboxNet"
 
     private fun romHasNet(context: Context, id: String): Boolean = try {
@@ -88,7 +97,12 @@ object GuestFiles {
             File(netDir, "oat").deleteRecursively()
             forgetPrecompiled(context, id, NET_DIR.removePrefix("root/") + "/")
         }
-        copyApk(context, NET_ASSET, netDir)
+        val netAsset = if (Library.containerApi(Vm.containerDir(context, id)) >= NET_PLATFORM_API) {
+            NET_PLATFORM_ASSET
+        } else {
+            NET_ASSET
+        }
+        copyApk(context, netAsset, netDir, "NestboxNet.apk")
         copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
         writeFile(File(Vm.containerDir(context, id), PRIVAPP_FILE), PRIVAPP_XML.toByteArray())
     }
@@ -152,8 +166,7 @@ object GuestFiles {
     }
 
     /** The app's copy of a guest APK into [dir], unless it is there already. */
-    private fun copyApk(context: Context, asset: String, dir: File) {
-        val name = asset.substringAfterLast('/')
+    private fun copyApk(context: Context, asset: String, dir: File, name: String = asset.substringAfterLast('/')) {
         val target = File(dir, name)
         try {
             val bytes = context.assets.open(asset).use { it.readBytes() }

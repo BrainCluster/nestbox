@@ -159,6 +159,12 @@ back and the picture is black.
   and released when it is gone; 15 starts of hello32 on 7.1 kept the
   `:vm` process's `gpumem_mapped` at 79 MB, 3 or 4 buffers freed per
   start.)
+- (Fixed 2026-12-15: the guest's own screenshots were black from Android 9
+  on, and Recents had no thumbnails. The allocator service frees each
+  buffer it hands to SurfaceFlinger, and its close could reach the
+  renderer before SurfaceFlinger's open; a closed buffer now waits 2 s
+  for an open, display-input.md section 9.4. 9 and 13 checked on the F3;
+  15 app starts on 7.1 kept `gpumem_mapped` at 79 MB.)
 - (Not seen since 2026-11-30: the guest's Gallery logged `GL error: 1282`
   while drawing. Checked 2026-12-14 with `-PnbGlErrors` on 7.1 and 4.4:
   no GL error. Most likely the failed per-frame copy above, which left

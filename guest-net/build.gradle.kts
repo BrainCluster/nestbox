@@ -31,12 +31,29 @@ android {
             keyAlias = "nestboxnet"
             keyPassword = "nestboxnet"
         }
+        // AOSP's public test platform key (build/target/product/security/
+        // platform.pk8 and .x509.pem, android-11.0.0_r48), which signs
+        // Google's emulator images and Nestbox's own ROMs (test-keys). From
+        // Android 11 registering a network needs NETWORK_FACTORY, a
+        // signature permission (network.md section 6). Not a secret.
+        create("aospPlatform") {
+            storeFile = file("aosp-platform-test.p12")
+            storePassword = "android"
+            keyAlias = "platform"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("public")
+        }
+        // The same app for Android 11 and later guests (GuestFiles.kt).
+        create("platform") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("aospPlatform")
+            matchingFallbacks += "release"
         }
     }
 

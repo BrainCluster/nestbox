@@ -92,9 +92,13 @@ android {
 // packaged as assets and copied into the container by GuestFiles.kt.
 val guestAssets = layout.buildDirectory.dir("generated/guestAssets")
 val copyGuestApks = tasks.register<Copy>("copyGuestApks") {
-    dependsOn(":guest-net:assembleRelease", ":guest-display:assembleRelease")
+    dependsOn(":guest-net:assembleRelease", ":guest-net:assemblePlatform", ":guest-display:assembleRelease")
     from(project(":guest-net").layout.buildDirectory.file("outputs/apk/release/guest-net-release.apk")) {
         rename { "NestboxNet.apk" }
+    }
+    // Signed with AOSP's test platform key, for Android 11 and later.
+    from(project(":guest-net").layout.buildDirectory.file("outputs/apk/platform/guest-net-platform.apk")) {
+        rename { "NestboxNet-platform.apk" }
     }
     from(project(":guest-display").layout.buildDirectory.file("outputs/apk/release/guest-display-release.apk")) {
         rename { "NestboxDisplay.apk" }
