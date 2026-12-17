@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -44,4 +45,28 @@ object NbIcons {
         "M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 -3.1,-3.1z" +
             "M8,13h8v-2H8v2zM17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5,-2.24 5,-5s-2.24,-5 -5,-5z",
     )
+
+    /** A rounded square, as Android's Recents button. */
+    val Recents = ImageVector.Builder("Recents", 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            addPathNodes("M7,4h10a3,3 0 0 1 3,3v10a3,3 0 0 1 -3,3H7a3,3 0 0 1 -3,-3V7a3,3 0 0 1 3,-3zM7,6a1,1 0 0 0 -1,1v10a1,1 0 0 0 1,1h10a1,1 0 0 0 1,-1V7a1,1 0 0 0 -1,-1z"),
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd,
+        )
+        .build()
+
+    /** Four corners: a picture of the screen. */
+    val Screenshot = icon(
+        "Screenshot",
+        "M3,3h6v2H5v4H3V3zM15,3h6v6h-2V5h-4V3zM3,15h2v4h4v2H3v-6zM19,15h2v6h-6v-2h4v-4zM9,9h6v6H9z",
+    )
+
+    /** An arrow out of a box: leave the virtual phone's screen. */
+    val Leave = icon(
+        "Leave",
+        "M10.09,15.59L11.5,17l5,-5 -5,-5 -1.41,1.41L12.67,11H3v2h9.67l-2.58,2.59zM19,3H5c-1.11,0 -2,0.9 -2,2v4h2V5h14v14H5v-4H3v4c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2z",
+    )
+
+    /** Three bars: a virtual phone's stats. */
+    val Stats = icon("Stats", "M5,9.2h3V19H5V9.2zM10.6,5h2.8v14h-2.8V5zM16.2,13H19v6h-2.8V13z")
 }

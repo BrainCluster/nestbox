@@ -103,8 +103,10 @@ tabs in a bottom bar:
   stopped, else a dark screen with its Android version. On the right its
   name, its state (a colored dot: running, starting, stopping, stopped),
   ROM, screen size and storage, any 32-bit note, and Start, or Open and
-  Stop. Its ⋮ menu has Install app… (running), Settings and Delete
-  (stopped). **New virtual phone** is a floating button, shown while a
+  Stop, and Stats while it runs (display-input.md section 14). Its ⋮ menu
+  has Install app… (running), Settings and Delete (stopped). The running
+  phone is grouped first under "Running", in a teal card; the rest under
+  "Not running". **New virtual phone** is a floating button, shown while a
   system is installed and no job runs. Without virtual phones the tab
   explains what to do and, without systems, leads to the Systems tab.
 - **Systems**: the installed ROMs (with Delete), the release's ROMs to

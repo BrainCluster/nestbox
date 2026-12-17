@@ -342,4 +342,42 @@ class HomeScreenTest {
         rule.onNodeWithText("Project page").performClick()
         assertEquals(listOf("openPage $PROJECT_PAGE"), calls)
     }
+
+    @Test
+    fun theRunningPhoneIsGroupedFirstWithItsStats() {
+        val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
+        rule.setContent {
+            MaterialTheme {
+                HomeScreen(
+                    HomeState(containers, emptyMap(), roms, status = running),
+                    actions,
+                    // A dialog, as the real one, in its own window.
+                    stats = { c, dismiss ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = dismiss,
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(onClick = dismiss, modifier = Modifier.testTag("stats-of-${c.id}")) {
+                                    androidx.compose.material3.Text("close stats")
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        }
+        rule.onNodeWithTag("group-Running").assertExists()
+        rule.onNodeWithTag("group-Not running").assertExists()
+        // Only a running phone has stats.
+        rule.onNodeWithTag("stats-main").assertDoesNotExist()
+        rule.onNodeWithTag("stats-work").performClick()
+        rule.onNodeWithTag("stats-of-work").assertExists().performClick()
+        rule.onNodeWithTag("stats-of-work").assertDoesNotExist()
+    }
+
+    @Test
+    fun noGroupsWhileNothingRuns() {
+        show(HomeState(containers, emptyMap(), roms))
+        rule.onNodeWithTag("group-Running").assertDoesNotExist()
+        rule.onNodeWithTag("group-Not running").assertDoesNotExist()
+    }
 }

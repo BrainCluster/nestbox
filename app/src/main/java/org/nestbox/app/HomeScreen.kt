@@ -1,5 +1,6 @@
 package org.nestbox.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -152,7 +154,8 @@ fun formatBytes(b: Long): String = when {
  *
  * [preview]: the running guest's screen on its card (GuestPreview);
  * [lastScreen]: a stopped one's screen when last seen, by container id
- * (LastScreenImage). The activity gives them; tests leave them out.
+ * (LastScreenImage); [stats]: the running one's stats (VmStatsDialog).
+ * The activity gives them; tests leave them out.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,6 +165,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     preview: @Composable () -> Unit = {},
     lastScreen: @Composable (String) -> Unit = {},
+    stats: @Composable (Library.Container, onDismiss: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.PHONES) }
     var creating by remember { mutableStateOf(false) }
@@ -212,7 +216,7 @@ fun HomeScreen(
     ) { padding ->
         val content = Modifier.fillMaxSize().padding(padding)
         when (tab) {
-            HomeTab.PHONES -> PhonesTab(state, actions, content, preview, lastScreen, onGetSystem = { tab = HomeTab.SYSTEMS })
+            HomeTab.PHONES -> PhonesTab(state, actions, content, preview, lastScreen, stats, onGetSystem = { tab = HomeTab.SYSTEMS })
             HomeTab.SYSTEMS -> SystemsTab(state, actions, content)
         }
     }
@@ -358,11 +362,13 @@ private fun PhonesTab(
     modifier: Modifier,
     preview: @Composable () -> Unit,
     lastScreen: @Composable (String) -> Unit,
+    stats: @Composable (Library.Container, () -> Unit) -> Unit,
     onGetSystem: () -> Unit,
 ) {
     val s = state.status
-    // The running one first.
+    // The running one (starting and stopping too) first, under its own heading.
     val running = s.containerId.takeIf { s.state != VmState.STOPPED }
+    var statsFor by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     // A phone that starts moves to the top: follow it there.
     LaunchedEffect(running) { if (running != null) list.animateScrollToItem(0) }
@@ -376,10 +382,27 @@ private fun PhonesTab(
         if (state.containers.isEmpty()) {
             item(key = "empty") { NoPhones(state.roms.isEmpty(), onGetSystem) }
         }
-        items(state.containers.sortedByDescending { it.id == running }, key = { it.id }) { c ->
-            PhoneCard(c, state, actions, preview, lastScreen)
+        val (on, off) = state.containers.partition { it.id == running }
+        if (on.isNotEmpty()) {
+            item(key = "running-title") { GroupTitle("Running") }
+            items(on, key = { it.id }) { c -> PhoneCard(c, state, actions, preview, lastScreen, onStats = { statsFor = c.id }) }
         }
+        if (off.isNotEmpty() && on.isNotEmpty()) item(key = "stopped-title") { GroupTitle("Not running") }
+        items(off, key = { it.id }) { c -> PhoneCard(c, state, actions, preview, lastScreen, onStats = {}) }
     }
+    // Only while it runs; closed when it stops.
+    LaunchedEffect(running) { if (running != statsFor) statsFor = null }
+    state.containers.firstOrNull { it.id == statsFor && it.id == running }?.let { c -> stats(c) { statsFor = null } }
+}
+
+@Composable
+private fun GroupTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 4.dp).testTag("group-$text"),
+    )
 }
 
 @Composable
@@ -415,6 +438,7 @@ private fun PhoneCard(
     actions: HomeActions,
     preview: @Composable () -> Unit,
     lastScreen: @Composable (String) -> Unit,
+    onStats: () -> Unit,
 ) {
     val s = state.status
     val busy = state.job.state == VmJobs.RUNNING
@@ -423,9 +447,17 @@ private fun PhoneCard(
     val live = mine && s.state == VmState.RUNNING
     val cannotRun = c.needs32Bit && !state.canRun32
     var deleting by remember { mutableStateOf(false) }
+    // A running phone's card stands out in the logo's teal.
+    val colors = MaterialTheme.colorScheme
+    val subtle = if (mine) colors.onPrimaryContainer.copy(alpha = 0.75f) else colors.onSurfaceVariant
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = if (mine) {
+            CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)
+        } else {
+            CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
+        },
+        border = if (mine) BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)) else null,
         modifier = Modifier.fillMaxWidth().testTag("container-${c.id}"),
     ) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -457,7 +489,7 @@ private fun PhoneCard(
                     listOfNotNull(rom, "${c.screen.width} × ${c.screen.height}", state.sizes[c.id]?.let { formatBytes(it) })
                         .joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = subtle,
                     modifier = Modifier.testTag("container-${c.id}-details"),
                 )
                 if (cannotRun) {
@@ -470,7 +502,7 @@ private fun PhoneCard(
                     Text(
                         "Its system's 32-bit code runs translated: slower than on a phone with 32-bit support.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = subtle,
                         modifier = Modifier.testTag("container-${c.id}-translated"),
                     )
                 }
@@ -482,6 +514,11 @@ private fun PhoneCard(
                             Icon(NbIcons.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Stop")
+                        }
+                        if (live) {
+                            FilledTonalIconButton(onClick = onStats, modifier = Modifier.testTag("stats-${c.id}")) {
+                                Icon(NbIcons.Stats, contentDescription = "Stats")
+                            }
                         }
                     } else {
                         Button(

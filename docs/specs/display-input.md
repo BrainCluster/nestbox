@@ -484,3 +484,57 @@ stopping drops that choice, so stopping a guest closes its card.
 
 Measured on the reference phone: the preview runs live in GPU mode
 (278×495 surface), hands over to the display and back.
+
+## 13. Menu over the guest (2026-12-17)
+
+`DisplayActivity` lays a `ComposeView` over the guest's surface with
+Nestbox's menu (`DisplayMenu.kt`). Closed, it is a small handle on the left
+edge (22 × 72 dp), which turns faint after 3 s and can be dragged up and
+down; touches anywhere else go through to the guest, as the Compose view
+handles only what lands on its own elements. A tap on the handle slides
+in a panel from the left over a dimmed guest:
+
+- the virtual phone's name and Android version;
+- the guest's Back, Home and Recent apps keys (evdev 158, 172, 580),
+  for apps that hide the guest's own buttons. Recent apps is left out
+  for Android 4.4, whose `Generic.kl` maps no key to APP_SWITCH;
+- **Install app…** (`ApkInstaller`, as from the home screen),
+  **Take screenshot** (a `PixelCopy` of the surface, the guest upright and
+  without the menu, saved as a PNG in the phone's `Pictures/Nestbox`
+  through MediaStore, no permission needed) and **Settings**;
+- **Back to Nestbox** (the home screen; the guest keeps running) and
+  **Stop virtual phone** (after a confirmation).
+
+Each item closes the panel. While it is open, the phone's Back key closes
+it instead of going to the guest. (On Android 16 and later an app that
+targets API 36 gets Back from the back dispatcher, not as a key: an
+`OnBackPressedCallback` sends it to the guest, or closes the menu, so
+Back never closes the display.) a tap beside it closes it too. The
+guest keeps running and drawing behind it. Tests: `DisplayMenuTest`.
+
+## 14. Stats (2026-12-17)
+
+A running virtual phone's card on the home screen has a Stats button,
+and the menu over its screen (section 13) a Stats item. Both open
+`VmStatsDialog`, which reads `VmStats.sample` every 2 s while it is open:
+
+- every process under the app's uid in `/proc`, except the app's own
+  (told apart by command line: the home screen's process and `:vm`). The
+  guest's processes all run as that uid in the app's SELinux domain, so
+  the app may read their `status`, `stat` and `smaps_rollup` (`run-as`
+  may not: another domain). Their command line is Nestbox's loader; their
+  kernel name (`comm`) is the guest's own (`system_server`, or the last 15
+  characters of a package name, shown with "…");
+- memory: the guest's processes' PSS summed (RSS where `smaps_rollup`
+  cannot be read), `:vm`'s PSS (the supervisor's services and the GPU
+  renderer), and the phone's free memory (`ActivityManager.MemoryInfo`);
+- processor: the guest's CPU time between two readings over the elapsed
+  time and the phone's cores; a process that started in between counts
+  all its time;
+- running time: since the guest's oldest process started;
+- the five processes using the most memory; the screen, GPU or software
+  drawing, and (on the home screen) the virtual phone's storage.
+
+On the home screen the running phone (starting and stopping too) is listed
+first under "Running", in a teal card with a border; the others follow
+under "Not running". With none running there are no headings.

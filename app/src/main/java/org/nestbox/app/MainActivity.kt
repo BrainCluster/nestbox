@@ -219,6 +219,13 @@ class MainActivity : ComponentActivity() {
                         actions,
                         preview = { GuestPreview(status, onOpen = actions::open) },
                         lastScreen = { id -> LastScreenImage(id, refresh = status.state) },
+                        stats = { c, dismiss ->
+                            VmStatsDialog(
+                                StatsHeader(c.name, c.androidApi, c.screen, status.gpu, state.sizes[c.id]),
+                                sampler = { VmStats.sample(this@MainActivity) },
+                                onDismiss = dismiss,
+                            )
+                        },
                     )
                 }
             }
