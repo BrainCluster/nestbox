@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- NestboxTheme's (Theme.kt) background and primary, for the windows. -->
+    <color name="nb_background">#FFF4FBF8</color>
+    <color name="nb_primary">#FF006A62</color>
+</resources>

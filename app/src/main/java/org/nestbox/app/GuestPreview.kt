@@ -11,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +49,6 @@ fun GuestPreview(
     status: VmStateMachine.Status,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 200.dp,
 ) {
     val context = LocalContext.current
     val id = status.containerId ?: return
@@ -78,7 +75,6 @@ fun GuestPreview(
 
     Box(
         modifier
-            .height(height)
             .aspectRatio(aspect)
             .clip(RoundedCornerShape(8.dp))
             .background(Color.Black)
@@ -123,9 +119,10 @@ fun GuestPreview(
 /**
  * A stopped virtual phone's screen when last seen ([LastScreen]), dimmed;
  * nothing if it has never been shown. Read again when [refresh] changes.
+ * Both fill as much of the space they are given as their shape allows.
  */
 @Composable
-fun LastScreenImage(id: String, refresh: Any?, height: Dp = 140.dp) {
+fun LastScreenImage(id: String, refresh: Any?) {
     val context = LocalContext.current
     val image by produceState<ImageBitmap?>(null, id, refresh) {
         value = withContext(Dispatchers.IO) { LastScreen.load(context, id)?.asImageBitmap() }
@@ -136,7 +133,6 @@ fun LastScreenImage(id: String, refresh: Any?, height: Dp = 140.dp) {
         contentDescription = "Its screen when last seen",
         contentScale = ContentScale.Fit,
         modifier = Modifier
-            .height(height)
             .aspectRatio(i.width.toFloat() / i.height)
             .clip(RoundedCornerShape(8.dp))
             .alpha(0.5f)

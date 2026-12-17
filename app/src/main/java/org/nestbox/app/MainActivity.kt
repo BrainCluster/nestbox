@@ -9,11 +9,11 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null && !DeviceProbe.seen(this)) {
             startActivity(Intent(this, ChecksActivity::class.java).putExtra(ChecksActivity.EXTRA_FIRST_RUN, true))
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
                     var updateChecking by remember { mutableStateOf(false) }
                     var update by remember { mutableStateOf<Updates.Result?>(null) }
                     val scope = rememberCoroutineScope()
+                    val appVersion = remember { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
 
                     // Re-read the library whenever a job ends, and count sizes.
                     LaunchedEffect(job.state, job.kind) {
@@ -212,9 +214,9 @@ class MainActivity : ComponentActivity() {
                             updateChecking = updateChecking,
                             update = update,
                             lastScreens = lastScreens,
+                            appVersion = appVersion,
                         ),
                         actions,
-                        Modifier.safeDrawingPadding(),
                         preview = { GuestPreview(status, onOpen = actions::open) },
                         lastScreen = { id -> LastScreenImage(id, refresh = status.state) },
                     )

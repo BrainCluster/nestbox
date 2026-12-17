@@ -16,7 +16,7 @@ A GitHub release `v<version>` with:
 | `nestbox-<version>.apk` | the app, signed with the release key (section 3) |
 | `nbox-7-1-arm64.nbrom` | Nestbox's own ROM (rom-build.md section 5), signed with the ROM key |
 | `nbox-7-1-arm64.json` | that ROM's manifest, the same bytes as inside the package: the app's update check reads it instead of the 290 MB package |
-| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` (from 0.2.0), `nbox-11-arm64.nbrom`, `nbox-12-arm64.nbrom`, `nbox-13-arm64.nbrom` (from 0.2.2) and their `.json` | Nestbox's other ROMs ( `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; installed with **Import ROM…** or **Download ROM…** and their address |
+| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` (from 0.2.0), `nbox-11-arm64.nbrom`, `nbox-12-arm64.nbrom`, `nbox-13-arm64.nbrom` (from 0.2.2) and their `.json` | Nestbox's other ROMs ( `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; listed on the Systems tab for download (`RomCatalog.kt`, section 6), or installed with **Import ROM…** or **Download ROM…** and their address |
 | `SHA256SUMS` | checksums of all of them |
 
 The ROM's file name has no version, so that
@@ -204,11 +204,18 @@ Obtainium needs nothing: it reads GitHub releases and picks
 The app goes online only when the user asks (docs/PLAN.md: no telemetry,
 no network access but user-initiated downloads):
 
-- **Download ROM…** on the home screen. The address starts as
+- **Get** next to a system in the Systems tab's Download list
+  (`RomCatalog.kt`): the release's ROMs, each at
+  `https://github.com/BrainCluster/nestbox/releases/latest/download/<id>.nbrom`.
+  The list, with each package's rough size, is in the app; a ROM added to
+  `RELEASE_EXTRA_ROMS` must be added there too. An installed ROM is shown
+  as installed (its updates come through **Check for updates**, or a ROM
+  that replaces it, section 7).
+- **Download ROM…** on the Systems tab, for other ROMs. The address starts as
   `https://github.com/BrainCluster/nestbox/releases/latest/download/nbox-7-1-arm64.nbrom`
   and can be changed to any https address; the importer checks the
   signature and checksum (container-layout.md section 3.0.1).
-- **Check for updates** on the home screen (`Updates.kt`). It asks
+- **Check for updates** in the home screen's menu (`Updates.kt`). It asks
   `api.github.com/repos/BrainCluster/nestbox/releases/latest`, and, when the
   release has one, its `nbox-7-1-arm64.json`. It compares the tag with the
   app's version and the ROM's `build.version` with the installed

@@ -3,6 +3,7 @@ package org.nestbox.app
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -11,7 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -66,7 +67,6 @@ object Licences {
 @Composable
 fun LicencesScreen(components: List<Licences.Component>, onOpen: (Licences.Component) -> Unit, modifier: Modifier = Modifier) {
     LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        item { Text("Licences", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(vertical = 16.dp)) }
         item {
             Text(
                 "Nestbox is free software under the GNU General Public License, version 3 or later. " +
@@ -92,9 +92,6 @@ fun LicencesScreen(components: List<Licences.Component>, onOpen: (Licences.Compo
 @Composable
 fun LicenceTextScreen(component: Licences.Component, text: String, modifier: Modifier = Modifier) {
     LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        item {
-            Text(component.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 16.dp))
-        }
         // One item per paragraph: a single Text with a long licence is slow to lay out.
         items(text.split("\n\n")) { para ->
             SelectionContainer {
@@ -107,6 +104,7 @@ fun LicenceTextScreen(component: Licences.Component, text: String, modifier: Mod
 
 class LicencesActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val components = Licences.load(this)
         setContent {
@@ -114,12 +112,18 @@ class LicencesActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var open by remember { mutableStateOf<Licences.Component?>(null) }
                     val shown = open
-                    if (shown == null) {
-                        LicencesScreen(components, { open = it }, Modifier.safeDrawingPadding())
-                    } else {
-                        BackHandler { open = null }
-                        val text = remember(shown) { Licences.text(this, shown) }
-                        LicenceTextScreen(shown, text, Modifier.safeDrawingPadding())
+                    Scaffold(
+                        topBar = {
+                            BackTopBar(shown?.name ?: "Licences", onBack = { if (shown == null) finish() else open = null })
+                        },
+                    ) { padding ->
+                        if (shown == null) {
+                            LicencesScreen(components, { open = it }, Modifier.padding(padding))
+                        } else {
+                            BackHandler { open = null }
+                            val text = remember(shown) { Licences.text(this, shown) }
+                            LicenceTextScreen(shown, text, Modifier.padding(padding))
+                        }
                     }
                 }
             }

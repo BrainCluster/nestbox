@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -78,11 +79,20 @@ class HomeScreenTest {
         rule.onNode(hasScrollAction()).performScrollToNode(hasText(text))
     }
 
+    private fun systemsTab() = rule.onNodeWithTag("tab-systems").performClick()
+
+    private fun appMenu(item: String) {
+        rule.onNodeWithTag("app-menu").performClick()
+        rule.onNodeWithText(item).performClick()
+    }
+
     @Test
     fun listsPhonesAndRoms() {
         show(HomeState(containers, mapOf("work" to (634L shl 20)), roms))
         rule.onNodeWithText("Main").assertExists()
-        rule.onNodeWithText("Stopped · Android 7.1 · 1080 × 1920 · 634 MB").assertExists()
+        rule.onNodeWithTag("container-work-details").assertTextEquals("Android 7.1 · 1080 × 1920 · 634 MB")
+        rule.onNode(hasText("Stopped") and hasAnyAncestor(hasTestTag("container-work"))).assertExists()
+        systemsTab()
         scrollTo("Custom build")
         rule.onNodeWithText("Android 7.1 · API 25 · unverified · 300 MB").assertExists()
     }
@@ -95,6 +105,7 @@ class HomeScreenTest {
         rule.onNodeWithText("Its system needs 32-bit support, which this phone does not have: it cannot start.")
             .assertExists()
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).assertIsNotEnabled()
+        systemsTab()
         scrollTo("Nestbox 9")
         rule.onNodeWithTag("rom-nbox-32bit").assertExists()
         // 64-bit-only ROMs get no warning.
@@ -117,8 +128,9 @@ class HomeScreenTest {
         rule.onNodeWithTag("container-new-translated").assertDoesNotExist()
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).performClick()
         assertEquals(listOf("start old"), calls)
+        systemsTab()
         scrollTo("Nestbox 9")
-        rule.onNodeWithText(Library.TRANSLATED_32_BIT).assertExists()
+        rule.onNodeWithTag("rom-nbox-32bit").assertTextEquals(Library.TRANSLATED_32_BIT)
         rule.onNodeWithTag("rom-aosp-7-1-32bit").assertDoesNotExist()
     }
 
@@ -139,6 +151,7 @@ class HomeScreenTest {
         val phones = listOf(Library.Container("old", "Old phone", "nbox", 1, needs32Bit = true))
         show(HomeState(phones, emptyMap(), roms + mixed, host32Bit = true))
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-old"))).assertIsEnabled()
+        systemsTab()
         rule.onNodeWithTag("rom-nbox-32bit").assertDoesNotExist()
     }
 
@@ -146,10 +159,13 @@ class HomeScreenTest {
     fun startsAndDeletesAStoppedPhone() {
         show(HomeState(containers, emptyMap(), roms))
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
-        rule.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        // Delete is in the card's menu.
+        rule.onNodeWithTag("menu-work").performClick()
+        rule.onNodeWithText("Delete").performClick()
         rule.onNodeWithText("Delete Work phone?").assertExists()
         rule.onNodeWithText("Cancel").performClick()
-        rule.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNodeWithTag("menu-work").performClick()
+        rule.onNodeWithText("Delete").performClick()
         rule.onNodeWithTag("confirm-delete").performClick()
         assertEquals(listOf("start work", "delete work"), calls)
     }
@@ -160,13 +176,16 @@ class HomeScreenTest {
         show(HomeState(containers, emptyMap(), roms, status = running))
         rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-main"))).assertIsNotEnabled()
         rule.onNode(hasText("Open") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
-        rule.onNode(hasText("Install app…") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNodeWithTag("menu-work").performClick()
+        // A running phone cannot be deleted.
+        rule.onNodeWithText("Delete").assertDoesNotExist()
+        rule.onNodeWithText("Install app…").performClick()
         rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
         assertEquals(listOf("open", "installApp", "stop"), calls)
     }
 
     @Test
-    fun cardScreensCollapseAndCloseWhenTheGuestStops() {
+    fun cardsShowTheLiveScreenOrTheLastOne() {
         val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
         val stopped = VmStateMachine.Status(VmState.STOPPED, "work", true, null, 720, 1280)
         var state by mutableStateOf(HomeState(containers, emptyMap(), roms, status = running, lastScreens = setOf("work")))
@@ -179,33 +198,21 @@ class HomeScreenTest {
                 )
             }
         }
-        // Running: the preview is open, and can be closed and opened again.
+        // Running: the live screen, not the last one.
         rule.onNodeWithTag("preview").assertExists()
-        rule.onNodeWithTag("screen-toggle-work").performClick()
-        rule.onNodeWithTag("preview").assertDoesNotExist()
-        rule.onNodeWithTag("screen-toggle-work").performClick()
-        rule.onNodeWithTag("preview").assertExists()
-        // Stopping closes it; the last screen opens on request.
+        rule.onNodeWithTag("last-work").assertDoesNotExist()
+        // Stopped: the last one.
         state = state.copy(status = stopped)
         rule.onNodeWithTag("preview").assertDoesNotExist()
-        rule.onNodeWithTag("last-work").assertDoesNotExist()
-        rule.onNodeWithTag("screen-toggle-work").performClick()
         rule.onNodeWithTag("last-work").assertExists()
-        // Started again it is open; stopped again, closed, though it was
-        // open before it started.
-        state = state.copy(status = running)
-        rule.onNodeWithTag("preview").assertExists()
-        state = state.copy(status = stopped)
-        rule.onNodeWithTag("last-work").assertDoesNotExist()
-        // Nothing to show, no toggle.
-        rule.onNodeWithTag("screen-toggle-main").assertDoesNotExist()
+        // Never seen: neither.
+        rule.onNodeWithTag("last-main").assertDoesNotExist()
     }
 
     @Test
     fun createsFromTheChosenRom() {
         show(HomeState(containers, emptyMap(), roms))
-        scrollTo("New virtual phone")
-        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithTag("new-phone").performClick()
         rule.onNodeWithTag("new-name").performTextInput("Games")
         rule.onNodeWithText("Custom build (unverified)").performClick()
         // Card K8: the screen is chosen here; the default is the first.
@@ -219,8 +226,7 @@ class HomeScreenTest {
         // Card K8: when the guest can have the phone's own screen, a new
         // virtual phone gets it unless another is chosen.
         show(HomeState(containers, emptyMap(), roms, hostScreen = Library.Screen(1080, 2400, 396)))
-        scrollTo("New virtual phone")
-        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithTag("new-phone").performClick()
         rule.onNodeWithText("This phone's screen: 1080 × 2400, 396 dpi (recommended)").performScrollTo().assertExists()
         rule.onNodeWithText("Create").performClick()
         assertEquals(listOf("create aosp-7-1  1080x2400@396"), calls)
@@ -229,8 +235,7 @@ class HomeScreenTest {
     @Test
     fun withoutThePhonesScreenTheDefault() {
         show(HomeState(containers, emptyMap(), roms, hostScreen = null))
-        scrollTo("New virtual phone")
-        rule.onNodeWithText("New virtual phone").performClick()
+        rule.onNodeWithTag("new-phone").performClick()
         rule.onNodeWithText("Create").performClick()
         assertEquals(listOf("create aosp-7-1  720x1280@320"), calls)
     }
@@ -238,14 +243,17 @@ class HomeScreenTest {
     @Test
     fun noRomNoCreating() {
         show(HomeState(emptyList(), emptyMap(), emptyList()))
-        rule.onNodeWithText("None yet. Import a ROM below, then create a virtual phone from it.").assertExists()
-        rule.onNodeWithText("New virtual phone").assertIsNotEnabled()
+        rule.onNodeWithText("No virtual phones yet").assertExists()
+        rule.onNodeWithTag("new-phone").assertDoesNotExist()
+        // The empty list leads to the systems.
+        rule.onNodeWithText("Get a system").performClick()
+        scrollTo("Import ROM…")
         rule.onNodeWithText("Import ROM…").assertIsEnabled().performClick()
         rule.onNodeWithText("Download ROM…").performClick()
         // It starts as the latest release's ROM.
         rule.onNodeWithTag("rom-url").assertTextContains(Updates.ROM_URL)
         rule.onNodeWithTag("rom-url").performTextReplacement("https://example.org/a.nbrom")
-        rule.onNodeWithText("Download").performClick()
+        rule.onNodeWithTag("rom-url-download").performClick()
         assertEquals(listOf("importFile", "importUrl https://example.org/a.nbrom"), calls)
     }
 
@@ -253,8 +261,7 @@ class HomeScreenTest {
     fun updates() {
         var state by mutableStateOf(HomeState(containers, emptyMap(), roms))
         rule.setContent { MaterialTheme { HomeScreen(state, actions) } }
-        scrollTo("Check for updates")
-        rule.onNodeWithText("Check for updates").performClick()
+        appMenu("Check for updates")
         assertEquals(listOf("checkUpdates"), calls)
 
         val release = Updates.Release("0.2.0", "https://example.org/r", "https://example.org/m.json", "https://example.org/r.nbrom")
@@ -281,8 +288,7 @@ class HomeScreenTest {
         show(HomeState(containers, emptyMap(), roms, checkProblem = "Memory page size: 16 KB."))
         rule.onNodeWithText("Memory page size: 16 KB.").assertExists()
         rule.onNode(hasText("Fix…") and hasAnyAncestor(hasTestTag("check-problem"))).performClick()
-        scrollTo("Phone check")
-        rule.onNodeWithText("Phone check").performClick()
+        appMenu("Phone check")
         assertEquals(listOf("openChecks", "openChecks"), calls)
     }
 
@@ -301,11 +307,39 @@ class HomeScreenTest {
         // While a job runs, nothing else may start.
         state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.RUNNING, done = 50, total = 100))
         rule.onNodeWithText("Importing ROM…").assertExists()
+        // No new phone, no other import.
+        rule.onNodeWithTag("new-phone").assertDoesNotExist()
+        systemsTab()
+        scrollTo("Import ROM…")
         rule.onNodeWithText("Import ROM…").assertIsNotEnabled()
         // Its end is shown until read.
         state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.DONE, message = "Imported Custom build."))
+        scrollTo("Imported Custom build.")
         rule.onNodeWithText("Imported Custom build.").assertExists()
         rule.onNodeWithText("OK").performClick()
         assertEquals(listOf("confirmUnsigned", "dismissJob"), calls)
+    }
+
+    @Test
+    fun systemsAreDownloadedFromTheCatalog() {
+        val installed = Library.Rom(Updates.ROM_ID, "Android 7.1.2 (Nestbox)", 25, verified = true, bytes = 1)
+        show(HomeState(containers, emptyMap(), roms + installed))
+        systemsTab()
+        // Installed: no button.
+        scrollTo("Android 7.1 Nougat")
+        rule.onNode(hasText("Installed") and hasAnyAncestor(hasTestTag("catalog-${Updates.ROM_ID}"))).assertExists()
+        rule.onNode(hasText("Get") and hasAnyAncestor(hasTestTag("catalog-${Updates.ROM_ID}"))).assertDoesNotExist()
+        scrollTo("Android 13")
+        rule.onNode(hasText("Get") and hasAnyAncestor(hasTestTag("catalog-nbox-13-arm64"))).performClick()
+        assertEquals(listOf("importUrl https://github.com/${Updates.REPO}/releases/latest/download/nbox-13-arm64.nbrom"), calls)
+    }
+
+    @Test
+    fun aboutShowsTheVersion() {
+        show(HomeState(containers, emptyMap(), roms, appVersion = "0.3.0"))
+        appMenu("About Nestbox")
+        rule.onNodeWithText("Nestbox 0.3.0").assertExists()
+        rule.onNodeWithText("Project page").performClick()
+        assertEquals(listOf("openPage $PROJECT_PAGE"), calls)
     }
 }

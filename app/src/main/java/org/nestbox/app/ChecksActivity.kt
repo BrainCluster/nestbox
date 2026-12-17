@@ -9,9 +9,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
@@ -33,12 +33,13 @@ class ChecksActivity : ComponentActivity() {
     private var state by mutableStateOf(ChecksState())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         state = state.copy(firstRun = intent.getBooleanExtra(EXTRA_FIRST_RUN, false))
         setContent {
             NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    ChecksScreen(state, actions, Modifier.safeDrawingPadding())
+                    ChecksScreen(state, actions)
                 }
             }
         }

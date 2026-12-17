@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- The window behind the Compose screens: light, or dark at night
-         (values-night), as NestboxTheme draws them, so that a window does
-         not flash the other color while it opens. -->
+         (values-night), in NestboxTheme's background, so that a window
+         does not flash another color while it opens. -->
     <style name="Theme.Nestbox" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/nb_background</item>
+        <item name="android:colorAccent">@color/nb_primary</item>
         <!-- Dark icons on the light screens' status and navigation bars. -->
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
-    <style name="Theme.Nestbox.Dialog" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar" />
+    <style name="Theme.Nestbox.Dialog" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:colorAccent">@color/nb_primary</item>
+    </style>
 </resources>

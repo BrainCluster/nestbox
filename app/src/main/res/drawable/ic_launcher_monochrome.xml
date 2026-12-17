@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from drawable/nestbox_logo.xml: the logo's outline in one
+     color, for themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.16" android:scaleY="0.16" android:translateX="13.04" android:translateY="12.40">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M150,222 L256,132 L362,222 L362,412 Q362,434 340,434 L172,434 Q150,434 150,412 Z M212,276 a44,44 0 1,0 88,0 a44,44 0 1,0 -88,0 Z M234,346 L278,346 Q286,346 286,354 Q286,362 278,362 L234,362 Q226,362 226,354 Q226,346 234,346 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M256,86 L418,222 Q428,231 418,242 L412,248 Q402,257 392,248 L256,134 L120,248 Q110,257 100,248 L94,242 Q84,231 94,222 Z" />
+        <group>
+            <clip-path android:pathData="M212,276 a44,44 0 1,0 88,0 a44,44 0 1,0 -88,0 Z" />
+            <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M240,246 L272,246 Q282,246 282,256 L282,320 Q282,330 272,330 L240,330 Q230,330 230,320 L230,256 Q230,246 240,246 Z M240,256 L272,256 Q276,256 276,260 L276,316 Q276,320 272,320 L240,320 Q236,320 236,316 L236,260 Q236,256 240,256 Z" />
+        </group>
+    </group>
+</vector>

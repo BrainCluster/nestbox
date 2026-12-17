@@ -33,8 +33,9 @@ phone's screen is never changed without the user choosing.
 
 ## 2. App-wide
 
-The home screen's "Phone check" (onboarding.md) and "Licences". There are
-no app-wide settings yet.
+The home screen's ⋮ menu: "Phone check" (onboarding.md), "Check for
+updates" (release.md section 6), "Licences" and "About Nestbox" (the
+version and the project page). There are no app-wide settings yet.
 
 ## 3. Log export
 
@@ -77,14 +78,44 @@ ROMs are not part of the APK and carry their own licences.
   supervisor's log, the guest kernel log, the guest's logcat (with
   `SystemServer` lines) and the app's log.
 
-## 6. Look (2026-12-01)
+## 6. Look (2026-12-01, redone 2026-12-15)
 
 The app follows the phone's dark-mode setting (`NestboxTheme`,
-`Theme.kt`): Material 3 in the phone's own colors from Android 12
-(dynamic color), Material's default light or dark scheme before. The
-window themes (`Theme.Nestbox`, light in `values/`, dark in
-`values-night/`, with dark bar icons in the light one) match it, so a
-window does not flash the other color while it opens. The phone check's
+`Theme.kt`): Material 3 in colors made from the logo's teal
+(`docs/assets/logo.svg`), the same on every phone; the phone's own
+(dynamic) colors are not used, so the app looks like its logo. The window
+themes (`Theme.Nestbox`, light in `values/`, dark in `values-night/`,
+backgrounds in `colors.xml`) match it, so a window does not flash another
+color while it opens. Activities draw edge to edge; their top and bottom
+bars keep clear of the system's.
+
+The logo is a vector drawable (`drawable/nestbox_logo.xml`, kept in step
+with the SVG). The launcher icon is adaptive (`mipmap-anydpi/ic_launcher`):
+the logo's dark tile as background, its box as foreground, and a one-color
+outline for themed icons; `ic_launcher_*.xml` are made from the logo
+drawable by a script (the box scaled by 0.16 into the 66 dp safe zone).
+
+The home screen has a top bar (logo, name, ⋮ menu, section 2) and two
+tabs in a bottom bar:
+
+- **Phones**: a card per virtual phone, the running one first. On the
+  left its screen: live while it runs (a tap opens it), as last seen while
+  stopped, else a dark screen with its Android version. On the right its
+  name, its state (a colored dot: running, starting, stopping, stopped),
+  ROM, screen size and storage, any 32-bit note, and Start, or Open and
+  Stop. Its ⋮ menu has Install app… (running), Settings and Delete
+  (stopped). **New virtual phone** is a floating button, shown while a
+  system is installed and no job runs. Without virtual phones the tab
+  explains what to do and, without systems, leads to the Systems tab.
+- **Systems**: the installed ROMs (with Delete), the release's ROMs to
+  download (release.md section 6; "Start here" on 7.1), and Import ROM… and
+  Download ROM… for others.
+
+A running job (import, create, delete) shows as a card with its progress
+at the top of both tabs, as does a phone-check problem. The screens under
+the home screen (a virtual phone's settings, the phone check, the
+licences) have a top bar with a back arrow; settings save from the top
+bar, grouped as Display, Shared with this phone, Apps and Logs. The phone check's
 two status colors (passed, warning) have a lighter variant on dark
 (`StatusColors`). The guest's display is always dark: its background is
 black.

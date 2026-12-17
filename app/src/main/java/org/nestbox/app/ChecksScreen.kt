@@ -1,6 +1,17 @@
 package org.nestbox.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -60,30 +71,47 @@ fun stateLabel(s: DeviceChecks.State) = when (s) {
 
 @Composable
 fun ChecksScreen(state: ChecksState, actions: ChecksActions, modifier: Modifier = Modifier) {
-    LazyColumn(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item { Text("Phone check", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
-        item {
-            val failing = state.checks.count { it.state == DeviceChecks.State.FAIL }
-            Text(
-                when {
-                    state.checks.isEmpty() -> "Checking…"
-                    failing > 0 -> "Virtual phones will not run properly until " +
-                        (if (failing == 1) "the problem below is" else "the problems below are") + " fixed."
-                    else -> "This phone can run virtual phones."
-                },
-                modifier = Modifier.testTag("checks-summary"),
-            )
-        }
-        if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        state.message?.let { item { Text(it, modifier = Modifier.testTag("checks-message")) } }
-        items(state.checks, key = { it.id.name }) { c -> CheckCard(c, state, actions) }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 24.dp)) {
-                Button(onClick = actions::done) { Text(if (state.firstRun) "Continue" else "Done") }
-                OutlinedButton(onClick = actions::recheck, enabled = !state.busy) { Text("Check again") }
+    Scaffold(modifier = modifier, topBar = { BackTopBar("Phone check", onBack = actions::done) }) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                val failing = state.checks.count { it.state == DeviceChecks.State.FAIL }
+                val ok = state.checks.isNotEmpty() && failing == 0
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (failing > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(
+                            if (failing > 0) Icons.Filled.Warning else if (ok) Icons.Filled.CheckCircle else Icons.Filled.Info,
+                            contentDescription = null,
+                        )
+                        Text(
+                            when {
+                                state.checks.isEmpty() -> "Checking…"
+                                failing > 0 -> "Virtual phones will not run properly until " +
+                                    (if (failing == 1) "the problem below is" else "the problems below are") + " fixed."
+                                else -> "This phone can run virtual phones."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.testTag("checks-summary"),
+                        )
+                    }
+                }
+            }
+            if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            state.message?.let { item { Text(it, modifier = Modifier.testTag("checks-message")) } }
+            items(state.checks, key = { it.id.name }) { c -> CheckCard(c, state, actions) }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = actions::done) { Text(if (state.firstRun) "Continue" else "Done") }
+                    OutlinedButton(onClick = actions::recheck, enabled = !state.busy) { Text("Check again") }
+                }
             }
         }
     }
@@ -96,13 +124,26 @@ private fun CheckCard(c: DeviceChecks.Check, state: ChecksState, actions: Checks
         DeviceChecks.State.WARN, DeviceChecks.State.UNKNOWN -> StatusColors.warn()
         DeviceChecks.State.FAIL -> MaterialTheme.colorScheme.error
     }
-    Card(modifier = Modifier.fillMaxWidth().testTag("check-${c.id.name}")) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth().testTag("check-${c.id.name}"),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    when (c.state) {
+                        DeviceChecks.State.PASS -> Icons.Filled.CheckCircle
+                        DeviceChecks.State.FAIL -> Icons.Filled.Warning
+                        else -> Icons.Filled.Info
+                    },
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(20.dp),
+                )
                 Text(c.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(stateLabel(c.state), color = color, fontWeight = FontWeight.Bold)
             }
-            Text(c.detail, style = MaterialTheme.typography.bodyMedium)
+            Text(c.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             when (c.fix) {
                 DeviceChecks.Fix.SHELL -> ShellFix(c, state, actions)
                 DeviceChecks.Fix.BATTERY_DIALOG -> OutlinedButton(onClick = actions::requestBatteryExemption) {

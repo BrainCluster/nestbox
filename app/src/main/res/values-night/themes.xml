@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Nestbox" parent="@android:style/Theme.Material.NoActionBar" />
-    <style name="Theme.Nestbox.Dialog" parent="@android:style/Theme.Material.Dialog.NoActionBar" />
+    <style name="Theme.Nestbox" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nb_background</item>
+        <item name="android:colorAccent">@color/nb_primary</item>
+    </style>
+    <style name="Theme.Nestbox.Dialog" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:colorAccent">@color/nb_primary</item>
+    </style>
 </resources>

@@ -95,11 +95,11 @@ class SettingsTest {
         rule.onNodeWithTag("settings-gpu").performClick()
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("settings-clipboard").performClick()
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("screen-1440x2560@560").performScrollTo().performClick()
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("settings-sensors").performScrollTo().performClick()
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
             listOf(
@@ -120,7 +120,7 @@ class SettingsTest {
         rule.setContent { MaterialTheme { SettingsScreen(state, actions) } }
         // A phone with 32-bit support: the user may force translation.
         rule.onNodeWithTag("settings-translate32").performScrollTo().performClick()
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("save Old ${Library.Settings(translate32 = true)} 720x1280@320"), calls)
         // 64-bit only: always translated, said instead of asked.
         state = SettingsState(old, host32Bit = false, canTranslate32 = true)
