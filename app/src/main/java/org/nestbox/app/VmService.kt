@@ -66,6 +66,10 @@ class VmService : Service() {
     private val lock = Any()
     private val machine = VmStateMachine()
     private var process: Process? = null
+
+    /** The guest's logcat that [GuestCrashes] reads while the guest runs. */
+    @Volatile
+    private var crashLog: Process? = null
     private val callbacks = RemoteCallbackList<IVmCallback>()
     private val main = Handler(Looper.getMainLooper())
 
@@ -458,6 +462,16 @@ class VmService : Service() {
             if (r.exitCode == 0 && r.output.trim() == "1") {
                 val changed = synchronized(lock) { process === p && machine.booted() }
                 if (changed) publish()
+                if (changed) {
+                    // Tells the user when an app they installed closes because it
+                    // does not fit this Android, not because of Nestbox.
+                    GuestCrashes.watch(
+                        this,
+                        id,
+                        alive = { synchronized(lock) { process === p && machine.status.state == VmState.RUNNING } },
+                        started = { crashLog = it },
+                    )
+                }
                 return
             }
         }
@@ -475,6 +489,8 @@ class VmService : Service() {
     }
 
     private fun disconnectAll() {
+        crashLog?.destroy()
+        crashLog = null
         Renderer.disconnect()
         AudioOut.disconnect()
         AudioIn.disconnect()

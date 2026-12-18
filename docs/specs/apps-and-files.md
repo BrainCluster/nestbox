@@ -1,7 +1,7 @@
 # Installing apps and sharing files
 
 Status: implemented for M5 (card X2), 2026-11-26.
-Code: `app/.../ApkInstaller.kt`, `ApkCheck.kt`, `InstallActivity.kt`, `GuestShell.kt`,
+Code: `app/.../ApkInstaller.kt`, `ApkCheck.kt`, `GuestCrashes.kt`, `InstallActivity.kt`, `GuestShell.kt`,
 `GuestFiles.kt`, `MainActivity.kt`; `nb-run` (`NB_SHARED_DIR`).
 
 ## 1. Installing an APK into the guest
@@ -79,6 +79,37 @@ that is not up yet ("still starting").
 `pm` is a shell script: programs run through `nb-run` are started by the
 loader, which takes native programs only, so the command goes through
 `/system/bin/sh`.
+
+### 1.3 Apps that close because they do not fit the system
+
+An app can install and still not run: its manifest claims an Android
+version it does not really support (Glow Hockey, Unity 2020.3: "minAPI19",
+but its startup class uses `android.view.PixelCopy` from Android 7.0, and
+Dalvik on 4.4 rejects the class with a `VerifyError`). Users take that for
+a Nestbox bug.
+
+`GuestCrashes` (in the `:vm` process, from boot to stop) reads the guest's
+`logcat -v time AndroidRuntime:E dalvikvm:I *:S`, after a first line with
+the guest's clock: Android 4.4's logcat has no `-T`, so older lines are
+skipped by their time (the guest's time zone may differ from the phone's).
+A crash report (`FATAL EXCEPTION`, `Process:`) is explained only when its
+cause is plain:
+
+| Kind | Seen from |
+|---|---|
+| Needs a newer Android | `NoSuchMethodError`, `NoSuchFieldError`, `NoClassDefFoundError`, `ClassNotFoundException` naming an `android.`, `java.`, `javax.` or `dalvik.` class; Dalvik's `VerifyError`, with the Android class Dalvik failed to resolve just before for that pid |
+| Needs an older Android | the same for `org.apache.http.` (dropped in 6.0) |
+| Needs Google Play services | the same for `com.google.android.gms.`; `GooglePlayServicesNotAvailableException` |
+
+Only for apps the user installed (an APK under the guest's `/data/app`, in
+any Android's layout): a built-in app's crash may be Nestbox's, and so may
+native crashes, which are never explained. At most one message per app and
+minute.
+
+The message is a toast (two lines: Android 12 and newer cut the rest)
+and a notification with the missing class and, for a newer Android, the
+user's virtual phones or systems that would run it (`ApkCheck.hint` with
+the app's minimum raised above the current system).
 
 ## 2. The shared folder
 

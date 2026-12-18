@@ -67,7 +67,7 @@ object ApkInstaller {
                 v1Signed = zip.v1Signed,
             )
             val sys = ApkCheck.system(Vm.containerDir(context, id))
-            ApkCheck.problem(app, sys)?.let { return Outcome.Failed(withHint(context, it, app, id)) }
+            ApkCheck.problem(app, sys)?.let { p -> return Outcome.Failed(whereElse(context, app, id)?.let { "$p\n\n$it" } ?: p) }
 
             // pm is a shell script; the loader starts native programs only.
             val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
@@ -89,18 +89,17 @@ object ApkInstaller {
         }
     }
 
-    /** [problem] and where the app would go instead, if anywhere. */
-    private fun withHint(context: Context, problem: String, app: ApkCheck.App, running: String): String {
+    /** Where [app] would go instead of the virtual phone [running], if anywhere ([ApkCheck.hint]). */
+    fun whereElse(context: Context, app: ApkCheck.App, running: String): String? {
         val phones = Library.containers(context.filesDir).filter { it.id != running }
             .map { it.name to ApkCheck.system(Vm.containerDir(context, it.id)) }
         val roms = Library.roms(context.filesDir)
         val have = roms.map { it.androidApi }.toSet()
-        val hint = ApkCheck.hint(
+        return ApkCheck.hint(
             app,
             phones,
             roms.map { ApkCheck.system(it) },
             RomCatalog.entries.filter { it.androidApi !in have }.map { ApkCheck.system(it) },
         )
-        return if (hint == null) problem else "$problem\n\n$hint"
     }
 }
