@@ -141,9 +141,11 @@ class ApkCheckTest {
 
     @Test
     fun pmFlags() {
-        assertEquals(listOf("-r", "-d", "-f"), ApkCheck.pmFlags(19, false))
-        assertEquals(listOf("-r", "-d", "-t"), ApkCheck.pmFlags(25, true))
-        assertEquals(listOf("-r", "-d"), ApkCheck.pmFlags(0, false))
+        assertEquals(listOf("-r", "-d", "-f"), ApkCheck.pmFlags(testOnly = false))
+        assertEquals(listOf("-r", "-d", "-t", "-f"), ApkCheck.pmFlags(testOnly = true))
+        assertEquals(listOf("-r", "-d"), ApkCheck.pmFlags(testOnly = false, internal = false))
+        assertTrue(ApkCheck.unknownOption("Error: Unknown option: -f"))
+        assertFalse(ApkCheck.unknownOption("Failure [INSTALL_FAILED_OLDER_SDK]"))
     }
 
     @Test

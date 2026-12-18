@@ -71,14 +71,19 @@ object ApkInstaller {
 
             // pm is a shell script; the loader starts native programs only.
             val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
-            val r = GuestShell.run(
-                context,
-                listOf("/system/bin/sh", "/system/bin/pm", "install") + ApkCheck.pmFlags(sys.api, testOnly) +
-                    "$GUEST_TMP/$name",
-                300,
-                id,
-            )
-            Log.i(Vm.TAG, "pm install ${info.packageName}: exit ${r.exitCode}: ${r.output.trim()}")
+            fun pmInstall(internal: Boolean): GuestShell.Result {
+                val r = GuestShell.run(
+                    context,
+                    listOf("/system/bin/sh", "/system/bin/pm", "install") + ApkCheck.pmFlags(testOnly, internal) +
+                        "$GUEST_TMP/$name",
+                    300,
+                    id,
+                )
+                Log.i(Vm.TAG, "pm install ${info.packageName}: exit ${r.exitCode}: ${r.output.trim()}")
+                return r
+            }
+            // A pm that does not know -f (none seen) gets a second try without it.
+            val r = pmInstall(internal = true).let { if (ApkCheck.unknownOption(it.output)) pmInstall(internal = false) else it }
             return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)
             } else {

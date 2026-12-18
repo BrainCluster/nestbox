@@ -166,16 +166,19 @@ object ApkCheck {
     /**
      * `pm install`'s options: -r replaces an installed version, -d allows
      * a downgrade of it; -t allows a test build (Android Studio's "Run");
-     * -f keeps the app in internal storage on Android 4.4 and older, where
-     * an app with `installLocation="preferExternal"` (Glow Hockey) is
-     * otherwise put into an SD card container the guest does not have
-     * (INSTALL_FAILED_CONTAINER_ERROR). Newer systems choose internal
-     * storage themselves when there is no real SD card.
+     * -f ([internal]) keeps the app in internal storage: an app with
+     * `installLocation="preferExternal"` (Glow Hockey) is otherwise put on
+     * an SD card the guest does not have (INSTALL_FAILED_CONTAINER_ERROR,
+     * seen on 4.4 and 5.1).
      */
-    fun pmFlags(api: Int, testOnly: Boolean): List<String> =
+    fun pmFlags(testOnly: Boolean, internal: Boolean = true): List<String> =
         listOf("-r", "-d") +
             (if (testOnly) listOf("-t") else emptyList()) +
-            (if (api in 1..20) listOf("-f") else emptyList())
+            (if (internal) listOf("-f") else emptyList())
+
+    /** pm refused an option rather than the app. */
+    fun unknownOption(output: String) =
+        "Unknown option" in output || "Illegal option" in output
 
     /**
      * Whether `pm install` said "Success". Android 11 and newer print

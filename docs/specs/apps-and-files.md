@@ -24,12 +24,14 @@ Two ways in, one path:
    <time>.apk`, readable by every guest uid;
 3. reads the app's name with the phone's own APK parser, and checks it
    against the guest's system before bothering the guest (section 1.1);
-4. runs `sh /system/bin/pm install -r -d [-t] [-f] <file>` in the guest
+4. runs `sh /system/bin/pm install -r -d [-t] -f <file>` in the guest
    (`GuestShell`: `nb-run run` joining the running guest, as guest root);
    `-t` only for test builds (`FLAG_TEST_ONLY`, Android Studio's "Run");
-   `-f` (internal storage) on Android 4.4 and older, where an app with
+   `-f` (internal storage) always: an app with
    `installLocation="preferExternal"` otherwise fails with
-   `INSTALL_FAILED_CONTAINER_ERROR` (Glow Hockey; `ApkCheck.pmFlags`);
+   `INSTALL_FAILED_CONTAINER_ERROR` (Glow Hockey on 4.4 and 5.1;
+   `ApkCheck.pmFlags`). Should a pm refuse the option ("Unknown option"),
+   the install is tried again without it;
 5. reports success when a line of pm's output ends in `Success` (Android
    11 and newer print SELinux noise, "Unknown class file", on the same
    line), else pm's failure code in a sentence (section 1.2);
