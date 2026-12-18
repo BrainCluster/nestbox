@@ -69,14 +69,12 @@ object ApkInstaller {
             val sys = ApkCheck.system(Vm.containerDir(context, id))
             ApkCheck.problem(app, sys)?.let { return Outcome.Failed(withHint(context, it, app, id)) }
 
-            // -r: replace an installed version; -d: allow downgrades of it;
-            // -t: allow a test build (Android Studio's "Run" makes those).
             // pm is a shell script; the loader starts native programs only.
             val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
             val r = GuestShell.run(
                 context,
-                listOf("/system/bin/sh", "/system/bin/pm", "install", "-r", "-d") +
-                    (if (testOnly) listOf("-t") else emptyList()) + "$GUEST_TMP/$name",
+                listOf("/system/bin/sh", "/system/bin/pm", "install") + ApkCheck.pmFlags(sys.api, testOnly) +
+                    "$GUEST_TMP/$name",
                 300,
                 id,
             )

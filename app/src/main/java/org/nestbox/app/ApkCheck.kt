@@ -164,6 +164,20 @@ object ApkCheck {
     fun fits(app: App, sys: System) = problem(app, sys) == null
 
     /**
+     * `pm install`'s options: -r replaces an installed version, -d allows
+     * a downgrade of it; -t allows a test build (Android Studio's "Run");
+     * -f keeps the app in internal storage on Android 4.4 and older, where
+     * an app with `installLocation="preferExternal"` (Glow Hockey) is
+     * otherwise put into an SD card container the guest does not have
+     * (INSTALL_FAILED_CONTAINER_ERROR). Newer systems choose internal
+     * storage themselves when there is no real SD card.
+     */
+    fun pmFlags(api: Int, testOnly: Boolean): List<String> =
+        listOf("-r", "-d") +
+            (if (testOnly) listOf("-t") else emptyList()) +
+            (if (api in 1..20) listOf("-f") else emptyList())
+
+    /**
      * Whether `pm install` said "Success". Android 11 and newer print
      * SELinux noise ("Unknown class file") without a line break before it.
      */
@@ -305,7 +319,9 @@ object ApkCheck {
             "INSTALL_FAILED_USER_RESTRICTED" -> "Installing apps is turned off in this virtual phone's settings."
             "INSTALL_FAILED_UID_CHANGED" ->
                 "Data of an earlier $name is left in the virtual phone and is in the way. Uninstall it there, then try again."
-            "INSTALL_FAILED_ABORTED", "INSTALL_FAILED_INTERNAL_ERROR", "INSTALL_FAILED_CONTAINER_ERROR" ->
+            "INSTALL_FAILED_CONTAINER_ERROR", "INSTALL_FAILED_INVALID_INSTALL_LOCATION" ->
+                "$name asks to be installed on an SD card, which this virtual phone does not have."
+            "INSTALL_FAILED_ABORTED", "INSTALL_FAILED_INTERNAL_ERROR" ->
                 "The virtual phone failed while installing $name ($code). Try again; restarting the virtual phone may help."
             else -> "The virtual phone refused it: $code" + (detail.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
         }

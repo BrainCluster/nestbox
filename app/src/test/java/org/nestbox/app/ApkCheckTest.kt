@@ -140,6 +140,13 @@ class ApkCheckTest {
     }
 
     @Test
+    fun pmFlags() {
+        assertEquals(listOf("-r", "-d", "-f"), ApkCheck.pmFlags(19, false))
+        assertEquals(listOf("-r", "-d", "-t"), ApkCheck.pmFlags(25, true))
+        assertEquals(listOf("-r", "-d"), ApkCheck.pmFlags(0, false))
+    }
+
+    @Test
     fun pmSuccess() {
         assertTrue(ApkCheck.pmSucceeded("Success\n"))
         assertTrue(ApkCheck.pmSucceeded("\tpkg: /data/local/tmp/a.apk\nSuccess\n"))
