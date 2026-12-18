@@ -36,7 +36,7 @@ class InstallActivity : Activity() {
     private fun start(uri: Uri) {
         dialog?.dismiss()
         val progress = AlertDialog.Builder(this)
-            .setTitle("Installing into the guest…")
+            .setTitle("Installing into the virtual phone…")
             .setView(ProgressBar(this).apply { isIndeterminate = true; setPadding(0, 32, 0, 32) })
             .setCancelable(false)
             .show()
@@ -49,8 +49,8 @@ class InstallActivity : Activity() {
                 if (isFinishing || dialog !== progress) return@runOnUiThread
                 val (title, message) = when (outcome) {
                     is ApkInstaller.Outcome.Installed ->
-                        "Installed" to "${outcome.label} is now in the guest's app list."
-                    is ApkInstaller.Outcome.Failed -> "Not installed" to outcome.reason
+                        "Installed" to "${outcome.label} is now in the virtual phone's app list."
+                    is ApkInstaller.Outcome.Failed -> "Could not install the app" to outcome.reason
                 }
                 dialog = AlertDialog.Builder(this)
                     .setTitle(title)

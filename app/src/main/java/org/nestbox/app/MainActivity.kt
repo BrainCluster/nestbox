@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) { ApkInstaller.install(this@MainActivity, uri) }
                             installStatus = when (outcome) {
-                                is ApkInstaller.Outcome.Installed -> "Installed ${outcome.label}. It is in the guest's app list."
+                                is ApkInstaller.Outcome.Installed -> "Installed ${outcome.label}. It is in the virtual phone's app list."
                                 is ApkInstaller.Outcome.Failed -> "Not installed: ${outcome.reason}"
                             }
                         }

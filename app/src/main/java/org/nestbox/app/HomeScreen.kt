@@ -811,7 +811,12 @@ private fun CatalogRow(
                 }
             }
             Text(
-                listOfNotNull("${e.year}", "about ${e.sizeMb} MB", if (e.only32Bit) "32-bit" else null).joinToString(" · "),
+                listOfNotNull(
+                    "${e.year}",
+                    "about ${e.sizeMb} MB",
+                    if (e.only32Bit) "32-bit" else null,
+                    if (e.only64Bit) "64-bit apps only" else null,
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -282,3 +282,15 @@ private fun MenuItem(
         modifier = Modifier.testTag("menu-$label"),
     )
 }
+
+/** Why an app from Install app… did not go in ([ApkCheck]); long, so a dialog, not a toast. */
+@Composable
+fun InstallFailedDialog(reason: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Could not install the app") },
+        text = { Text(reason, modifier = Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        modifier = Modifier.testTag("install-failed"),
+    )
+}

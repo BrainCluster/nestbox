@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.util.Log
 import java.io.File
@@ -19,10 +20,15 @@ object ApkInstaller {
     private const val GUEST_TMP = "/data/local/tmp"
 
     /** Blocks for as long as the installation takes: call it off the main thread. */
-    fun install(context: Context, uri: Uri): Outcome {
+    fun install(context: Context, uri: Uri): Outcome =
+        tryInstall(context, uri).also {
+            if (it is Outcome.Failed) Log.i(Vm.TAG, "install failed: " + it.reason.replace("\n\n", " "))
+        }
+
+    private fun tryInstall(context: Context, uri: Uri): Outcome {
         val id = Vm.runningContainer(context) ?: return Outcome.Failed("No virtual phone is running. Start one first.")
         val tmpDir = File(Vm.containerDir(context, id), "root$GUEST_TMP")
-        if (!tmpDir.isDirectory && !tmpDir.mkdirs()) return Outcome.Failed("No room in the guest for the file.")
+        if (!tmpDir.isDirectory && !tmpDir.mkdirs()) return Outcome.Failed("The file could not be put into the virtual phone.")
         val name = "nestbox-install-${System.currentTimeMillis()}.apk"
         val apk = File(tmpDir, name)
         try {
@@ -31,53 +37,72 @@ object ApkInstaller {
                     ?: return Outcome.Failed("The file could not be opened.")
                 input.use { src -> apk.outputStream().use { src.copyTo(it) } }
             } catch (e: Exception) {
-                return Outcome.Failed("The file could not be read: ${e.message}")
+                val full = e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true
+                return Outcome.Failed(
+                    if (full) "Your phone is out of storage. Free some space and try again."
+                    else "The file could not be read: ${e.message}",
+                )
             }
             // Readable by every guest uid: pm runs as root, but the guest's
             // package manager (uid system) opens the file as well.
             apk.setReadable(true, false)
 
-            // Name it before installing, from the phone's own parser.
-            val info = context.packageManager.getPackageArchiveInfo(apk.path, 0)
-                ?: return Outcome.Failed("This is not an Android app (APK) file.")
-            info.applicationInfo?.let {
+            // Name it and check it before installing, from the phone's own
+            // parser and the zip's entries (ApkCheck).
+            val pm = context.packageManager
+            val info = pm.getPackageArchiveInfo(apk.path, 0)
+                ?: return Outcome.Failed(ApkCheck.notAnApp(ApkCheck.archive(apk)))
+            val ai = info.applicationInfo
+            ai?.let {
                 it.sourceDir = apk.path
                 it.publicSourceDir = apk.path
             }
-            val label = info.applicationInfo?.loadLabel(context.packageManager)?.toString() ?: info.packageName
+            val label = ai?.loadLabel(pm)?.toString() ?: info.packageName
+            val zip = ApkCheck.archive(apk)
+            val app = ApkCheck.App(
+                label = label,
+                minSdk = ai?.minSdkVersion ?: 0,
+                targetSdk = ai?.targetSdkVersion ?: 0,
+                nativeAbis = zip.nativeAbis,
+                v1Signed = zip.v1Signed,
+            )
+            val sys = ApkCheck.system(Vm.containerDir(context, id))
+            ApkCheck.problem(app, sys)?.let { return Outcome.Failed(withHint(context, it, app, id)) }
 
-            // -r: replace an installed version; -d: allow downgrades of it.
+            // -r: replace an installed version; -d: allow downgrades of it;
+            // -t: allow a test build (Android Studio's "Run" makes those).
             // pm is a shell script; the loader starts native programs only.
+            val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
             val r = GuestShell.run(
                 context,
-                listOf("/system/bin/sh", "/system/bin/pm", "install", "-r", "-d", "$GUEST_TMP/$name"),
+                listOf("/system/bin/sh", "/system/bin/pm", "install", "-r", "-d") +
+                    (if (testOnly) listOf("-t") else emptyList()) + "$GUEST_TMP/$name",
                 300,
                 id,
             )
             Log.i(Vm.TAG, "pm install ${info.packageName}: exit ${r.exitCode}: ${r.output.trim()}")
-            return if (r.output.lineSequence().any { it.trim() == "Success" }) {
+            return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)
             } else {
-                Outcome.Failed(failureText(r.output))
+                Outcome.Failed(ApkCheck.pmFailure(r.output, app, sys))
             }
         } finally {
             apk.delete()
         }
     }
 
-    /** The reason pm gives, in words where we know it. */
-    private fun failureText(output: String): String {
-        val code = Regex("""Failure \[([A-Z_]+)""").find(output)?.groupValues?.get(1)
-        return when (code) {
-            null -> output.trim().lines().lastOrNull()?.ifBlank { null } ?: "The guest did not answer."
-            "INSTALL_FAILED_OLDER_SDK" -> "The app needs a newer Android than the guest has."
-            "INSTALL_FAILED_NO_MATCHING_ABIS" -> "The app has no code for this guest's processor."
-            "INSTALL_FAILED_INSUFFICIENT_STORAGE" -> "The guest is out of storage."
-            "INSTALL_PARSE_FAILED_NO_CERTIFICATES", "INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION" ->
-                "The guest cannot read this APK (signature or format too new)."
-            "INSTALL_FAILED_UPDATE_INCOMPATIBLE" ->
-                "A version with a different signature is installed in the guest. Uninstall it there first."
-            else -> code
-        }
+    /** [problem] and where the app would go instead, if anywhere. */
+    private fun withHint(context: Context, problem: String, app: ApkCheck.App, running: String): String {
+        val phones = Library.containers(context.filesDir).filter { it.id != running }
+            .map { it.name to ApkCheck.system(Vm.containerDir(context, it.id)) }
+        val roms = Library.roms(context.filesDir)
+        val have = roms.map { it.androidApi }.toSet()
+        val hint = ApkCheck.hint(
+            app,
+            phones,
+            roms.map { ApkCheck.system(it) },
+            RomCatalog.entries.filter { it.androidApi !in have }.map { ApkCheck.system(it) },
+        )
+        return if (hint == null) problem else "$problem\n\n$hint"
     }
 }

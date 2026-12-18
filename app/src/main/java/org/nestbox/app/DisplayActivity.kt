@@ -101,15 +101,22 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var menuState by mutableStateOf(DisplayMenuState())
     private var statsOpen by mutableStateOf(false)
 
+    /** Why the last install failed, shown until dismissed. */
+    private var installFailure by mutableStateOf<String?>(null)
+
     private val pickApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
         toast("Installing…")
         thread(name = "nb-install") {
-            val text = when (val o = ApkInstaller.install(this, uri)) {
-                is ApkInstaller.Outcome.Installed -> "Installed ${o.label}. It is in the virtual phone's app list."
-                is ApkInstaller.Outcome.Failed -> "Not installed: ${o.reason}"
+            val o = ApkInstaller.install(this, uri)
+            runOnUiThread {
+                when (o) {
+                    is ApkInstaller.Outcome.Installed ->
+                        Toast.makeText(this, "Installed ${o.label}. It is in the virtual phone's app list.", Toast.LENGTH_LONG).show()
+                    // Too long for a toast: the reason and where the app would go instead.
+                    is ApkInstaller.Outcome.Failed -> installFailure = o.reason
+                }
             }
-            runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -184,6 +191,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 onDismiss = { statsOpen = false },
                             )
                         }
+                        installFailure?.let { InstallFailedDialog(it) { installFailure = null } }
                     }
                 }
             },
