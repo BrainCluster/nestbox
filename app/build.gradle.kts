@@ -19,8 +19,8 @@ android {
         targetSdk = nbTargetSdk ?: 36
         // Releases (docs/specs/release.md): MAJOR.MINOR.PATCH, and the code
         // MAJOR * 10000 + MINOR * 100 + PATCH. The tag is v<versionName>.
-        versionCode = 400
-        versionName = "0.4.0"
+        versionCode = 401
+        versionName = "0.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (nbTargetSdk != null) {
             applicationIdSuffix = ".t$nbTargetSdk"
