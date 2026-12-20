@@ -19,18 +19,20 @@ import org.nestbox.app.ipc.JobStatus
 import org.nestbox.app.ipc.VmStatus
 
 /**
- * The UI process's handle on the `:vm` process (docs/specs/host-ipc.md
- * section 6). Binds [VmService] once, for as long as the UI process lives,
- * and mirrors its status in [status]. Calls are synchronous binder calls,
- * all short; none of them waits for the guest.
+ * The UI process's handle on the slots' processes (docs/specs/host-ipc.md
+ * section 6, [VmSlots]). Binds every slot's [VmService] once, for as long as
+ * the UI process lives, and mirrors their statuses in [slots]. A virtual
+ * phone is addressed by its container id; the client knows which slot runs
+ * it. Calls are synchronous binder calls, all short; none of them waits for
+ * the guest.
  */
 object VmClient {
-    private val _status = MutableStateFlow(VmStateMachine.Status())
+    private val _slots = MutableStateFlow(List(VmSlots.COUNT) { VmStateMachine.Status() })
 
-    /** The guest's status as the `:vm` process last reported it. */
-    val status: StateFlow<VmStateMachine.Status> = _status
+    /** Each slot's guest, as its process last reported it, by slot. */
+    val slots: StateFlow<List<VmStateMachine.Status>> = _slots
 
-    /** A job of the `:vm` process ([VmJobs]), as last reported. */
+    /** A job of slot 0's process ([VmJobs]), as last reported. */
     data class Job(
         val kind: Int = VmJobs.NONE,
         val state: Int = VmJobs.IDLE,
@@ -45,82 +47,103 @@ object VmClient {
 
     fun fromParcel(j: JobStatus) = Job(j.kind, j.state, j.target, j.done, j.total, j.message)
 
-    @Volatile
-    private var service: IVmService? = null
-    private var bound = false
-    private val main = Handler(Looper.getMainLooper())
-    private val waiting = ArrayList<(IVmService?) -> Unit>()
-
     fun fromParcel(s: VmStatus) = VmStateMachine.Status(s.state, s.containerId, s.gpu, s.error, s.width, s.height)
 
-    private val callback = object : IVmCallback.Stub() {
-        override fun onStatus(status: VmStatus) {
-            _status.value = fromParcel(status)
+    /** What [start] did. */
+    enum class Start { STARTED, ALREADY_RUNNING, NO_SLOT, FAILED }
+
+    private var bound = false
+    private val main = Handler(Looper.getMainLooper())
+    private val waiting = ArrayList<() -> Unit>()
+
+    private class Slot(val index: Int) : ServiceConnection {
+        @Volatile
+        var service: IVmService? = null
+
+        val callback = object : IVmCallback.Stub() {
+            override fun onStatus(status: VmStatus) {
+                set(index, fromParcel(status))
+            }
+
+            override fun onJob(job: JobStatus) {
+                if (index == 0) _job.value = fromParcel(job)
+            }
         }
 
-        override fun onJob(job: JobStatus) {
-            _job.value = fromParcel(job)
-        }
-    }
-
-    private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder) {
             val s = IVmService.Stub.asInterface(binder)
             service = s
             try {
                 s.addCallback(callback)
             } catch (e: RemoteException) {
-                Log.w(Vm.TAG, "vm service: $e")
+                Log.w(Vm.TAG, "vm service $index: $e")
             }
-            val ready = synchronized(waiting) { ArrayList(waiting).also { waiting.clear() } }
-            for (r in ready) r(s)
+            if (connected) {
+                val ready = synchronized(waiting) { ArrayList(waiting).also { waiting.clear() } }
+                for (r in ready) r()
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            // The :vm process died; the binding brings it back.
+            // The slot's process died; the binding brings it back.
             service = null
-            val last = _status.value
+            val last = _slots.value[index]
             if (last.state != VmState.STOPPED) {
-                _status.value = VmStateMachine.Status(
-                    VmState.STOPPED, last.containerId, error = "The guest's process ended unexpectedly.",
-                )
+                set(index, VmStateMachine.Status(VmState.STOPPED, last.containerId, error = "The guest's process ended unexpectedly."))
             }
         }
     }
 
-    /** Binds the service if not yet bound. Main thread. */
+    private val connections = List(VmSlots.COUNT) { Slot(it) }
+
+    private fun set(index: Int, s: VmStateMachine.Status) {
+        synchronized(_slots) {
+            _slots.value = _slots.value.toMutableList().also { it[index] = s }
+        }
+    }
+
+    /** Every slot answers. */
+    private val connected: Boolean get() = connections.all { it.service != null }
+
+    /** Binds every slot if not yet bound. Main thread. */
     fun bind(context: Context) {
         if (bound) return
         bound = true
         val app = context.applicationContext
-        app.bindService(Intent(app, VmService::class.java), connection, Context.BIND_AUTO_CREATE)
+        for (c in connections) {
+            app.bindService(Intent(app, VmSlots.serviceClass(c.index)), c, Context.BIND_AUTO_CREATE)
+        }
     }
 
     /**
-     * Runs [block] on the main thread with the service once it is
-     * connected, or with null after [timeoutMs].
+     * Runs [block] on the main thread once every slot is connected, or after
+     * [timeoutMs] with those that are; with slot 0's service, or null.
      */
     fun withService(context: Context, timeoutMs: Long = 3000, block: (IVmService?) -> Unit) {
         bind(context)
-        service?.let { s -> main.post { block(s) }; return }
+        if (connected) {
+            main.post { block(connections[0].service) }
+            return
+        }
         var done = false
-        val once: (IVmService?) -> Unit = { s ->
+        val once = {
             main.post {
                 if (!done) {
                     done = true
-                    block(s)
+                    block(connections[0].service)
                 }
             }
+            Unit
         }
         synchronized(waiting) { waiting.add(once) }
         main.postDelayed({
             synchronized(waiting) { waiting.remove(once) }
-            once(service)
+            once()
         }, timeoutMs)
     }
 
-    private inline fun <T> call(default: T, f: (IVmService) -> T): T {
-        val s = service ?: return default
+    private inline fun <T> call(slot: Int?, default: T, f: (IVmService) -> T): T {
+        val s = slot?.let { connections[it].service } ?: return default
         return try {
             f(s)
         } catch (e: RemoteException) {
@@ -129,38 +152,76 @@ object VmClient {
         }
     }
 
+    /** The slot running [containerId] (starting, running or stopping), if any. */
+    fun slotOf(containerId: String): Int? =
+        _slots.value.indexOfFirst { it.containerId == containerId && it.state != VmState.STOPPED }.takeIf { it >= 0 }
+
     /**
-     * Asks the service for its status now, rather than waiting for the
-     * callback (which is one-way and may still be on its way).
+     * [containerId]'s status: its slot's while it runs; else stopped, with
+     * the error of its last run if that failed and no other phone has run in
+     * its slot since.
      */
-    fun refresh(): VmStateMachine.Status {
-        val s = call(null) { it.status() } ?: return _status.value
-        return fromParcel(s).also { _status.value = it }
+    fun statusOf(containerId: String): VmStateMachine.Status = statusOf(_slots.value, containerId)
+
+    fun statusOf(slots: List<VmStateMachine.Status>, containerId: String): VmStateMachine.Status =
+        VmStateMachine.statusOf(slots, containerId)
+
+    /**
+     * Asks every slot for its status now, rather than waiting for the
+     * callbacks (which are one-way and may still be on their way).
+     */
+    fun refresh(): List<VmStateMachine.Status> {
+        for (c in connections) {
+            val s = call(c.index, null) { it.status() } ?: continue
+            set(c.index, fromParcel(s))
+        }
+        return _slots.value
     }
 
-    /** False if a container is running or [containerId] has no guest system. */
-    fun start(containerId: String, gpu: Boolean = true): Boolean = call(false) { it.start(containerId, gpu) }
+    /** [refresh], then [containerId]'s status. */
+    fun refresh(containerId: String): VmStateMachine.Status = statusOf(refresh(), containerId)
 
-    fun stop() = call(Unit) { it.stop() }
+    /** Starts [containerId] in a free slot. */
+    fun start(containerId: String, gpu: Boolean = true): Start {
+        val now = refresh()
+        if (now.any { it.containerId == containerId && it.state != VmState.STOPPED }) return Start.ALREADY_RUNNING
+        // Any stopped slot will do, the lowest first.
+        val free = connections.filter { it.service != null && now[it.index].state == VmState.STOPPED }
+        if (free.isEmpty()) {
+            return if (now.count { it.state != VmState.STOPPED } >= VmSlots.COUNT) Start.NO_SLOT else Start.FAILED
+        }
+        return if (call(free.first().index, false) { it.start(containerId, gpu) }) Start.STARTED else Start.FAILED
+    }
+
+    fun stop(containerId: String) = call(slotOf(containerId), Unit) { it.stop() }
+
+    /** The slot each phone's surface was last attached in, to detach it there after the phone stopped. */
+    private val attachedIn = HashMap<String, Int>()
 
     /** A token for [detachSurface], or 0 (display-input.md section 9.3). */
-    fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int =
-        call(0) { it.attachSurface(surface, width, height, rotation) }
+    fun attachSurface(containerId: String, surface: Surface, width: Int, height: Int, rotation: Int): Int {
+        val slot = slotOf(containerId) ?: return 0
+        synchronized(attachedIn) { attachedIn[containerId] = slot }
+        return call(slot, 0) { it.attachSurface(surface, width, height, rotation) }
+    }
 
-    fun detachSurface(token: Int) = call(Unit) { it.detachSurface(token) }
+    fun detachSurface(containerId: String, token: Int) {
+        val slot = slotOf(containerId) ?: synchronized(attachedIn) { attachedIn[containerId] }
+        call(slot, Unit) { it.detachSurface(token) }
+    }
 
-    fun offerClipboard(text: String) = call(Unit) { it.offerClipboard(text) }
+    fun offerClipboard(containerId: String, text: String) = call(slotOf(containerId), Unit) { it.offerClipboard(text) }
 
-    /** Jobs (cards K4, K5): false if one is running or the request is unusable. */
+    /** Jobs (cards K4, K5), in slot 0: false if one is running or the request is unusable. */
     fun importRom(pkg: ParcelFileDescriptor, size: Long, allowUnsigned: Boolean): Boolean =
-        call(false) { it.importRom(pkg, size, allowUnsigned) }
+        call(0, false) { it.importRom(pkg, size, allowUnsigned) }
 
-    fun downloadRom(url: String, allowUnsigned: Boolean): Boolean = call(false) { it.downloadRom(url, allowUnsigned) }
+    fun downloadRom(url: String, allowUnsigned: Boolean): Boolean = call(0, false) { it.downloadRom(url, allowUnsigned) }
 
     fun createContainer(romId: String, name: String, screen: Library.Screen = Library.Screen.DEFAULT): Boolean =
-        call(false) { it.createContainer(romId, name, screen.width, screen.height, screen.dpi) }
+        call(0, false) { it.createContainer(romId, name, screen.width, screen.height, screen.dpi) }
 
-    fun deleteContainer(id: String): Boolean = call(false) { it.deleteContainer(id) }
+    fun deleteContainer(id: String): Boolean = call(0, false) { it.deleteContainer(id) }
 
-    fun deleteRom(id: String): Boolean = call(false) { it.deleteRom(id) }
+    fun deleteRom(id: String): Boolean = call(0, false) { it.deleteRom(id) }
 }

@@ -42,9 +42,9 @@ class HomeScreenTest {
 
     private val actions = object : HomeActions {
         override fun start(containerId: String) { calls += "start $containerId" }
-        override fun stop() { calls += "stop" }
-        override fun open() { calls += "open" }
-        override fun installApp() { calls += "installApp" }
+        override fun stop(containerId: String) { calls += "stop $containerId" }
+        override fun open(containerId: String) { calls += "open $containerId" }
+        override fun installApp(containerId: String) { calls += "installApp $containerId" }
         override fun create(romId: String, name: String, screen: Library.Screen) {
             calls += "create $romId $name ${screen.arg}"
         }
@@ -171,24 +171,43 @@ class HomeScreenTest {
     }
 
     @Test
-    fun aRunningPhoneOffersOpenAndStopAndBlocksTheOthers() {
+    fun aRunningPhoneOffersOpenAndStopAndOthersStillStart() {
         val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
-        show(HomeState(containers, emptyMap(), roms, status = running))
-        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-main"))).assertIsNotEnabled()
+        show(HomeState(containers, emptyMap(), roms, statuses = listOf(running, VmStateMachine.Status())))
         rule.onNode(hasText("Open") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
         rule.onNodeWithTag("menu-work").performClick()
         // A running phone cannot be deleted.
         rule.onNodeWithText("Delete").assertDoesNotExist()
         rule.onNodeWithText("Install app…").performClick()
         rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
-        assertEquals(listOf("open", "installApp", "stop"), calls)
+        // Several phones run at once (card P5).
+        rule.onNode(hasText("Start") and hasAnyAncestor(hasTestTag("container-main"))).performClick()
+        assertEquals(listOf("open work", "installApp work", "stop work", "start main"), calls)
+    }
+
+    @Test
+    fun twoRunningPhonesEachHaveTheirOwnButtons() {
+        val work = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
+        val main = VmStateMachine.Status(VmState.STARTING, "main", false, null, 720, 1280)
+        // A failed start shows on its own card; the slot it ran in is free again.
+        val failed = VmStateMachine.Status(VmState.STOPPED, "other", error = "It broke.")
+        val all = containers + Library.Container("other", "Other phone", null, 3)
+        show(HomeState(all, emptyMap(), roms, statuses = listOf(main, work, failed)))
+        rule.onNodeWithTag("group-Running").assertExists()
+        rule.onNode(hasText("Starting…") and hasAnyAncestor(hasTestTag("container-main"))).assertExists()
+        rule.onNode(hasText("Running") and hasAnyAncestor(hasTestTag("container-work"))).assertExists()
+        rule.onNodeWithTag("container-other-error").assertExists()
+        rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-main"))).performClick()
+        rule.onNode(hasText("Open") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        rule.onNode(hasText("Stop") and hasAnyAncestor(hasTestTag("container-work"))).performClick()
+        assertEquals(listOf("stop main", "open work", "stop work"), calls)
     }
 
     @Test
     fun cardsShowTheLiveScreenOrTheLastOne() {
         val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
         val stopped = VmStateMachine.Status(VmState.STOPPED, "work", true, null, 720, 1280)
-        var state by mutableStateOf(HomeState(containers, emptyMap(), roms, status = running, lastScreens = setOf("work")))
+        var state by mutableStateOf(HomeState(containers, emptyMap(), roms, statuses = listOf(running), lastScreens = setOf("work")))
         rule.setContent {
             MaterialTheme {
                 HomeScreen(
@@ -202,7 +221,7 @@ class HomeScreenTest {
         rule.onNodeWithTag("preview").assertExists()
         rule.onNodeWithTag("last-work").assertDoesNotExist()
         // Stopped: the last one.
-        state = state.copy(status = stopped)
+        state = state.copy(statuses = listOf(stopped))
         rule.onNodeWithTag("preview").assertDoesNotExist()
         rule.onNodeWithTag("last-work").assertExists()
         // Never seen: neither.
@@ -349,7 +368,7 @@ class HomeScreenTest {
         rule.setContent {
             MaterialTheme {
                 HomeScreen(
-                    HomeState(containers, emptyMap(), roms, status = running),
+                    HomeState(containers, emptyMap(), roms, statuses = listOf(running)),
                     actions,
                     // A dialog, as the real one, in its own window.
                     stats = { c, dismiss ->

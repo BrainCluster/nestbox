@@ -22,8 +22,8 @@ class VmJobs(
     private val context: Context,
     /** Called on every change, from the job's thread. */
     private val publish: (JobStatus) -> Unit,
-    /** The container that is running, which must not be deleted. */
-    private val running: () -> String?,
+    /** True while a virtual phone runs, so that it is not deleted ([ContainerLock]). */
+    private val inUse: (String) -> Boolean = { ContainerLock.inUse(context, it) },
 ) {
     companion object {
         const val NONE = 0
@@ -199,11 +199,21 @@ class VmJobs(
 
     fun deleteContainer(id: String): Boolean {
         if (!Regex("[a-z0-9][a-z0-9-]{0,31}").matches(id)) return false
-        if (running() == id) return false
+        if (inUse(id)) return false
         val dir = File(Library.containersDir(filesDir), id)
         if (!dir.isDirectory) return false
         val name = Library.containers(filesDir).firstOrNull { it.id == id }?.name ?: id
-        return launch(DELETE_CONTAINER, id) { delete(dir, "Deleted $name.") }
+        // Held while it is deleted: no slot starts it meanwhile.
+        if (!ContainerLock.acquire(context, id)) return false
+        val started = launch(DELETE_CONTAINER, id) {
+            try {
+                delete(dir, "Deleted $name.")
+            } finally {
+                ContainerLock.release(id)
+            }
+        }
+        if (!started) ContainerLock.release(id)
+        return started
     }
 
     fun deleteRom(id: String): Boolean {

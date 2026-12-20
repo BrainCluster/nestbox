@@ -266,7 +266,7 @@ object GuestCrashes {
         val text = details(c.kind, label, api, c.missing, hint)
         Handler(Looper.getMainLooper()).post {
             Toast.makeText(context, toast, Toast.LENGTH_LONG).show()
-            notify(context, c.packageName, "$label closed", text)
+            notify(context, containerId, c.packageName, "$label closed", text)
         }
     }
 
@@ -287,9 +287,9 @@ object GuestCrashes {
 
     private const val CHANNEL = "nb-vm"
 
-    private fun notify(context: Context, pkg: String, title: String, text: String) {
+    private fun notify(context: Context, containerId: String, pkg: String, title: String, text: String) {
         val open = PendingIntent.getActivity(
-            context, 0, Intent(context, DisplayActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            context, 0, DisplayActivity.intent(context, containerId), PendingIntent.FLAG_IMMUTABLE,
         )
         val n = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_error)
@@ -299,6 +299,6 @@ object GuestCrashes {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(1000 + (pkg.hashCode() and 0xfff), n)
+        context.getSystemService(NotificationManager::class.java).notify(1000 + ("$containerId/$pkg".hashCode() and 0xfff), n)
     }
 }

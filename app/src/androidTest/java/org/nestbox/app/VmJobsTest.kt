@@ -34,13 +34,13 @@ class VmJobsTest {
         throw AssertionError("job still running after $seconds s: ${VmClient.job.value}")
     }
 
-    private fun awaitState(state: Int, seconds: Long) {
+    private fun awaitState(id: String, state: Int, seconds: Long) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         while (System.nanoTime() < deadline) {
-            if (VmClient.status.value.state == state) return
+            if (VmClient.statusOf(id).state == state) return
             Thread.sleep(200)
         }
-        throw AssertionError("not ${VmState.name(state)} after $seconds s: ${VmClient.status.value}")
+        throw AssertionError("$id not ${VmState.name(state)} after $seconds s: ${VmClient.slots.value}")
     }
 
     @Test
@@ -53,10 +53,6 @@ class VmJobsTest {
             VmClient.withService(app, 10_000) { ready.countDown() }
         }
         assertTrue(ready.await(15, TimeUnit.SECONDS))
-        if (VmClient.refresh().state != VmState.STOPPED) {
-            VmClient.stop()
-            awaitState(VmState.STOPPED, 30)
-        }
         val before = Library.containers(app.filesDir).map { it.id }.toSet()
 
         assertTrue(VmClient.createContainer(rom!!.id, "Jobs test"))
@@ -73,11 +69,11 @@ class VmJobsTest {
         assertEquals(romJson.readText(), File(dir, "rom.json").readText())
 
         // It boots, with the shared folder linked in.
-        assertTrue(VmClient.start(c.id))
-        awaitState(VmState.RUNNING, 300)
+        assertEquals(VmClient.Start.STARTED, VmClient.start(c.id))
+        awaitState(c.id, VmState.RUNNING, 300)
         assertFalse("a running phone is not deleted", VmClient.deleteContainer(c.id))
-        VmClient.stop()
-        awaitState(VmState.STOPPED, 30)
+        VmClient.stop(c.id)
+        awaitState(c.id, VmState.STOPPED, 30)
         // The kernel command line came from the ROM's boot properties: the
         // same as before E0 for an Android 7.1 emulator profile.
         val words = File(dir, "cmdline").readText().split(Regex("\\s+")).filter { it.isNotEmpty() }

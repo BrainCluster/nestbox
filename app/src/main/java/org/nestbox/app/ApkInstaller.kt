@@ -20,13 +20,18 @@ object ApkInstaller {
     private const val GUEST_TMP = "/data/local/tmp"
 
     /** Blocks for as long as the installation takes: call it off the main thread. */
-    fun install(context: Context, uri: Uri): Outcome =
-        tryInstall(context, uri).also {
+    fun install(context: Context, uri: Uri, containerId: String? = null): Outcome =
+        tryInstall(context, uri, containerId).also {
             if (it is Outcome.Failed) Log.i(Vm.TAG, "install failed: " + it.reason.replace("\n\n", " "))
         }
 
-    private fun tryInstall(context: Context, uri: Uri): Outcome {
-        val id = Vm.runningContainer(context) ?: return Outcome.Failed("No virtual phone is running. Start one first.")
+    /** Into [containerId], or the first virtual phone that runs. */
+    private fun tryInstall(context: Context, uri: Uri, containerId: String?): Outcome {
+        val id = containerId?.takeIf { Vm.isRunning(context, it) } ?: if (containerId != null) {
+            return Outcome.Failed("The virtual phone is not running. Start it first.")
+        } else {
+            Vm.runningContainer(context) ?: return Outcome.Failed("No virtual phone is running. Start one first.")
+        }
         val tmpDir = File(Vm.containerDir(context, id), "root$GUEST_TMP")
         if (!tmpDir.isDirectory && !tmpDir.mkdirs()) return Outcome.Failed("The file could not be put into the virtual phone.")
         val name = "nestbox-install-${System.currentTimeMillis()}.apk"

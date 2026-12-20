@@ -38,13 +38,17 @@
 
         <!-- The guest's screen. Its size and orientation changes are handled
              by redrawing, so the activity (and the guest's touch state) is
-             not torn down for them. -->
+             not torn down for them. One task per virtual phone (card P5),
+             found again by the phone in the intent's data; its own
+             affinity, so that the home screen never opens inside it. -->
         <activity
             android:name=".DisplayActivity"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|density|uiMode"
             android:exported="false"
-            android:launchMode="singleTask" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity="${applicationId}.phone" />
 
         <!-- The phone check (card K6, docs/specs/onboarding.md). -->
         <activity
@@ -90,12 +94,31 @@
             </intent-filter>
         </activity>
 
-        <!-- Runs the guest system for as long as the user keeps it started,
-             in its own process (docs/specs/host-ipc.md). -->
+        <!-- Run a guest system each for as long as the user keeps it started,
+             each in its own process (docs/specs/host-ipc.md): one slot per
+             virtual phone that runs at the same time (VmSlots, card P5). -->
         <service
             android:name=".VmService"
             android:exported="false"
             android:process=":vm"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a contained Android system that the user started" />
+        </service>
+        <service
+            android:name=".VmService1"
+            android:exported="false"
+            android:process=":vm1"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a contained Android system that the user started" />
+        </service>
+        <service
+            android:name=".VmService2"
+            android:exported="false"
+            android:process=":vm2"
             android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

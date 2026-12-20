@@ -647,13 +647,20 @@ def has_root() -> bool:
     return _has_root
 
 
+# The slots' services (VmSlots, card P5): a virtual phone runs in any of them.
+VM_SLOTS = [VM_SERVICE, f"{BASE_PKG}.VmService1", f"{BASE_PKG}.VmService2"]
+
+
 def vm_service(pkg: str, action: str, check=True) -> None:
-    """Sends START or STOP to the app's VmService. It is not exported: with
-    root directly, otherwise through the debug build's test runner activity,
-    which passes it on (phones without root)."""
+    """Sends START, STOP or SHOT to the app's VmService. It is not exported:
+    with root directly, otherwise through the debug build's test runner
+    activity, which passes it on (phones without root). START goes to slot
+    0; STOP and SHOT to every slot, and only the one running the container
+    acts on them."""
     if has_root():
-        root(f"am start-foreground-service -n {pkg}/{VM_SERVICE} -a {BASE_PKG}.{action} "
-             f"--es container {CONTAINER_ID}", check=check)
+        for service in (VM_SLOTS[:1] if action == "START" else VM_SLOTS):
+            root(f"am start-foreground-service -n {pkg}/{service} -a {BASE_PKG}.{action} "
+                 f"--es container {CONTAINER_ID}", check=check)
     else:
         sh(f"am start -W -n {pkg}/{BASE_PKG}.TestRunnerActivity --es vm {action} "
            f"--es container {CONTAINER_ID}", check=check)

@@ -24,13 +24,14 @@ import java.io.File
 import kotlin.concurrent.thread
 
 /**
- * The `:vm` process's service (docs/specs/host-ipc.md): runs one container's
+ * A slot's service (docs/specs/host-ipc.md, [VmSlots]): runs one container's
  * supervisor (`libnb_run.so run --boot`) as a child process and everything
- * that lives as long as the guest (renderer, audio, clipboard). The UI binds
- * it through [IVmService]; the notification and the PC-side driver use the
- * intents in [ACTION_START] and [ACTION_STOP].
+ * that lives as long as the guest (renderer, audio, clipboard), in a
+ * process of its own. The UI binds every slot through [IVmService]; the
+ * notification and the PC-side driver use the intents in [ACTION_START]
+ * and [ACTION_STOP]. Slot 0 also runs the jobs ([VmJobs]).
  */
-class VmService : Service() {
+open class VmService : Service() {
     companion object {
         const val ACTION_START = "org.nestbox.app.START"
         const val ACTION_STOP = "org.nestbox.app.STOP"
@@ -41,7 +42,11 @@ class VmService : Service() {
         /** Internal: a job (VmJobs) started; go to the foreground for it. */
         private const val ACTION_JOB = "org.nestbox.app.JOB"
 
-        /** String, default [Vm.DEFAULT_CONTAINER]: the container to start. */
+        /**
+         * String, default [Vm.DEFAULT_CONTAINER]: the container to start. With
+         * STOP and SHOT, the container they are for: a slot running another
+         * one ignores them ([VmSlots.sendToAll]).
+         */
         const val EXTRA_CONTAINER = "container"
 
         /** Boolean, default true: render the guest with the phone's GPU. */
@@ -63,6 +68,16 @@ class VmService : Service() {
         }
     }
 
+    /** Which slot this is ([VmSlots]). */
+    open val slot: Int get() = 0
+
+    /** Its notification: one per slot. */
+    private val notificationId get() = NOTIFICATION + slot
+
+    /** The running phone's name, for the notification. */
+    @Volatile
+    private var guestName: String? = null
+
     private val lock = Any()
     private val machine = VmStateMachine()
     private var process: Process? = null
@@ -79,9 +94,7 @@ class VmService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        jobs = VmJobs(this, ::publishJob) {
-            synchronized(lock) { machine.status.takeIf { it.state != VmState.STOPPED }?.containerId }
-        }
+        jobs = VmJobs(this, ::publishJob)
     }
 
     /** A job changed: tell every UI, update the notification. Any thread. */
@@ -98,18 +111,18 @@ class VmService : Service() {
         }
         main.post {
             if (jobs.busy) {
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+                getSystemService(NotificationManager::class.java).notify(notificationId, notification())
             } else if (synchronized(lock) { machine.status.state } == VmState.STOPPED) {
                 finish()
             } else {
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+                getSystemService(NotificationManager::class.java).notify(notificationId, notification())
             }
         }
     }
 
     /** Keeps the process in the foreground while a job just started runs. */
     private fun jobStarted(started: Boolean): Boolean {
-        if (started) startForegroundService(Intent(this, VmService::class.java).setAction(ACTION_JOB))
+        if (started) startForegroundService(Intent(this, javaClass).setAction(ACTION_JOB))
         return started
     }
 
@@ -126,13 +139,21 @@ class VmService : Service() {
             if (!Vm.isInstalled(this@VmService, containerId)) return false
             val screen = Library.screen(Vm.containerDir(this@VmService, containerId))
             synchronized(lock) {
-                if (!machine.start(containerId, gpu, screen.width, screen.height)) return false
+                if (machine.status.state != VmState.STOPPED) return false
+                // Not if another slot runs it, or it is being deleted.
+                if (!ContainerLock.acquire(this@VmService, containerId)) return false
+                if (!machine.start(containerId, gpu, screen.width, screen.height)) {
+                    ContainerLock.release(containerId)
+                    return false
+                }
             }
+            guestName = nameOf(containerId)
             publish()
             // Makes the service a started foreground service that outlives
             // the binding; onStartCommand launches the supervisor.
             startForegroundService(
-                Intent(this@VmService, VmService::class.java).setAction(ACTION_START)
+                // this@VmService's class: inside the binder, javaClass is the binder's.
+                Intent(this@VmService, this@VmService.javaClass).setAction(ACTION_START)
                     .putExtra(EXTRA_CONTAINER, containerId).putExtra(EXTRA_GPU, gpu)
                     .putExtra(EXTRA_FROM_BINDER, true),
             )
@@ -178,17 +199,18 @@ class VmService : Service() {
             ClipSync.offerText(text)
         }
 
+        // Jobs run in slot 0 only: one at a time.
         override fun importRom(pkg: ParcelFileDescriptor, size: Long, allowUnsigned: Boolean) =
-            jobStarted(jobs.importRom(pkg, allowUnsigned))
+            slot == 0 && jobStarted(jobs.importRom(pkg, allowUnsigned))
 
-        override fun downloadRom(url: String, allowUnsigned: Boolean) = jobStarted(jobs.downloadRom(url, allowUnsigned))
+        override fun downloadRom(url: String, allowUnsigned: Boolean) = slot == 0 && jobStarted(jobs.downloadRom(url, allowUnsigned))
 
         override fun createContainer(romId: String, name: String, width: Int, height: Int, dpi: Int) =
-            jobStarted(jobs.createContainer(romId, name, Library.Screen(width, height, dpi)))
+            slot == 0 && jobStarted(jobs.createContainer(romId, name, Library.Screen(width, height, dpi)))
 
-        override fun deleteContainer(containerId: String) = jobStarted(jobs.deleteContainer(containerId))
+        override fun deleteContainer(containerId: String) = slot == 0 && jobStarted(jobs.deleteContainer(containerId))
 
-        override fun deleteRom(romId: String) = jobStarted(jobs.deleteRom(romId))
+        override fun deleteRom(romId: String) = slot == 0 && jobStarted(jobs.deleteRom(romId))
 
         override fun job(): JobStatus = jobs.status()
     }
@@ -202,6 +224,14 @@ class VmService : Service() {
         // having called startForeground gets the whole app process killed.
         goForeground()
         if (intent?.action == ACTION_JOB) {
+            if (!jobs.busy && synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
+            return START_NOT_STICKY
+        }
+        // STOP and SHOT for a container another slot runs (VmSlots.sendToAll).
+        val forOther = intent?.getStringExtra(EXTRA_CONTAINER)?.let { want ->
+            synchronized(lock) { machine.status.let { it.state == VmState.STOPPED || it.containerId != want } }
+        } ?: false
+        if ((intent?.action == ACTION_STOP || intent?.action == ACTION_SHOT) && forOther) {
             if (!jobs.busy && synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
             return START_NOT_STICKY
         }
@@ -231,9 +261,14 @@ class VmService : Service() {
                 if (!Vm.isInstalled(this, id)) {
                     Log.e(Vm.TAG, "no container $id")
                     false
+                } else if (!ContainerLock.acquire(this, id)) {
+                    Log.e(Vm.TAG, "container $id is running in another slot, or being deleted")
+                    false
                 } else {
                     val screen = Library.screen(Vm.containerDir(this, id))
-                    machine.start(id, gpu, screen.width, screen.height)
+                    machine.start(id, gpu, screen.width, screen.height).also {
+                        if (it) guestName = nameOf(id) else ContainerLock.release(id)
+                    }
                 }
             } else {
                 machine.status.state == VmState.STARTING && process == null
@@ -252,12 +287,12 @@ class VmService : Service() {
 
     private fun notification(): Notification {
         val s = synchronized(lock) { machine.status }
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, DisplayActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, VmService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
-        )
+        val running = s.containerId?.takeIf { s.state != VmState.STOPPED }
+        val update = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = running?.let { PendingIntent.getActivity(this, 10 * slot, DisplayActivity.intent(this, it), update) }
+        val stopIntent = Intent(this, javaClass).setAction(ACTION_STOP)
+        running?.let { stopIntent.putExtra(EXTRA_CONTAINER, it) }
+        val stop = PendingIntent.getService(this, 10 * slot + 1, stopIntent, update)
         val j = if (::jobs.isInitialized) jobs.status() else JobStatus()
         val jobTitle = if (j.state == VmJobs.RUNNING) {
             when (j.kind) {
@@ -270,21 +305,22 @@ class VmService : Service() {
         } else {
             null
         }
+        val phone = guestName ?: s.containerId ?: "The virtual phone"
         val title = when (s.state) {
-            VmState.STARTING -> "Guest system is starting"
-            VmState.RUNNING -> "Guest system is running"
-            VmState.STOPPING -> "Guest system is stopping"
-            else -> jobTitle ?: "Guest system"
+            VmState.STARTING -> "$phone is starting"
+            VmState.RUNNING -> "$phone is running"
+            VmState.STOPPING -> "$phone is stopping"
+            else -> jobTitle ?: "Nestbox"
         }
         val home = PendingIntent.getActivity(
-            this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            this, 10 * slot + 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val b = Notification.Builder(this, CHANNEL)
             .setContentTitle(title)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentIntent(if (s.state == VmState.STOPPED) home else open)
+            .setContentIntent(open ?: home)
             .setOngoing(true)
-        s.containerId?.takeIf { s.state != VmState.STOPPED }?.let { b.setContentText(it) }
+        if (running != null) b.setContentText("Virtual phone")
         if (jobTitle != null) {
             if (s.state != VmState.STOPPED) b.setSubText(jobTitle)
             if (j.total > 0) {
@@ -311,9 +347,9 @@ class VmService : Service() {
         try {
             when {
                 Build.VERSION.SDK_INT >= 34 ->
-                    startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic)
-                mic != 0 -> startForeground(NOTIFICATION, notification(), mic)
-                else -> startForeground(NOTIFICATION, notification())
+                    startForeground(notificationId, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic)
+                mic != 0 -> startForeground(notificationId, notification(), mic)
+                else -> startForeground(notificationId, notification())
             }
         } catch (e: Exception) {
             if (mic == 0) throw e
@@ -331,7 +367,7 @@ class VmService : Service() {
     /** Sends the status to every UI and the notification. */
     private fun publish() {
         val s = synchronized(lock) { machine.status }
-        Log.i(Vm.TAG, "guest ${s.containerId}: ${VmState.name(s.state)}${s.error?.let { " ($it)" } ?: ""}")
+        Log.i(Vm.TAG, "guest ${s.containerId} (slot $slot): ${VmState.name(s.state)}${s.error?.let { " ($it)" } ?: ""}")
         val p = toParcel(s)
         synchronized(callbacks) {
             val n = callbacks.beginBroadcast()
@@ -344,7 +380,7 @@ class VmService : Service() {
             callbacks.finishBroadcast()
         }
         if (s.state != VmState.STOPPED) {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+            getSystemService(NotificationManager::class.java).notify(notificationId, notification())
         }
     }
 
@@ -363,6 +399,7 @@ class VmService : Service() {
                     "This virtual phone's system needs 32-bit support, which this phone does not have.",
                 )
             }
+            ContainerLock.release(id)
             publish()
             finish()
             return
@@ -427,6 +464,7 @@ class VmService : Service() {
             Log.e(Vm.TAG, "cannot start the supervisor", e)
             BatterySync.disconnect(this)
             synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
+            ContainerLock.release(id)
             publish()
             finish()
             return
@@ -446,7 +484,7 @@ class VmService : Service() {
         thread(name = "nb-vm-boot") { watchBoot(p, id) }
         thread(name = "nb-vm-wait") {
             val code = p.waitFor()
-            Log.i(Vm.TAG, "supervisor exited with $code")
+            Log.i(Vm.TAG, "supervisor (slot $slot) exited with $code")
             main.post { onExited(p, code) }
         }
     }
@@ -478,12 +516,14 @@ class VmService : Service() {
     }
 
     private fun onExited(p: Process, code: Int) {
-        synchronized(lock) {
+        val id = synchronized(lock) {
             if (process !== p) return
             process = null
             machine.exited(code)
+            machine.status.containerId
         }
         disconnectAll()
+        id?.let { ContainerLock.release(it) }
         publish()
         finish()
     }
@@ -508,7 +548,11 @@ class VmService : Service() {
         }
         if (p == null) {
             // Stopped before the supervisor was launched.
-            synchronized(lock) { machine.exited(0) }
+            val id = synchronized(lock) {
+                machine.exited(0)
+                machine.status.containerId
+            }
+            id?.let { ContainerLock.release(it) }
             publish()
             finish()
             return
@@ -534,11 +578,19 @@ class VmService : Service() {
         stopSelf(lastStartId)
     }
 
+    /** A container's name as the user gave it. */
+    private fun nameOf(id: String): String? = try {
+        Library.containers(filesDir).firstOrNull { it.id == id }?.name
+    } catch (_: Exception) {
+        null
+    }
+
     override fun onDestroy() {
         // The service only goes away while nothing runs, or with the whole
         // process, whose death stops the supervisor anyway.
         synchronized(lock) { process }?.destroy()
         disconnectAll()
+        synchronized(lock) { machine.status.containerId }?.let { ContainerLock.release(it) }
         callbacks.kill()
         super.onDestroy()
     }

@@ -75,15 +75,21 @@ class TestRunnerActivity : Activity() {
                 "SHOT" -> VmService.ACTION_SHOT
                 else -> null
             }
-            if (action != null) {
+            // The virtual phone (default: main), as nb.py's NB_CONTAINER.
+            val container = intent.getStringExtra(VmService.EXTRA_CONTAINER)
+            if (action == VmService.ACTION_START) {
+                // Slot 0; with the phone already running elsewhere it refuses.
                 val start = Intent(this, VmService::class.java).setAction(action)
-                // The virtual phone (default: main), as nb.py's NB_CONTAINER.
-                intent.getStringExtra(VmService.EXTRA_CONTAINER)?.let { start.putExtra(VmService.EXTRA_CONTAINER, it) }
+                container?.let { c -> start.putExtra(VmService.EXTRA_CONTAINER, c) }
                 startForegroundService(start)
+            } else if (action != null) {
+                // To the slot that runs it (card P5).
+                VmSlots.sendToAll(this, action, container ?: Vm.DEFAULT_CONTAINER)
             }
             // The guest's screen, also not exported.
             if (it == "DISPLAY") {
-                startActivity(Intent(this, DisplayActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val display = container?.let { c -> DisplayActivity.intent(this, c) } ?: Intent(this, DisplayActivity::class.java)
+                startActivity(display.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             finish()
             return

@@ -97,6 +97,9 @@ object Vm {
      * The container whose supervisor answers, if any. Blocking socket
      * probes: call it off the main thread.
      */
-    fun runningContainer(context: Context): String? =
-        Library.containers(context.filesDir).map { it.id }.firstOrNull { isRunning(context, it) }
+    fun runningContainer(context: Context): String? = runningContainers(context).firstOrNull()?.id
+
+    /** Every container whose supervisor answers (card P5); blocking, as [runningContainer]. */
+    fun runningContainers(context: Context): List<Library.Container> =
+        Library.containers(context.filesDir).filter { isRunning(context, it.id) }
 }

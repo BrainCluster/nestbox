@@ -203,7 +203,7 @@ private class PreviewSurface(
         if (status.gpu) {
             // The renderer turns the frame clockwise; the guest's rotation
             // turns it counterclockwise (as DisplayActivity).
-            token = VmClient.attachSurface(s, width, height, (360 - 90 * rotation) % 360)
+            token = VmClient.attachSurface(id, s, width, height, (360 - 90 * rotation) % 360)
         } else {
             val l = try {
                 GuestLink.connect(Vm.hostSocket(context, id))
@@ -220,7 +220,7 @@ private class PreviewSurface(
     }
 
     private fun hide() {
-        if (token != 0) VmClient.detachSurface(token)
+        if (token != 0) VmClient.detachSurface(id, token)
         token = 0
         presenter?.stop()
         presenter = null

@@ -85,11 +85,13 @@ data class HomeState(
     /** Bytes each container takes, by id, once counted. */
     val sizes: Map<String, Long> = emptyMap(),
     val roms: List<Library.Rom> = emptyList(),
-    val status: VmStateMachine.Status = VmStateMachine.Status(),
+    /** Each slot's guest ([VmClient.slots]): the phones that run (card P5). */
+    val statuses: List<VmStateMachine.Status> = emptyList(),
     val job: VmClient.Job = VmClient.Job(),
     /** The job's end message has been read. */
     val jobDismissed: Boolean = false,
-    val installStatus: String? = null,
+    /** The last install from the home screen: the phone, and how it went. */
+    val installStatus: Pair<String, String>? = null,
     /** The phone check found a problem (card K6): what it is. */
     val checkProblem: String? = null,
     /** This phone's screen, if a guest can have it (card K8): the recommended one. */
@@ -111,14 +113,20 @@ data class HomeState(
 
     /** They start, but their 32-bit code runs translated (slower). */
     val translates32: Boolean get() = !host32Bit && canTranslate32
+
+    /** [id]'s status ([VmClient.statusOf]). */
+    fun statusOf(id: String): VmStateMachine.Status = VmStateMachine.statusOf(statuses, id)
+
+    /** The phones that run (starting and stopping too). */
+    val running: Set<String> get() = statuses.filter { it.state != VmState.STOPPED }.mapNotNull { it.containerId }.toSet()
 }
 
 /** What the home screen asks for; the activity does it. */
 interface HomeActions {
     fun start(containerId: String)
-    fun stop()
-    fun open()
-    fun installApp()
+    fun stop(containerId: String)
+    fun open(containerId: String)
+    fun installApp(containerId: String)
     fun create(romId: String, name: String, screen: Library.Screen)
     fun delete(containerId: String)
     fun importFile()
@@ -152,9 +160,9 @@ fun formatBytes(b: Long): String = when {
  * menu, and two tabs, the virtual phones and the systems (ROMs) they are
  * made from.
  *
- * [preview]: the running guest's screen on its card (GuestPreview);
- * [lastScreen]: a stopped one's screen when last seen, by container id
- * (LastScreenImage); [stats]: the running one's stats (VmStatsDialog).
+ * [preview]: a running guest's screen on its card, by container id
+ * (GuestPreview); [lastScreen]: a stopped one's screen when last seen
+ * (LastScreenImage); [stats]: a running one's stats (VmStatsDialog).
  * The activity gives them; tests leave them out.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +171,7 @@ fun HomeScreen(
     state: HomeState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
-    preview: @Composable () -> Unit = {},
+    preview: @Composable (String) -> Unit = {},
     lastScreen: @Composable (String) -> Unit = {},
     stats: @Composable (Library.Container, onDismiss: () -> Unit) -> Unit = { _, _ -> },
 ) {
@@ -273,7 +281,7 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit)
     }
 }
 
-/** What both tabs show first: a phone-check problem, the running job, a failed start. */
+/** What both tabs show first: a phone-check problem, the running job. */
 private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
     state.checkProblem?.let { problem ->
         item(key = "check-problem") {
@@ -299,12 +307,6 @@ private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
     val j = state.job
     if (j.state == VmJobs.RUNNING || (j.state in listOf(VmJobs.DONE, VmJobs.FAILED) && !state.jobDismissed && j.message != null)) {
         item(key = "job") { JobBanner(state, actions) }
-    }
-    val s = state.status
-    s.error?.takeIf { s.state == VmState.STOPPED }?.let { err ->
-        item(key = "error") {
-            Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
     }
 }
 
@@ -360,18 +362,21 @@ private fun PhonesTab(
     state: HomeState,
     actions: HomeActions,
     modifier: Modifier,
-    preview: @Composable () -> Unit,
+    preview: @Composable (String) -> Unit,
     lastScreen: @Composable (String) -> Unit,
     stats: @Composable (Library.Container, () -> Unit) -> Unit,
     onGetSystem: () -> Unit,
 ) {
-    val s = state.status
-    // The running one (starting and stopping too) first, under its own heading.
-    val running = s.containerId.takeIf { s.state != VmState.STOPPED }
+    // The running ones (starting and stopping too) first, under their own heading.
+    val running = state.running
     var statsFor by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
-    // A phone that starts moves to the top: follow it there.
-    LaunchedEffect(running) { if (running != null) list.animateScrollToItem(0) }
+    // A phone that starts moves up to the others that run: follow it there.
+    var before by remember { mutableStateOf(running) }
+    LaunchedEffect(running) {
+        if ((running - before).isNotEmpty()) list.animateScrollToItem(0)
+        before = running
+    }
     LazyColumn(
         modifier.testTag("phones"),
         state = list,
@@ -382,7 +387,7 @@ private fun PhonesTab(
         if (state.containers.isEmpty()) {
             item(key = "empty") { NoPhones(state.roms.isEmpty(), onGetSystem) }
         }
-        val (on, off) = state.containers.partition { it.id == running }
+        val (on, off) = state.containers.partition { it.id in running }
         if (on.isNotEmpty()) {
             item(key = "running-title") { GroupTitle("Running") }
             items(on, key = { it.id }) { c -> PhoneCard(c, state, actions, preview, lastScreen, onStats = { statsFor = c.id }) }
@@ -391,8 +396,8 @@ private fun PhonesTab(
         items(off, key = { it.id }) { c -> PhoneCard(c, state, actions, preview, lastScreen, onStats = {}) }
     }
     // Only while it runs; closed when it stops.
-    LaunchedEffect(running) { if (running != statsFor) statsFor = null }
-    state.containers.firstOrNull { it.id == statsFor && it.id == running }?.let { c -> stats(c) { statsFor = null } }
+    LaunchedEffect(running) { if (statsFor !in running) statsFor = null }
+    state.containers.firstOrNull { it.id == statsFor && it.id in running }?.let { c -> stats(c) { statsFor = null } }
 }
 
 @Composable
@@ -436,14 +441,14 @@ private fun PhoneCard(
     c: Library.Container,
     state: HomeState,
     actions: HomeActions,
-    preview: @Composable () -> Unit,
+    preview: @Composable (String) -> Unit,
     lastScreen: @Composable (String) -> Unit,
     onStats: () -> Unit,
 ) {
-    val s = state.status
+    val s = state.statusOf(c.id)
     val busy = state.job.state == VmJobs.RUNNING
-    val mine = s.containerId == c.id && s.state != VmState.STOPPED
-    val other = s.state != VmState.STOPPED && !mine
+    // It runs (or starts, or stops).
+    val mine = s.state != VmState.STOPPED
     val live = mine && s.state == VmState.RUNNING
     val cannotRun = c.needs32Bit && !state.canRun32
     var deleting by remember { mutableStateOf(false) }
@@ -467,7 +472,7 @@ private fun PhoneCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    live -> preview()
+                    live -> preview(c.id)
                     !mine && c.id in state.lastScreens -> lastScreen(c.id)
                     else -> ScreenPlaceholder(c.androidApi, mine)
                 }
@@ -492,6 +497,15 @@ private fun PhoneCard(
                     color = subtle,
                     modifier = Modifier.testTag("container-${c.id}-details"),
                 )
+                // Why its last start failed.
+                s.error?.takeIf { !mine }?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("container-${c.id}-error"),
+                    )
+                }
                 if (cannotRun) {
                     Text(
                         "Its system needs 32-bit support, which this phone does not have: it cannot start.",
@@ -509,8 +523,8 @@ private fun PhoneCard(
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (mine) {
-                        Button(onClick = actions::open, enabled = live) { Text("Open") }
-                        OutlinedButton(onClick = actions::stop, enabled = s.state != VmState.STOPPING) {
+                        Button(onClick = { actions.open(c.id) }, enabled = live) { Text("Open") }
+                        OutlinedButton(onClick = { actions.stop(c.id) }, enabled = s.state != VmState.STOPPING) {
                             Icon(NbIcons.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Stop")
@@ -523,7 +537,7 @@ private fun PhoneCard(
                     } else {
                         Button(
                             onClick = { actions.start(c.id) },
-                            enabled = !other && !busy && !cannotRun,
+                            enabled = !busy && !cannotRun,
                             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -532,7 +546,7 @@ private fun PhoneCard(
                         }
                     }
                 }
-                if (mine) state.installStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (mine) state.installStatus?.takeIf { it.first == c.id }?.let { Text(it.second, style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
@@ -566,7 +580,7 @@ private fun PhoneMenu(c: Library.Container, mine: Boolean, live: Boolean, busy: 
                 DropdownMenuItem(
                     text = { Text("Install app…") },
                     leadingIcon = { Icon(NbIcons.Download, contentDescription = null) },
-                    onClick = { open = false; actions.installApp() },
+                    onClick = { open = false; actions.installApp(c.id) },
                 )
             }
             DropdownMenuItem(

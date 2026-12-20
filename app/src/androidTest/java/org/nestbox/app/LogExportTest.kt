@@ -2,6 +2,7 @@ package org.nestbox.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -20,13 +21,13 @@ import java.util.zip.ZipFile
 class LogExportTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun awaitState(state: Int, seconds: Long) {
+    private fun awaitState(id: String, state: Int, seconds: Long) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         while (System.nanoTime() < deadline) {
-            if (VmClient.status.value.state == state) return
+            if (VmClient.statusOf(id).state == state) return
             Thread.sleep(200)
         }
-        throw AssertionError("not ${VmState.name(state)} after $seconds s: ${VmClient.status.value}")
+        throw AssertionError("$id not ${VmState.name(state)} after $seconds s: ${VmClient.slots.value}")
     }
 
     @Test
@@ -38,15 +39,10 @@ class LogExportTest {
             VmClient.withService(app, 10_000) { ready.countDown() }
         }
         assertTrue(ready.await(15, TimeUnit.SECONDS))
-        val s = VmClient.refresh()
-        val started = s.state == VmState.STOPPED
-        if (started) {
-            assertTrue(VmClient.start(id))
-        } else {
-            assumeTrue("another container runs", s.containerId == id)
-        }
+        val started = VmClient.refresh(id).state == VmState.STOPPED
+        if (started) assertEquals(VmClient.Start.STARTED, VmClient.start(id))
         try {
-            awaitState(VmState.RUNNING, 300)
+            awaitState(id, VmState.RUNNING, 300)
             val zip = File(app.cacheDir, "log-export-test.zip")
             val names = LogExport.write(app, id, zip.outputStream())
             ZipFile(zip).use { z ->
@@ -66,8 +62,8 @@ class LogExportTest {
             zip.delete()
         } finally {
             if (started) {
-                VmClient.stop()
-                awaitState(VmState.STOPPED, 30)
+                VmClient.stop(id)
+                awaitState(id, VmState.STOPPED, 30)
             }
         }
     }

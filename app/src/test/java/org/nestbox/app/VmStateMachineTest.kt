@@ -80,4 +80,21 @@ class VmStateMachineTest {
         m.stop()
         assertFalse(m.stop())
     }
+
+    @Test
+    fun aPhonesStatusAmongTheSlots() {
+        val work = VmStateMachine.Status(VmState.RUNNING, "work", gpu = true)
+        val failed = VmStateMachine.Status(VmState.STOPPED, "old", error = "It broke.")
+        val stopped = VmStateMachine.Status(VmState.STOPPED, "main")
+        val slots = listOf(stopped, work, failed)
+        assertEquals(work, VmStateMachine.statusOf(slots, "work"))
+        // A failed run stays until its slot runs another phone.
+        assertEquals("It broke.", VmStateMachine.statusOf(slots, "old").error)
+        // A phone that stopped normally, or never ran: stopped, no error.
+        assertEquals(VmStateMachine.Status(containerId = "main"), VmStateMachine.statusOf(slots, "main"))
+        assertEquals(VmStateMachine.Status(containerId = "new"), VmStateMachine.statusOf(slots, "new"))
+        // Running again in another slot wins over the old failure.
+        val again = VmStateMachine.Status(VmState.STARTING, "old")
+        assertEquals(again, VmStateMachine.statusOf(listOf(failed, again), "old"))
+    }
 }

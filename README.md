@@ -72,7 +72,8 @@ virtual phone:
   **Download ROM…** or **Import ROM…**; ROMs are signed, and **Check for
   updates** offers newer builds.
 - Several virtual phones, each with its own data, screen size and
-  settings, made from any installed ROM. One runs at a time.
+  settings, made from any installed ROM. Up to three run at the same
+  time, each in its own window in the phone's recent apps.
 - 32-bit Android: Android 4.4 (32-bit only) and the 32-bit side of the
   others run on 64-bit-only phones, through a translator built on
   [Dynarmic](https://github.com/dima-xd/dynarmic). Phones that still run

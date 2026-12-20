@@ -1352,7 +1352,7 @@ One sub-track per version; each follows R1–R3, R7 plus the listed specifics.
 
 ## M8 — Polish backlog (unordered)
 
-`P1` Vulkan via gfxstream · `P2` sensors and GPS through `qemud` pipe services · `P3` camera HAL bridged to Camera2 · `P4` bidirectional clipboard · `P5` multiple simultaneous containers · `P6` floating window and picture-in-picture · `P7` guest notifications mirrored to host · `P8` launcher shortcuts to guest apps · `P9` snapshots and container export/import · `P10` gamepad and mouse · `P11` 16K-page host support · `P12` translations
+`P1` Vulkan via gfxstream · `P2` sensors and GPS through `qemud` pipe services · `P3` camera HAL bridged to Camera2 · `P4` bidirectional clipboard · `P5` multiple simultaneous containers (*done 2026-12-20: up to three, one slot process each, host-ipc.md section 2*) · `P6` floating window and picture-in-picture · `P7` guest notifications mirrored to host · `P8` launcher shortcuts to guest apps · `P9` snapshots and container export/import · `P10` gamepad and mouse · `P11` 16K-page host support · `P12` translations
 
 ## M9 — Root fast mode (optional)
 

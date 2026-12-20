@@ -45,9 +45,8 @@ object ClipSync {
     @Volatile
     private var shared: String? = null
 
-    /** UI process: timestamp of the phone clip last looked at. */
-    @Volatile
-    private var seenStamp = -1L
+    /** UI process (main thread): timestamp of the phone clip last looked at, per virtual phone. */
+    private val seenStamps = HashMap<String, Long>()
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -124,15 +123,16 @@ object ClipSync {
      * UI process: the phone's clipboard text if it changed since the last
      * look, else null. Call on the main thread while an activity of the app
      * has the focus, and pass the result to the :vm process
-     * (`IVmService.offerClipboard`).
+     * (`IVmService.offerClipboard`). Per virtual phone ([phone]): one that
+     * comes to the front gets the clip the others already have (card P5).
      */
-    fun newPhoneClip(context: Context): String? {
+    fun newPhoneClip(context: Context, phone: String = ""): String? {
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return null
         val desc = cm.primaryClipDescription ?: return null
         // Reading another app's clip makes Android tell the user that
         // Nestbox read it; only read when it is new.
-        if (desc.timestamp == seenStamp) return null
-        seenStamp = desc.timestamp
+        if (desc.timestamp == seenStamps[phone]) return null
+        seenStamps[phone] = desc.timestamp
         val clip = cm.primaryClip ?: return null
         if (clip.itemCount == 0) return null
         return clip.getItemAt(0).coerceToText(context)?.toString()

@@ -35,6 +35,18 @@ class VmStateMachine {
     var status = Status()
         private set
 
+    companion object {
+        /**
+         * [containerId]'s status among the slots' (card P5): its slot's while
+         * it runs; else stopped, with the error of its last run if that
+         * failed and its slot has not run another phone since.
+         */
+        fun statusOf(slots: List<Status>, containerId: String): Status =
+            slots.firstOrNull { it.containerId == containerId && it.state != VmState.STOPPED }
+                ?: slots.firstOrNull { it.containerId == containerId && it.error != null }
+                ?: Status(containerId = containerId)
+    }
+
     /** The user asked to start [containerId]. */
     fun start(containerId: String, gpu: Boolean, width: Int, height: Int): Boolean {
         if (status.state != VmState.STOPPED) return false

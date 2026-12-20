@@ -1,8 +1,9 @@
 # SP7 — Host IPC: the app's UI and the `:vm` process
 
-Status: accepted for M5 (cards K1, K2, K3), 2026-11-26.
+Status: accepted for M5 (cards K1, K2, K3), 2026-11-26. Several phones at
+once (card P5, section 2): 2026-12-20.
 Code: `app/src/main/aidl/org/nestbox/app/ipc/`, `app/.../VmService.kt`,
-`VmClient.kt`, `VmStateMachine.kt`.
+`VmSlots.kt`, `ContainerLock.kt`, `VmClient.kt`, `VmStateMachine.kt`.
 
 Display and input between the app and the guest go through the supervisor's
 sockets, not through this interface: display-input.md, audio.md,
@@ -35,12 +36,37 @@ UI process (org.nestbox.app)            :vm process (org.nestbox.app:vm)
 The `nb-host` JNI library planned in PLAN.md section 4 is therefore not
 needed. The renderer is the only native code `:vm` loads.
 
-## 2. One running container
+## 2. Several running containers: slots
 
-A phone may hold several containers (`containers/<id>/`, SP8), but only one
-runs at a time. The renderer is one instance per process, and two guests
-would compete for memory a phone rarely has. `start` for a second
-container while one runs fails. The UI offers to stop the first.
+A phone may hold several containers (`containers/<id>/`, SP8), and up to
+three run at the same time (card P5). Each runs in a **slot**: a
+`VmService` in a process of its own, `VmService` in `:vm` (slot 0),
+`VmService1` in `:vm1`, `VmService2` in `:vm2` (`VmSlots`). The renderer,
+the sound, the clipboard link and the battery are one per process, so a
+slot is the whole of section 1's `:vm` for one guest, and the code that
+runs a guest did not change for it. Only slot 0 runs the jobs (section
+4.1); the others answer `false` to them.
+
+- **Which slot:** the UI binds every slot (`BIND_AUTO_CREATE`; an idle slot
+  is a small process with no guest and no renderer) and starts a phone in
+  the lowest stopped slot. With all three in use, `VmClient.start` answers
+  `NO_SLOT` and the home screen says to stop one first.
+- **Never twice:** a slot holds its container's lock (`ContainerLock`, an
+  `fcntl` lock on `files/locks/<id>.lock`) from `start` until the
+  supervisor has exited; `start` fails while another process holds it.
+  Deleting a container (slot 0's job) holds the same lock, so a phone is
+  not started while it is deleted, and `deleteContainer` fails while it
+  runs in any slot. The kernel lets go of the lock when a process dies.
+- **Memory:** each guest takes what it would alone; nothing checks
+  beforehand whether another one fits. If Android runs short and kills a
+  slot's process, that slot's guest ends with it (section 1).
+- **Display:** each phone has its own `DisplayActivity` in a task of its own
+  (the phone in the intent's data, `documentLaunchMode="intoExisting"`),
+  listed under the phone's name in the phone's recent apps, so the user
+  switches between phones there. Its surface goes to its own slot's
+  renderer. "Back to Nestbox" brings the home screen's task forward and
+  leaves the phone's task where it is; the task removes itself when its
+  phone stops, wherever it was stopped from.
 
 ## 3. States
 
@@ -152,7 +178,11 @@ driver (`nb.py guest boot --gpu`):
 | Action | Extras |
 |---|---|
 | `org.nestbox.app.START` | `container` (default `main`), `gpu` (default true) |
-| `org.nestbox.app.STOP` | none |
+| `org.nestbox.app.STOP` | `container`: only the slot running it stops; none: the slot's guest |
+
+Each slot posts its own notification, named after its phone, with Stop.
+The PC-side driver starts in slot 0 and sends STOP and SHOT to every slot
+(`VmSlots.sendToAll`, `nb.py`'s `VM_SLOTS`).
 
 `IVmService.start` sends the same intent to the service itself, so a start
 through the binder also makes the service a started foreground service that
@@ -160,9 +190,10 @@ outlives the binding.
 
 ## 6. Kotlin side
 
-`VmClient` (UI process) binds the service while one of its users is alive
-and exposes the status as a `StateFlow<VmStatus>`. Activities call
-`VmClient.get(context)` and observe `status`.
+`VmClient` (UI process) binds every slot while the UI process lives and
+exposes their statuses as `slots`, a `StateFlow` of one status per slot.
+Callers name a phone by its container id: `start`, `stop`, `attachSurface`,
+`offerClipboard`, `statusOf` and `slotOf` find its slot.
 
 ## 7. Tests
 
@@ -179,6 +210,11 @@ and exposes the status as a `StateFlow<VmStatus>`. Activities call
 - `VmServiceTest` (instrumentation, real guest): starts container `main`,
   waits for `RUNNING`, stops it, waits for `STOPPED`. It needs an
   installed rootfs (`nb.py guest setup`) and takes about a minute.
+- `MultiPhoneTest` (instrumentation, real guests; card P5): starts two
+  phones (argument `phones`, default `main,android-5-1-1`) in two slots,
+  checks that each runs its own system, that neither starts twice or is
+  deleted while it runs, and that the stats count each one's own
+  processes; stops one while the other keeps running.
 
 Run them with `python tools/nb.py instrument`. Never with Gradle's
 `connectedAndroidTest`: it uninstalls the app afterwards, which deletes

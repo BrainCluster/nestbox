@@ -1,7 +1,10 @@
 package org.nestbox.app
 
+import android.app.ActivityManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.provider.MediaStore
 import android.view.PixelCopy
@@ -13,6 +16,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,6 +71,11 @@ import java.io.IOException
  * guest's frame turned so that it is upright, with touches mapped back. When
  * the phone is turned and its auto-rotate is on, the guest is asked for the
  * matching rotation; its window manager decides.
+ *
+ * Each virtual phone has a display of its own, in a task of its own (card
+ * P5): the phone is in the intent's data ([intent]), and Android keeps one
+ * task per phone (`documentLaunchMode="intoExisting"`), listed under the
+ * phone's name in the phone's recent apps.
  */
 class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var surface: SurfaceView
@@ -75,6 +85,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
     private var gpuToken = 0
+
+    /** The virtual phone this display is for. */
+    private var containerId: String? = null
+
     /** The guest being shown. */
     private var shown: VmStateMachine.Status? = null
     /** Guest keys that are down. */
@@ -108,7 +122,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (uri == null) return@registerForActivityResult
         toast("Installing…")
         thread(name = "nb-install") {
-            val o = ApkInstaller.install(this, uri)
+            val o = ApkInstaller.install(this, uri, containerId)
             runOnUiThread {
                 when (o) {
                     is ApkInstaller.Outcome.Installed ->
@@ -143,23 +157,45 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
 
         override fun backToNestbox() {
-            startActivity(
-                Intent(this@DisplayActivity, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            )
-            finish()
+            // Into the home screen's own task. This phone's task stays in
+            // the recent apps, to come back to while the phone runs.
+            showHome()
         }
 
         override fun stop() {
-            VmClient.stop()
-            backToNestbox()
+            containerId?.let { VmClient.stop(it) }
+            showHome()
+            finishAndRemoveTask()
         }
+    }
+
+    private fun showHome() {
+        startActivity(
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ),
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        containerId = containerOf(intent)
         VmClient.bind(this)
+        // A phone stopped elsewhere (the home screen, its notification)
+        // takes its task out of the recent apps.
+        lifecycleScope.launch {
+            var seen = false
+            VmClient.slots.collect { slots ->
+                val id = containerId ?: return@collect
+                val state = VmStateMachine.statusOf(slots, id).state
+                if (state == VmState.STARTING || state == VmState.RUNNING) {
+                    seen = true
+                } else if (seen && state == VmState.STOPPED && !isFinishing) {
+                    finishAndRemoveTask()
+                }
+            }
+        }
 
         surface = SurfaceView(this)
         surface.holder.addCallback(this)
@@ -187,7 +223,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                             val s = shown
                             VmStatsDialog(
                                 StatsHeader(menuState.name, menuState.androidApi, menuState.screen, s?.gpu),
-                                sampler = { VmStats.sample(this@DisplayActivity) },
+                                sampler = { VmStats.sample(this@DisplayActivity, containerId?.let { VmClient.slotOf(it) } ?: 0) },
                                 onDismiss = { statsOpen = false },
                             )
                         }
@@ -250,19 +286,22 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onStart()
         VmClient.withService(this) { _ ->
             if (isFinishing || isDestroyed) return@withService
-            val s = VmClient.refresh()
-            val id = s.containerId
-            if (id == null || (s.state != VmState.STARTING && s.state != VmState.RUNNING)) {
-                Toast.makeText(this, "The guest is not running", Toast.LENGTH_SHORT).show()
-                finish()
+            // Without a phone in the intent (the test driver's DISPLAY): the
+            // first one running.
+            val id = containerId ?: VmClient.refresh().firstOrNull { it.state != VmState.STOPPED }?.containerId
+            containerId = id
+            val s = id?.let { VmClient.refresh(it) }
+            if (id == null || s == null || (s.state != VmState.STARTING && s.state != VmState.RUNNING)) {
+                Toast.makeText(this, "The virtual phone is not running", Toast.LENGTH_SHORT).show()
+                finishAndRemoveTask()
                 return@withService
             }
             try {
                 link = GuestLink.connect(Vm.hostSocket(this, id))
             } catch (e: IOException) {
                 Log.w(Vm.TAG, "no guest to show", e)
-                Toast.makeText(this, "The guest is not running", Toast.LENGTH_SHORT).show()
-                finish()
+                Toast.makeText(this, "The virtual phone is not running", Toast.LENGTH_SHORT).show()
+                finishAndRemoveTask()
                 return@withService
             }
             shown = s
@@ -320,8 +359,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
      * until then the last picture stays. Called every [ROTATION_POLL_MS].
      */
     private fun relink() {
-        val s = VmClient.refresh()
-        val id = s.containerId ?: return
+        val id = containerId ?: return
+        val s = VmClient.refresh(id)
         if (s.state != VmState.STARTING && s.state != VmState.RUNNING) return
         val l = try {
             GuestLink.connect(Vm.hostSocket(this, id))
@@ -353,7 +392,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // The renderer turns the frame clockwise; the guest's
                 // rotation turns it counterclockwise.
                 val degrees = (360 - 90 * rotation) % 360
-                gpuToken = VmClient.attachSurface(holder.surface, frame.width(), frame.height(), degrees)
+                gpuToken = VmClient.attachSurface(s.containerId ?: return, holder.surface, frame.width(), frame.height(), degrees)
                 gpuAttached = gpuToken != 0
                 if (!gpuAttached) Log.e(Vm.TAG, "the renderer did not take the display surface")
             }
@@ -442,7 +481,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         presenter?.stop()
         presenter = null
         if (gpuAttached) {
-            VmClient.detachSurface(gpuToken)
+            containerId?.let { VmClient.detachSurface(it, gpuToken) }
             gpuAttached = false
         }
     }
@@ -451,7 +490,12 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun loadMenuState(id: String) {
         thread(name = "nb-menu") {
             val c = Library.containers(filesDir).firstOrNull { it.id == id } ?: return@thread
-            runOnUiThread { menuState = DisplayMenuState(c.name, c.androidApi, c.screen) }
+            runOnUiThread {
+                menuState = DisplayMenuState(c.name, c.androidApi, c.screen)
+                // The phone's name in the recent apps.
+                @Suppress("DEPRECATION")
+                setTaskDescription(ActivityManager.TaskDescription(c.name))
+            }
         }
     }
 
@@ -517,7 +561,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** The phone's clipboard to the guest, if it changed (card X3). */
     private fun offerClip() {
-        ClipSync.newPhoneClip(this)?.let { VmClient.offerClipboard(it) }
+        val id = containerId ?: return
+        ClipSync.newPhoneClip(this, id)?.let { VmClient.offerClipboard(id, it) }
     }
     private fun onGuestTouch(e: MotionEvent) {
         val l = link ?: return
@@ -624,7 +669,15 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onPause()
     }
 
-    private companion object {
-        const val ROTATION_POLL_MS = 250L
+    companion object {
+        private const val ROTATION_POLL_MS = 250L
+        private const val SCHEME = "nestbox-phone"
+
+        /** Opens [containerId]'s display, in that phone's own task. */
+        fun intent(context: Context, containerId: String): Intent =
+            Intent(context, DisplayActivity::class.java).setData(Uri.fromParts(SCHEME, containerId, null))
+
+        private fun containerOf(intent: Intent?): String? =
+            intent?.data?.takeIf { it.scheme == SCHEME }?.schemeSpecificPart
     }
 }

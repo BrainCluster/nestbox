@@ -12,7 +12,10 @@ import java.io.File
  * A running virtual phone's numbers, from `/proc` (display-input.md
  * section 14). Every guest process runs as the app's own user and SELinux
  * domain, so the app may read theirs; its own processes (the home screen's
- * and `:vm`, which also holds the GPU renderer) are told apart by name.
+ * and the slots' `:vm` processes, which also hold the GPU renderers) are
+ * told apart by name. Several phones can run at once (card P5): a phone's
+ * processes are those under its slot's process, since its supervisor,
+ * their ancestor, is that process's child.
  * Memory is PSS (`smaps_rollup`), so pages the processes share are counted
  * once; RSS where that cannot be read.
  */
@@ -27,6 +30,7 @@ object VmStats {
         val cpuTicks: Long,
         /** When it started, in clock ticks since the phone booted. */
         val startTicks: Long,
+        val ppid: Int = 0,
     )
 
     data class Sample(
@@ -58,10 +62,10 @@ object VmStats {
     val cpus: Int by lazy { Runtime.getRuntime().availableProcessors().coerceAtLeast(1) }
 
     /** Reads it all; blocks for a few milliseconds per process: off the main thread. */
-    fun sample(context: Context): Sample {
+    fun sample(context: Context, slot: Int): Sample {
         val me = Process.myUid()
         val pkg = context.packageName
-        val guest = ArrayList<Proc>()
+        val all = ArrayList<Proc>()
         var service: Proc? = null
         for (dir in File("/proc").listFiles().orEmpty()) {
             val pid = dir.name.toIntOrNull() ?: continue
@@ -69,14 +73,29 @@ object VmStats {
             // The app's own processes by their command line: their kernel
             // names are cut short (".nestbox.app:vm").
             when {
-                cmd == "$pkg:vm" -> service = p
+                cmd == pkg + VmSlots.process(slot) -> service = p
                 cmd == pkg || cmd?.startsWith("$pkg:") == true -> {}
-                else -> guest += p
+                else -> all += p
             }
         }
+        val guest = service?.let { descendants(all, it.pid) } ?: emptyList()
         val mi = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
         return Sample(SystemClock.elapsedRealtime(), guest, service, mi.availMem / 1024, mi.totalMem / 1024)
+    }
+
+    /** The processes in [procs] under [root], at any depth. */
+    fun descendants(procs: List<Proc>, root: Int): List<Proc> {
+        val children = procs.groupBy { it.ppid }
+        val out = ArrayList<Proc>()
+        val todo = ArrayDeque(listOf(root))
+        while (todo.isNotEmpty()) {
+            for (c in children[todo.removeFirst()].orEmpty()) {
+                out += c
+                todo += c.pid
+            }
+        }
+        return out
     }
 
     /**
@@ -98,7 +117,8 @@ object VmStats {
             } catch (_: Exception) {
                 null
             } ?: kbField(status, "VmRSS") ?: 0L
-            cmd to Proc(pid, name, mem, stat?.first ?: 0L, stat?.second ?: 0L)
+            val ppid = status.lineSequence().firstOrNull { it.startsWith("PPid:") }?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+            cmd to Proc(pid, name, mem, stat?.first ?: 0L, stat?.second ?: 0L, ppid)
         }
     } catch (_: Exception) {
         null

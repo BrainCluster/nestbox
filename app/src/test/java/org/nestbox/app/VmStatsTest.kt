@@ -76,4 +76,15 @@ class VmStatsTest {
         assertEquals("12 min", formatDuration(12 * 60_000L + 5_000))
         assertEquals("2 h 5 min", formatDuration((2 * 3600 + 5 * 60) * 1000L))
     }
+
+    @Test
+    fun aPhonesProcessesAreThoseUnderItsSlot() {
+        fun p(pid: Int, ppid: Int) = VmStats.Proc(pid, "p$pid", 1, 0, 0, ppid)
+        // Slot 100's supervisor 101 with init 102 and its child 103; slot
+        // 200's supervisor 201 with init 202; 300 is the home screen.
+        val all = listOf(p(101, 100), p(102, 101), p(103, 102), p(201, 200), p(202, 201), p(301, 300))
+        assertEquals(listOf(101, 102, 103), VmStats.descendants(all, 100).map { it.pid }.sorted())
+        assertEquals(listOf(201, 202), VmStats.descendants(all, 200).map { it.pid }.sorted())
+        assertEquals(emptyList<Int>(), VmStats.descendants(all, 999).map { it.pid })
+    }
 }

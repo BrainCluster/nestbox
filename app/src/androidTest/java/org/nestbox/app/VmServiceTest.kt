@@ -24,13 +24,13 @@ import java.util.concurrent.TimeUnit
 class VmServiceTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun awaitState(state: Int, seconds: Long) {
+    private fun awaitState(id: String, state: Int, seconds: Long) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         while (System.nanoTime() < deadline) {
-            if (VmClient.status.value.state == state) return
+            if (VmClient.statusOf(id).state == state) return
             Thread.sleep(200)
         }
-        throw AssertionError("not ${VmState.name(state)} after $seconds s: ${VmClient.status.value}")
+        throw AssertionError("$id not ${VmState.name(state)} after $seconds s: ${VmClient.slots.value}")
     }
 
     /**
@@ -74,19 +74,20 @@ class VmServiceTest {
             VmClient.withService(app, 10_000) { ready.countDown() }
         }
         assertTrue(ready.await(15, TimeUnit.SECONDS))
-        if (VmClient.refresh().state != VmState.STOPPED) {
-            VmClient.stop()
-            awaitState(VmState.STOPPED, 30)
+        val id = Vm.DEFAULT_CONTAINER
+        if (VmClient.refresh(id).state != VmState.STOPPED) {
+            VmClient.stop(id)
+            awaitState(id, VmState.STOPPED, 30)
         }
 
-        assertTrue(VmClient.start(Vm.DEFAULT_CONTAINER, gpu = true))
-        assertEquals(VmState.STARTING, VmClient.refresh().state)
-        awaitState(VmState.RUNNING, 300)
+        assertEquals(VmClient.Start.STARTED, VmClient.start(id, gpu = true))
+        assertEquals(VmState.STARTING, VmClient.refresh(id).state)
+        awaitState(id, VmState.RUNNING, 300)
         assertTrue(Vm.isRunning(app))
 
-        VmClient.stop()
-        awaitState(VmState.STOPPED, 30)
-        val end = VmClient.refresh()
+        VmClient.stop(id)
+        awaitState(id, VmState.STOPPED, 30)
+        val end = VmClient.refresh(id)
         assertNull(end.error)
         assertEquals(Vm.DEFAULT_CONTAINER, end.containerId)
         // The supervisor is gone with its guest.
