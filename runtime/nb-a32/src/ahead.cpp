@@ -31,6 +31,10 @@ namespace {
 constexpr int64_t RECORD_NS = 10'000'000'000;  // what a cold start translates
 constexpr uint32_t REC_MAX = 1u << 16;          // blocks recorded per thread
 constexpr size_t FILE_MAX = 400'000;            // entries kept per app
+// A child records what it had to translate itself. A block recorded again is
+// one that zygote left out (over a limit): the count of that is the block's
+// priority, so the limits come to cut what no start needs.
+constexpr unsigned MISSES_MAX = 50;
 constexpr int64_t CHUNK_NS = 2'000'000;         // zygote's work between polls
 
 int64_t now_ns() {
@@ -85,10 +89,12 @@ bool write_file(const std::string& path, const std::string& data) {
     return true;
 }
 
-// An entry's numbers, "<file> <offset> <descriptor's upper half>" (decimal,
-// hex, hex), from [p, end). Not sscanf: bionic's measures the whole rest of
+// An entry's numbers, "<file> <offset> <descriptor's upper half> <misses>"
+// (decimal, hex, hex, decimal; records before 2026-12-22 have no misses),
+// from [p, end). Not sscanf: bionic's measures the whole rest of
 // the buffer for every call (15 s for one app's record).
-bool parse_entry(const char* p, const char* end, unsigned& f, unsigned long long& off, unsigned& hi) {
+bool parse_entry(const char* p, const char* end, unsigned& f, unsigned long long& off, unsigned& hi,
+                 unsigned& misses) {
     auto num = [&](int base, uint64_t& v) {
         while (p < end && *p == ' ') p++;
         const char* start = p;
@@ -102,9 +108,10 @@ bool parse_entry(const char* p, const char* end, unsigned& f, unsigned long long
         }
         return p != start;
     };
-    uint64_t a, b, c;
+    uint64_t a, b, c, d;
     if (!num(10, a) || !num(16, b) || !num(16, c)) return false;
     f = static_cast<unsigned>(a), off = b, hi = static_cast<unsigned>(c);
+    misses = num(10, d) ? static_cast<unsigned>(std::min<uint64_t>(d, MISSES_MAX)) : 1;
     return true;
 }
 
@@ -114,6 +121,16 @@ struct Mapping {
     uint64_t off;
     std::string path;
 };
+
+// Nestbox's own loader has a new path with every update of the app, so the
+// records name it by its size.
+std::string record_path(const std::string& path) {
+    size_t name = path.rfind('/') + 1;
+    if (path.compare(name, 12, "libnb_loader") != 0) return path;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return path;
+    return "@" + path.substr(name) + ":" + std::to_string(st.st_size);
+}
 
 std::vector<Mapping> file_mappings() {
     std::vector<Mapping> out;
@@ -131,7 +148,7 @@ std::vector<Mapping> file_mappings() {
         if (start < ARENA || end > ARENA + ARENA_SIZE) continue;
         std::string path = line.substr(path_at);
         if (path.size() > 10 && path.compare(path.size() - 10, 10, " (deleted)") == 0) continue;
-        out.push_back({static_cast<uint32_t>(start - ARENA), static_cast<uint32_t>(end - ARENA), off, path});
+        out.push_back({static_cast<uint32_t>(start - ARENA), static_cast<uint32_t>(end - ARENA), off, record_path(path)});
     }
     return out;
 }
@@ -195,7 +212,8 @@ void dump() {
                     &recs);
     std::vector<Mapping> maps = file_mappings();
 
-    // Entries: (role, file, offset in the file, the descriptor's upper half).
+    // Entries: (role, file, offset in the file, the descriptor's upper half),
+    // and in how many starts the block was translated.
     std::vector<std::string> roles, files;
     std::unordered_map<std::string, int> role_ix, file_ix;
     auto intern = [](std::vector<std::string>& v, std::unordered_map<std::string, int>& ix, const std::string& s) {
@@ -203,7 +221,7 @@ void dump() {
         if (fresh) v.push_back(s);
         return it->second;
     };
-    std::set<std::tuple<int, int, uint64_t, uint32_t>> entries;
+    std::map<std::tuple<int, int, uint64_t, uint32_t>, unsigned> entries;
 
     std::string path = dir + "/a32-ahead/" + name;
     std::string old = read_file(path);
@@ -215,36 +233,48 @@ void dump() {
         std::string line = old.substr(pos, eol - pos);
         pos = eol + 1;
         if (line.compare(0, 2, "F\t") == 0) {
-            old_files.push_back(intern(files, file_ix, line.substr(2)));
+            // (Before 2026-12-22 the loader was recorded by its path.)
+            std::string f = line.substr(2);
+            bool stale = f[0] == '/' && f.find("/libnb_loader") != std::string::npos;
+            old_files.push_back(stale ? -1 : intern(files, file_ix, f));
             continue;
         }
         size_t a = line.find('\t');
         if (a == std::string::npos) continue;
         unsigned f;
         unsigned long long off;
-        unsigned hi;
-        if (!parse_entry(line.c_str() + a + 1, line.c_str() + line.size(), f, off, hi) || f >= old_files.size()) continue;
-        entries.emplace(intern(roles, role_ix, line.substr(0, a)), old_files[f], off, hi);
+        unsigned hi, misses;
+        if (!parse_entry(line.c_str() + a + 1, line.c_str() + line.size(), f, off, hi, misses) || f >= old_files.size() ||
+            old_files[f] < 0)
+            continue;
+        entries.emplace(std::make_tuple(intern(roles, role_ix, line.substr(0, a)), old_files[f], off, hi), misses);
     }
     size_t before = entries.size();
 
+    std::set<std::tuple<int, int, uint64_t, uint32_t>> seen;
     for (auto& [role, loc] : recs) {
         uint32_t pc = static_cast<uint32_t>(loc);
         auto m = std::upper_bound(maps.begin(), maps.end(), pc, [](uint32_t p, const Mapping& x) { return p < x.start; });
         if (m == maps.begin()) continue;
         --m;
         if (pc >= m->end) continue;
-        entries.emplace(intern(roles, role_ix, role), intern(files, file_ix, m->path), m->off + (pc - m->start),
-                        static_cast<uint32_t>(loc >> 32));
+        auto key = std::make_tuple(intern(roles, role_ix, role), intern(files, file_ix, m->path),
+                                   uint64_t(m->off + (pc - m->start)), static_cast<uint32_t>(loc >> 32));
+        // Once per start, however many threads of the role translated it.
+        if (seen.insert(key).second) {
+            unsigned& misses = entries[key];
+            misses = std::min(misses + 1, MISSES_MAX);
+        }
         if (entries.size() >= FILE_MAX) break;
     }
 
     std::string out;
     for (const auto& f : files) out += "F\t" + f + "\n";
     char buf[64];
-    for (const auto& [r, f, off, hi] : entries) {
+    for (const auto& [key, misses] : entries) {
+        const auto& [r, f, off, hi] = key;
         out += roles[r];
-        snprintf(buf, sizeof buf, "\t%d %llx %x\n", f, static_cast<unsigned long long>(off), hi);
+        snprintf(buf, sizeof buf, "\t%d %llx %x %u\n", f, static_cast<unsigned long long>(off), hi, misses);
         out += buf;
     }
     raw(__NR_mkdirat, AT_FDCWD, reinterpret_cast<long>((dir + "/a32-ahead").c_str()), 0700);
@@ -266,8 +296,8 @@ void dump() {
 // Spares (zygote makes them; its children take them).
 constexpr size_t SPARES = 6;         // thread roles with a spare
 // Zygote's memory: a translated block costs it about 1 KB (spec 9.5), so
-// what it translates ahead has a budget (about 120 MB), the main threads' first.
-constexpr size_t AHEAD_MAX = 110'000;  // blocks in all
+// what it translates ahead has a budget (about 140 MB), the main threads' first.
+constexpr size_t AHEAD_MAX = 130'000;  // blocks in all
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
 constexpr size_t SPARE_MAX = 15'000;  // per spare
 // Start spares: a zygote child's first new threads start in one, with the
@@ -275,6 +305,9 @@ constexpr size_t SPARE_MAX = 15'000;  // per spare
 // themselves). The app's main thread waits for several such starts.
 constexpr size_t START_SPARES = 6;
 constexpr size_t START_MAX = 6'000;   // per start spare
+// A start spare also gets what the threads without a spare of their own run
+// (Signal Catcher, JDWP, ART's daemons): the main thread waits for those too.
+constexpr size_t START_MORE_MAX = 6'000;
 constexpr size_t APPS_MAX = 16;       // records zygote reads
 
 struct Spare {
@@ -316,7 +349,7 @@ struct Loader {
     std::vector<std::string> names;  // records still to read
     std::vector<Mapping> maps;       // zygote's, when the reading began
     std::unordered_map<std::string, std::vector<const Mapping*>> by_path;
-    // role -> location -> apps whose record has it; role -> those apps
+    // role -> location -> the misses in all apps' records; role -> its apps
     std::unordered_map<std::string, std::unordered_map<uint64_t, uint32_t>> count;
     std::unordered_map<std::string, uint32_t> role_apps;
     size_t apps = 0;
@@ -386,18 +419,18 @@ void load_step() {
         if (!counts) continue;
         unsigned f;
         unsigned long long off;
-        unsigned hi;
-        if (!parse_entry(tab + 1, line + len, f, off, hi) || f >= files.size() || !files[f]) continue;
+        unsigned hi, misses;
+        if (!parse_entry(tab + 1, line + len, f, off, hi, misses) || f >= files.size() || !files[f]) continue;
         for (const Mapping* m : *files[f]) {
             if (off < m->off || off >= m->off + (m->end - m->start)) continue;
             uint32_t pc = static_cast<uint32_t>(m->start + (off - m->off));
-            if (space.allows(pc, 2, PROT_EXEC)) (*counts)[(uint64_t(hi) << 32) | pc]++;
+            if (space.allows(pc, 2, PROT_EXEC)) (*counts)[(uint64_t(hi) << 32) | pc] += misses;
             break;
         }
     }
 }
 
-// The work list: the main threads' blocks, most common first, for zygote's
+// The work list: the main threads' blocks, most missed first, for zygote's
 // own Jit; then those of the roles most apps have, for a spare each.
 // Heap and resident memory before and after translating ahead (spec 9.5).
 static long long m_heap0, m_rss0;
@@ -443,7 +476,24 @@ void load_finish(Thread* me) {
     std::string want_starts = read_file(container_dir() + "/a32-ahead-starts");
     if (!want_starts.empty() && isdigit(static_cast<unsigned char>(want_starts[0])))
         n_starts = strtoul(want_starts.c_str(), nullptr, 10);
-    size_t start_n = 0, starts = 0;
+    std::vector<std::tuple<uint32_t, size_t, std::string>> roles;
+    for (auto& [role, c] : count)
+        if (role != "main" && role != START_ROLE) roles.emplace_back(loader.role_apps[role], c.size(), role);
+    std::sort(roles.rbegin(), roles.rend());
+    // The container's `a32-ahead-spares` may say how many (memory: each
+    // costs zygote about 1 KB per block).
+    size_t n_spares = SPARES;
+    std::string want = read_file(container_dir() + "/a32-ahead-spares");
+    if (!want.empty() && isdigit(static_cast<unsigned char>(want[0]))) n_spares = strtoul(want.c_str(), nullptr, 10);
+    std::unordered_map<uint64_t, uint32_t> more;
+    for (size_t i = n_spares; i < roles.size(); i++) {
+        auto& [apps, size, role] = roles[i];
+        if (apps * 2 < loader.apps) continue;  // one app's own threads
+        for (auto& [loc, n] : count[role])
+            if (!count[START_ROLE].count(loc)) more[loc] += n;
+    }
+    if (roles.size() > n_spares) roles.resize(n_spares);
+    size_t start_n = 0, more_n = 0, starts = 0;
     if (count.count(START_ROLE)) {
         std::vector<Thread*> have;
         {
@@ -459,38 +509,34 @@ void load_finish(Thread* me) {
             if (budget < 1000) break;
             start_n = add(s, count[START_ROLE], std::min(START_MAX, budget));
             budget -= start_n;
+            more_n = add(s, more, std::min(START_MORE_MAX, budget));
+            budget -= more_n;
             starts++;
         }
     }
-    std::vector<std::tuple<uint32_t, size_t, std::string>> roles;
-    for (auto& [role, c] : count)
-        if (role != "main" && role != START_ROLE) roles.emplace_back(loader.role_apps[role], c.size(), role);
-    std::sort(roles.rbegin(), roles.rend());
-    // The container's `a32-ahead-spares` may say how many (memory: each
-    // costs zygote about 1 KB per block).
-    size_t n_spares = SPARES;
-    std::string want = read_file(container_dir() + "/a32-ahead-spares");
-    if (!want.empty() && isdigit(static_cast<unsigned char>(want[0]))) n_spares = strtoul(want.c_str(), nullptr, 10);
-    if (roles.size() > n_spares) roles.resize(n_spares);
     std::string spare_text;
     for (auto& [apps, size, role] : roles) {
-        if (budget < 1000) break;
-        Thread* s = nullptr;
-        {
-            std::lock_guard g(spares_lock);
-            for (auto& sp : spares)
-                if (sp.role == role) s = sp.t;
-            if (!s) {
-                s = new_spare_thread();
-                spares.push_back({role, s});
+        // Every app starts two binder threads; other roles one, mostly.
+        for (size_t copy = 0; copy < (role == "Binder:_" ? 2 : 1); copy++) {
+            if (budget < 1000) break;
+            Thread* s = nullptr;
+            {
+                std::lock_guard g(spares_lock);
+                size_t seen = 0;
+                for (auto& sp : spares)
+                    if (sp.role == role && seen++ == copy) s = sp.t;
+                if (!s) {
+                    s = new_spare_thread();
+                    spares.push_back({role, s});
+                }
             }
+            size_t n = add(s, count[role], std::min(SPARE_MAX, budget));
+            budget -= n;
+            spare_text += " " + role + "=" + std::to_string(n) + "/" + std::to_string(apps);
         }
-        size_t n = add(s, count[role], std::min(SPARE_MAX, budget));
-        budget -= n;
-        spare_text += " " + role + "=" + std::to_string(n) + "/" + std::to_string(apps);
     }
-    logf("ahead: zygote %s: %zu apps; main=%zu; start spares %zu x %zu; spares (blocks/apps):%s; read in %lld ms of steps\n",
-         wall().c_str(), loader.apps, main_n, starts, start_n, spare_text.c_str(),
+    logf("ahead: zygote %s: %zu apps; main=%zu; start spares %zu x (%zu+%zu); spares (blocks/apps):%s; read in %lld ms of steps\n",
+         wall().c_str(), loader.apps, main_n, starts, start_n, more_n, spare_text.c_str(),
          static_cast<long long>(loader.spent_ns / 1'000'000));
     loader = Loader{};
 }

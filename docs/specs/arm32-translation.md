@@ -771,7 +771,8 @@ fork keeps the forking thread's code cache. So:
 A container file `a32-no-ahead` turns all of it off.
 
 **Budget.** A translated block costs zygote about 1 KB (3 KB before
-9.5), so zygote translates at most 80 000 blocks ahead (about 80 MB): the
+9.5), so zygote translates at most 80 000 blocks ahead (about 80 MB; 130 000
+since 9.8): the
 main threads' first (at most 35 000), then at most 15 000 per spare while the budget
 lasts. Without it, Android 4.4 on the F6 (where every process, system
 ones too, is a zygote child: 16 records) took about 150 000 blocks, and
@@ -986,6 +987,62 @@ And one found on the way: while the phone records a system trace, the C
 library in `nb-a32` opened the kernel's `trace_marker`, and the guest's
 zygote, which may not stat it, aborted on every start.
 `src/no_systrace.cpp` keeps it closed.
+
+### 9.8 Faster app start (2026-12-22)
+
+hello32's cold start on the F3 (7.1, 32-bit side translated; native about
+520 ms), median of 12 starts in a guest whose zygote had translated ahead:
+
+| | cold start |
+|---|---|
+| 9.7 | 1109 ms |
+| translating faster | 880-896 ms |
+| more code ready in zygote | about 640 ms |
+
+`guest app32bench` (five starts, which do not live long enough to be
+recorded) gave 678 ms, and the same frame times as 9.7.
+
+**Translating faster.** Dynarmic patch 0011, and link-time optimisation
+(ThinLTO) of all of `nb-a32`. `t_cond`'s output
+is unchanged (the registers chosen may differ); translating `t_cond` takes 0.54 s of CPU, from
+1.26 s, and zygote's work ahead half as long.
+
+- The register allocator keeps each value's place in the value, and looks
+  only at the locations an instruction changed.
+- The decoders index their matchers by 12 bits of the instruction. An
+  index's list is made when it is first seen.
+- The IR verification pass runs in debug builds only.
+
+**More code ready.** One start still translated 13 600 blocks in threads
+the main thread waits for or shares its processors with; now about 3 400.
+
+- A start spare also gets the code of the roles that at least half of the
+  apps have and that get no spare of their own (Signal Catcher, JDWP,
+  ART's daemons): at most 6 000 blocks more.
+- A thread that takes its role's spare leaves its first Jit to the idle
+  threads (9.6), so the next new thread finds the start code in it.
+- `Binder:_` has two spares: an app starts two such threads at once.
+- The records name Nestbox's own loader by its file size
+  (`@libnb_loader_32.so:<size>`). Its path changes with every update of
+  the app, after which none of its blocks were found.
+- An entry has a fourth number, its misses: in how many starts a child
+  translated the block itself. A block recorded again is one that zygote
+  left out over a limit, so the limits now cut by misses. With one app's
+  record every block counted the same, and RenderThread's and GLThread's
+  15 000 were chosen by address. Records without the number count as 1.
+
+The budget is 130 000 blocks (110 000 before). Zygote's resident memory
+grew by 135 MB for the 119 600 blocks of this guest. Its children share
+that memory until they write to it.
+
+What remains is a third binder thread, Profile Saver and code in libraries
+that zygote does not have open. The fork takes 33-50 ms, mostly
+for copying zygote's page tables; the F3's kernel has no transparent huge
+pages, which would make them smaller.
+
+Tested on the F3: `test a32`, `test a32bench` (same checksums), and
+translated `app32test`, `uitest` and `m4` (7.1) and `e4` (4.4). Not on the
+F6 or with other Android versions.
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 

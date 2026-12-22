@@ -21,6 +21,10 @@ set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+# Inlined across files: Dynarmic's IR accessors are small functions in files
+# of their own, called for every instruction it translates (spec section 9.8).
+add_compile_options(-flto=thin)
+add_link_options(-flto=thin)
 add_subdirectory(${NB_DYNARMIC_DIR} dynarmic EXCLUDE_FROM_ALL)
 
 # The program: static, not position independent, at its own zone (spec

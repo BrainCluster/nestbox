@@ -399,6 +399,31 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     return t;
 }
 
+// A thread that exited, or whose thread took a spare, made ready to be a
+// new one (new_thread sets the rest); its Jit keeps its code. It left its
+// last Run() through the run loop (exit is an outer call), so the Jit is
+// not running.
+static void recycle(Thread* t) {
+    t->tid = 0;
+    t->host = {};
+    t->joinable = false;
+    t->rec_n.store(0, std::memory_order_relaxed);
+    t->rec_named = UINT32_MAX;
+    t->clear_tid = 0;
+    t->robust_list = 0;
+    t->mask = 0;
+    t->altstack = GuestAltStack{};
+    t->pending.store(0);
+    t->has_deferred = false;
+    t->q_head.store(0);
+    t->q_tail.store(0);
+    t->fault_sig = t->fault_code = 0;
+    t->fault_addr = t->fault_pc = 0;
+    t->fault_pc_valid = t->fault_write = false;
+    t->jit->ClearHalt(static_cast<Dynarmic::HaltReason>(~0u));
+    t->jit->ClearExclusiveState();
+}
+
 Thread* adopt_spare(Thread* old, Thread* s) {
     // The swap is atomic for every other user of a Thread: they find
     // threads under the process lock, and this thread's own host signal
@@ -442,14 +467,24 @@ Thread* adopt_spare(Thread* old, Thread* s) {
             s->inval.insert(s->inval.end(), old->inval.begin(), old->inval.end());
         }
         std::replace(proc().threads.begin(), proc().threads.end(), old, s);
-        proc().free_cpus.push_back(old->cpu);
         self = s;
+        // The old Jit has the threads' start code: kept for the next new
+        // thread. It runs nothing, as this thread is in its run loop. What
+        // it has to invalidate stays queued.
+        if (proc().idle.size() < IDLE_MAX) {
+            old->seen = nullptr;
+            recycle(old);
+            proc().idle.push_back(old);
+            old = nullptr;
+        } else {
+            proc().free_cpus.push_back(old->cpu);
+        }
     }
     pthread_sigmask(SIG_SETMASK, &prev, nullptr);
     // Ranges zygote invalidated after it translated into the spare, and
     // those queued for the old Jit.
     apply_invalidations(s);
-    delete old;  // its Jit runs nothing: this thread is in its run loop
+    delete old;
     return s;
 }
 
@@ -552,30 +587,6 @@ void exit_robust_list(Thread* t) {
 }
 
 namespace {
-
-// An exited thread made ready to be a new one (new_thread sets the rest);
-// its Jit keeps its code. It left its last Run() through the run loop
-// (exit is an outer call), so the Jit is not running.
-void recycle(Thread* t) {
-    t->tid = 0;
-    t->host = {};
-    t->joinable = false;
-    t->rec_n.store(0, std::memory_order_relaxed);
-    t->rec_named = UINT32_MAX;
-    t->clear_tid = 0;
-    t->robust_list = 0;
-    t->mask = 0;
-    t->altstack = GuestAltStack{};
-    t->pending.store(0);
-    t->has_deferred = false;
-    t->q_head.store(0);
-    t->q_tail.store(0);
-    t->fault_sig = t->fault_code = 0;
-    t->fault_addr = t->fault_pc = 0;
-    t->fault_pc_valid = t->fault_write = false;
-    t->jit->ClearHalt(static_cast<Dynarmic::HaltReason>(~0u));
-    t->jit->ClearExclusiveState();
-}
 
 // Frees the Jits of exited threads (each holds a 32 MB code cache), or
 // keeps them for new threads (Process::idle): joins their host threads,
