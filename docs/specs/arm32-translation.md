@@ -145,7 +145,7 @@ So:
 - Start from upstream plus Armbat's fixes (its fork's commits); keep our
   own patches as a series in `runtime/nb-a32/dynarmic-patches/`.
 - One `Jit` per guest thread (Dynarmic's model); one `ExclusiveMonitor` per
-  process. With fastmem, exclusive accesses use the host's own exclusive
+  process (unused since patch 0010, section 9.7). With fastmem, exclusive accesses use the host's own exclusive
   instructions, so `LDREX`/`STREX` on memory shared with other processes
   (futexes, ashmem) stay atomic across processes.
 - Memory abort handling (`check_halt_on_memory_access`, `HaltReason::
@@ -928,6 +928,64 @@ killed the virtual phone (low memory and swap). Under that pressure zygote
 is swapped out and starts take 1.3-1.7 s. Not caused by translation: a
 renderer leak, fixed the same day (color buffer references of guest
 processes that died, `renderer/README.md`, known problems).
+
+### 9.7 Faster translated code (2026-12-22)
+
+Patch 0010 changes the code Dynarmic's arm64 backend makes:
+
+- Guest r0-r14 and NZCV live in host registers across blocks (x4-x15,
+  x22-x24, w26), stored to `A32JitState` only around calls into C++ and at
+  entry and exit. Results are written straight into them.
+- LDREX and STREX are the host's own exclusives in translated code. The
+  store succeeds if memory still holds the value the load read, as in QEMU
+  (an A-B-A change in between goes unseen). The shared `ExclusiveMonitor`
+  is no longer used. The callbacks, for pages that fault, follow the same
+  state.
+- FPCR is written only when the mode wanted differs from the host's
+  current one (`StackLayout::current_fpcr`), not twice per NEON operation.
+- Conditional instructions that only set a register are selects, not
+  branches.
+- VFP loads and stores use floating point registers directly.
+- The upper half of the location is stored where it is read, not at every
+  link.
+
+`nb.py test a32bench` kernels on the F3, ms, best of 3, same checksums:
+
+| kernel | native | before | after | before/after |
+|---|---|---|---|---|
+| sieve | 42.6 | 53.8 | 30.7 | 1.8 |
+| crc32 | 44.6 | 80.7 | 56.1 | 1.4 |
+| qsort | 160.2 | 586.3 | 292.9 | 2.0 |
+| matmul | 16.3 | 62.6 | 28.5 | 2.2 |
+| atomic | 23.5 | 209.6 | 34.5 | 6.1 |
+| mutex | 35.2 | 232.8 | 40.5 | 5.7 |
+| vcall | 19.4 | 86.5 | 56.5 | 1.5 |
+| branchy | 18.3 | 99.4 | 25.0 | 4.0 |
+| copy | 24.3 | 105.6 | 57.8 | 1.8 |
+| format | 51.3 | 312.7 | 131.3 | 2.4 |
+| hash64 | 32.9 | 50.4 | 33.1 | 1.5 |
+| scalarfp | 67.6 | 80.3 | 80.9 | 1.0 |
+| vectorfp | 3.8 | 113.8 | 15.5 | 7.3 |
+
+In a guest (7.1, `guest app32bench`, one boot each): the work per frame
+went from 14.21 to 10.42 ms and the frame time from 21.40 to 16.83 ms. The
+cold start did not change (1087 and 1100 ms): it is spent translating, not
+running. That, and indirect calls (`vcall`), are what is left.
+
+Bugs found by the new tests, each compared with the phone's own 32-bit
+mode (`t_cond`: random conditional code; `t_fpmode`; `t_excl`):
+
+- The guest's rounding, flush-to-zero and default-NaN modes never reached
+  the hardware.
+- A register set before a faulting access, and set again later in the
+  block, had its old value in the guest's signal handler. (Flags still
+  can.)
+- An unaligned STREX killed `nb-a32` instead of raising SIGBUS.
+
+And one found on the way: while the phone records a system trace, the C
+library in `nb-a32` opened the kernel's `trace_marker`, and the guest's
+zygote, which may not stat it, aborted on every start.
+`src/no_systrace.cpp` keeps it closed.
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 

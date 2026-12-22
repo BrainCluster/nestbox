@@ -1,0 +1,1854 @@
+Faster translated code on arm64, and fixes found while testing it.
+
+Speed:
+- Guest r0-r14 and NZCV stay in host registers across blocks. They go to
+  A32JitState only around calls into C++ and at entry and exit.
+- Results are written straight into their guest register.
+- Load and store exclusive are translated to the host's own, with no
+  callback and no global monitor. The store succeeds if memory still holds
+  the value the load read (as in QEMU).
+- FPCR is written only when the wanted mode differs from the one the host
+  has, not twice around every NEON operation.
+- Conditional instructions that only set a register become selects, not
+  branches.
+- VFP loads and stores use floating point registers directly.
+- The upper half of the location is stored where it is read, not at every
+  link between blocks.
+
+Fixes:
+- A guest's change of rounding, flush-to-zero or default-NaN mode now
+  reaches the host's FPCR.
+- A register set before a memory access that faults is no longer dropped
+  when the block sets it again later: signal handlers saw the old value.
+
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index 2c80aad..e0e3ea9 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -20,6 +20,21 @@
+ 
+ namespace Dynarmic::Backend::Arm64 {
+ 
++// Nestbox: a call into C++ with the guest's registers in A32JitState, where
++// the callee may read and change them.
++static void EmitPinnedCall(oaknut::CodeGenerator& code, oaknut::Label& l_this, oaknut::Label& l_addr) {
++    using namespace oaknut::util;
++
++    StorePinned(code);
++    code.STR(X30, SP, PRE_INDEXED, -16);
++    code.LDR(X0, l_this);
++    code.LDR(Xscratch0, l_addr);
++    code.BLR(Xscratch0);
++    code.LDR(X30, SP, POST_INDEXED, 16);
++    LoadPinned(code);
++    code.RET();
++}
++
+ template<auto mfp, typename T>
+ static void* EmitCallTrampoline(oaknut::CodeGenerator& code, T* this_) {
+     using namespace oaknut::util;
+@@ -29,9 +44,7 @@ static void* EmitCallTrampoline(oaknut::CodeGenerator& code, T* this_) {
+     oaknut::Label l_addr, l_this;
+ 
+     void* target = code.xptr<void*>();
+-    code.LDR(X0, l_this);
+-    code.LDR(Xscratch0, l_addr);
+-    code.BR(Xscratch0);
++    EmitPinnedCall(code, l_this, l_addr);
+ 
+     code.align(8);
+     code.l(l_this);
+@@ -71,32 +84,6 @@ static void* EmitWrappedReadCallTrampoline(oaknut::CodeGenerator& code, T* this_
+     return target;
+ }
+ 
+-template<auto callback, typename T>
+-static void* EmitExclusiveReadCallTrampoline(oaknut::CodeGenerator& code, const A32::UserConfig& conf) {
+-    using namespace oaknut::util;
+-
+-    oaknut::Label l_addr, l_this;
+-
+-    auto fn = [](const A32::UserConfig& conf, A32::VAddr vaddr) -> T {
+-        return conf.global_monitor->ReadAndMark<T>(conf.processor_id, vaddr, [&]() -> T {
+-            return (conf.callbacks->*callback)(vaddr);
+-        });
+-    };
+-
+-    void* target = code.xptr<void*>();
+-    code.LDR(X0, l_this);
+-    code.LDR(Xscratch0, l_addr);
+-    code.BR(Xscratch0);
+-
+-    code.align(8);
+-    code.l(l_this);
+-    code.dx(mcl::bit_cast<u64>(&conf));
+-    code.l(l_addr);
+-    code.dx(mcl::bit_cast<u64>(Common::FptrCast(fn)));
+-
+-    return target;
+-}
+-
+ template<auto mfp, typename T>
+ static void* EmitWrappedWriteCallTrampoline(oaknut::CodeGenerator& code, T* this_) {
+     using namespace oaknut::util;
+@@ -126,31 +113,59 @@ static void* EmitWrappedWriteCallTrampoline(oaknut::CodeGenerator& code, T* this
+     return target;
+ }
+ 
++// Nestbox: stores the value if memory holds what the load-exclusive read there.
++template<auto callback, typename T>
++static u32 ExclusiveWrite(const A32::UserConfig& conf, A32::VAddr vaddr, T value, A32JitState& state) {
++    if (state.exclusive_addr != vaddr) {
++        return 1;
++    }
++    return (conf.callbacks->*callback)(vaddr, value, static_cast<T>(state.exclusive_value)) ? 0 : 1;
++}
++
+ template<auto callback, typename T>
+ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const A32::UserConfig& conf) {
+     using namespace oaknut::util;
+ 
+     oaknut::Label l_addr, l_this;
+ 
+-    auto fn = [](const A32::UserConfig& conf, A32::VAddr vaddr, T value) -> u32 {
+-        return conf.global_monitor->DoExclusiveOperation<T>(conf.processor_id, vaddr,
+-                                                            [&](T expected) -> bool {
+-                                                                return (conf.callbacks->*callback)(vaddr, value, expected);
+-                                                            })
+-                 ? 0
+-                 : 1;
+-    };
++    void* target = code.xptr<void*>();
++    code.MOV(X3, Xstate);
++    EmitPinnedCall(code, l_this, l_addr);
++
++    code.align(8);
++    code.l(l_this);
++    code.dx(mcl::bit_cast<u64>(&conf));
++    code.l(l_addr);
++    code.dx(mcl::bit_cast<u64>(&ExclusiveWrite<callback, T>));
++
++    return target;
++}
++
++template<auto callback, typename T>
++static void* EmitWrappedExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const A32::UserConfig& conf) {
++    using namespace oaknut::util;
++
++    oaknut::Label l_addr, l_this;
++
++    constexpr u64 save_regs = ABI_CALLER_SAVE & ~ToRegList(Xscratch0);
+ 
+     void* target = code.xptr<void*>();
++    ABI_PushRegisters(code, save_regs, 0);
+     code.LDR(X0, l_this);
++    code.MOV(X1, Xscratch0);
++    code.MOV(X2, Xscratch1);
++    code.MOV(X3, Xstate);
+     code.LDR(Xscratch0, l_addr);
+-    code.BR(Xscratch0);
++    code.BLR(Xscratch0);
++    code.MOV(Xscratch0, X0);
++    ABI_PopRegisters(code, save_regs, 0);
++    code.RET();
+ 
+     code.align(8);
+     code.l(l_this);
+     code.dx(mcl::bit_cast<u64>(&conf));
+     code.l(l_addr);
+-    code.dx(mcl::bit_cast<u64>(Common::FptrCast(fn)));
++    code.dx(mcl::bit_cast<u64>(&ExclusiveWrite<callback, T>));
+ 
+     return target;
+ }
+@@ -158,6 +173,8 @@ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const
+ A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
+         : AddressSpace(conf.code_cache_size)
+         , conf(conf) {
++    // Their registers hold pinned guest registers.
++    ASSERT(!conf.page_table && !conf.enable_cycle_counting);
+     EmitPrelude();
+ }
+ 
+@@ -199,10 +216,6 @@ void A32AddressSpace::EmitPrelude() {
+     prelude_info.wrapped_read_memory_16 = EmitWrappedReadCallTrampoline<&A32::UserCallbacks::MemoryRead16>(code, conf.callbacks);
+     prelude_info.wrapped_read_memory_32 = EmitWrappedReadCallTrampoline<&A32::UserCallbacks::MemoryRead32>(code, conf.callbacks);
+     prelude_info.wrapped_read_memory_64 = EmitWrappedReadCallTrampoline<&A32::UserCallbacks::MemoryRead64>(code, conf.callbacks);
+-    prelude_info.exclusive_read_memory_8 = EmitExclusiveReadCallTrampoline<&A32::UserCallbacks::MemoryRead8, u8>(code, conf);
+-    prelude_info.exclusive_read_memory_16 = EmitExclusiveReadCallTrampoline<&A32::UserCallbacks::MemoryRead16, u16>(code, conf);
+-    prelude_info.exclusive_read_memory_32 = EmitExclusiveReadCallTrampoline<&A32::UserCallbacks::MemoryRead32, u32>(code, conf);
+-    prelude_info.exclusive_read_memory_64 = EmitExclusiveReadCallTrampoline<&A32::UserCallbacks::MemoryRead64, u64>(code, conf);
+     prelude_info.write_memory_8 = EmitCallTrampoline<&A32::UserCallbacks::MemoryWrite8>(code, conf.callbacks);
+     prelude_info.write_memory_16 = EmitCallTrampoline<&A32::UserCallbacks::MemoryWrite16>(code, conf.callbacks);
+     prelude_info.write_memory_32 = EmitCallTrampoline<&A32::UserCallbacks::MemoryWrite32>(code, conf.callbacks);
+@@ -215,6 +228,10 @@ void A32AddressSpace::EmitPrelude() {
+     prelude_info.exclusive_write_memory_16 = EmitExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive16, u16>(code, conf);
+     prelude_info.exclusive_write_memory_32 = EmitExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive32, u32>(code, conf);
+     prelude_info.exclusive_write_memory_64 = EmitExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive64, u64>(code, conf);
++    prelude_info.wrapped_exclusive_write_memory_8 = EmitWrappedExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive8, u8>(code, conf);
++    prelude_info.wrapped_exclusive_write_memory_16 = EmitWrappedExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive16, u16>(code, conf);
++    prelude_info.wrapped_exclusive_write_memory_32 = EmitWrappedExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive32, u32>(code, conf);
++    prelude_info.wrapped_exclusive_write_memory_64 = EmitWrappedExclusiveWriteCallTrampoline<&A32::UserCallbacks::MemoryWriteExclusive64, u64>(code, conf);
+     prelude_info.call_svc = EmitCallTrampoline<&A32::UserCallbacks::CallSVC>(code, conf.callbacks);
+     prelude_info.exception_raised = EmitCallTrampoline<&A32::UserCallbacks::ExceptionRaised>(code, conf.callbacks);
+     prelude_info.isb_raised = EmitCallTrampoline<&A32::UserCallbacks::InstructionSynchronizationBarrierRaised>(code, conf.callbacks);
+@@ -230,6 +247,7 @@ void A32AddressSpace::EmitPrelude() {
+         code.MOV(X19, X0);
+         code.MOV(Xstate, X1);
+         code.MOV(Xhalt, X2);
++        LoadPinned(code);
+         if (conf.page_table) {
+             code.MOV(Xpagetable, mcl::bit_cast<u64>(conf.page_table));
+         }
+@@ -254,6 +272,7 @@ void A32AddressSpace::EmitPrelude() {
+         code.AND(Wscratch0, Wscratch0, 0xffff0000);
+         code.MRS(Xscratch1, oaknut::SystemReg::FPCR);
+         code.STR(Wscratch1, SP, offsetof(StackLayout, save_host_fpcr));
++        code.STR(Wscratch0, SP, offsetof(StackLayout, current_fpcr));
+         code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+ 
+         code.LDAR(Wscratch0, Xhalt);
+@@ -269,6 +288,7 @@ void A32AddressSpace::EmitPrelude() {
+         code.MOV(X19, X0);
+         code.MOV(Xstate, X1);
+         code.MOV(Xhalt, X2);
++        LoadPinned(code);
+         if (conf.page_table) {
+             code.MOV(Xpagetable, mcl::bit_cast<u64>(conf.page_table));
+         }
+@@ -292,6 +312,7 @@ void A32AddressSpace::EmitPrelude() {
+         code.AND(Wscratch0, Wscratch0, 0xffff0000);
+         code.MRS(Xscratch1, oaknut::SystemReg::FPCR);
+         code.STR(Wscratch1, SP, offsetof(StackLayout, save_host_fpcr));
++        code.STR(Wscratch0, SP, offsetof(StackLayout, current_fpcr));
+         code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+ 
+         oaknut::Label step_hr_loop;
+@@ -317,10 +338,12 @@ void A32AddressSpace::EmitPrelude() {
+             code.B(LE, return_from_run_code);
+         }
+ 
++        StorePinned(code);
+         code.LDR(X0, l_this);
+         code.MOV(X1, Xstate);
+         code.LDR(Xscratch0, l_addr);
+         code.BLR(Xscratch0);
++        LoadPinned(code);
+         code.BR(X0);
+ 
+         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
+@@ -340,6 +363,7 @@ void A32AddressSpace::EmitPrelude() {
+     prelude_info.return_from_run_code = code.xptr<void*>();
+     {
+         code.l(return_from_run_code);
++        StorePinned(code);
+ 
+         if (conf.enable_cycle_counting) {
+             code.LDR(X1, SP, offsetof(StackLayout, cycles_to_run));
+@@ -418,6 +442,8 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+         .state_nzcv_offset = offsetof(A32JitState, cpsr_nzcv),
+         .state_fpsr_offset = offsetof(A32JitState, fpsr),
+         .state_exclusive_state_offset = offsetof(A32JitState, exclusive_state),
++        .state_exclusive_addr_offset = offsetof(A32JitState, exclusive_addr),
++        .state_exclusive_value_offset = offsetof(A32JitState, exclusive_value),
+ 
+         .coprocessors = conf.coprocessors,
+ 
+diff --git a/src/dynarmic/backend/arm64/a32_jitstate.h b/src/dynarmic/backend/arm64/a32_jitstate.h
+index 388c03d..5dc9b64 100644
+--- a/src/dynarmic/backend/arm64/a32_jitstate.h
++++ b/src/dynarmic/backend/arm64/a32_jitstate.h
+@@ -30,6 +30,9 @@ struct A32JitState {
+     alignas(16) std::array<u32, 64> ext_regs{};
+ 
+     u32 exclusive_state = 0;
++    // Nestbox: what the last load-exclusive read, and where (emit_arm64_memory.cpp).
++    u32 exclusive_addr = 0;
++    alignas(8) u64 exclusive_value = 0;
+ 
+     u32 Cpsr() const;
+     void SetCpsr(u32 cpsr);
+diff --git a/src/dynarmic/backend/arm64/abi.cpp b/src/dynarmic/backend/arm64/abi.cpp
+index d957e4d..e828a42 100644
+--- a/src/dynarmic/backend/arm64/abi.cpp
++++ b/src/dynarmic/backend/arm64/abi.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include "dynarmic/backend/arm64/abi.h"
+ 
++#include "dynarmic/backend/arm64/a32_jitstate.h"
++
+ #include <vector>
+ 
+ #include <mcl/bit/bit_field.hpp>
+@@ -88,4 +90,22 @@ void ABI_PopRegisters(oaknut::CodeGenerator& code, RegisterList rl, size_t frame
+     code.ADD(SP, SP, frame_info.gprs_size + frame_info.fprs_size);
+ }
+ 
++void StorePinned(oaknut::CodeGenerator& code) {
++    constexpr size_t base = offsetof(A32JitState, regs);
++    for (size_t i = 0; i < 14; i += 2) {
++        code.STP(oaknut::WReg{PINNED_GPR[i]}, oaknut::WReg{PINNED_GPR[i + 1]}, Xstate, base + i * sizeof(u32));
++    }
++    code.STR(oaknut::WReg{PINNED_GPR[14]}, Xstate, base + 14 * sizeof(u32));
++    code.STR(Wpinned_nzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++}
++
++void LoadPinned(oaknut::CodeGenerator& code) {
++    constexpr size_t base = offsetof(A32JitState, regs);
++    for (size_t i = 0; i < 14; i += 2) {
++        code.LDP(oaknut::WReg{PINNED_GPR[i]}, oaknut::WReg{PINNED_GPR[i + 1]}, Xstate, base + i * sizeof(u32));
++    }
++    code.LDR(oaknut::WReg{PINNED_GPR[14]}, Xstate, base + 14 * sizeof(u32));
++    code.LDR(Wpinned_nzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++}
++
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/arm64/abi.h b/src/dynarmic/backend/arm64/abi.h
+index 3ce5782..236bb73 100644
+--- a/src/dynarmic/backend/arm64/abi.h
++++ b/src/dynarmic/backend/arm64/abi.h
+@@ -51,6 +51,19 @@ constexpr auto Rscratch1() {
+ constexpr std::initializer_list<int> GPR_ORDER{19, 20, 21, 22, 23, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+ constexpr std::initializer_list<int> FPR_ORDER{8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+ 
++// Nestbox: the A32 guest's r0-r14 and NZCV live in these host registers while
++// translated code runs, across blocks; A32JitState holds them only outside it
++// (StorePinned/LoadPinned at every call into C++ and at entry and exit).
++// x0-x3 stay free for calls. x24 and x26 are Xpagetable and Xticks, which A32
++// with pinned registers does not use.
++constexpr std::initializer_list<int> GPR_ORDER_PINNED{19, 20, 21, 0, 1, 2, 3};
++constexpr int PINNED_GPR[15]{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 22, 23, 24};
++constexpr oaknut::WReg Wpinned_nzcv{26};
++constexpr oaknut::XReg Xpinned_nzcv{26};
++
++void StorePinned(oaknut::CodeGenerator& code);
++void LoadPinned(oaknut::CodeGenerator& code);
++
+ using RegisterList = u64;
+ 
+ constexpr RegisterList ToRegList(oaknut::Reg reg) {
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 5372071..ff5b586 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -304,6 +304,18 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+         case LinkTarget::ExclusiveWriteMemory128:
+             c.BL(prelude_info.exclusive_write_memory_128);
+             break;
++        case LinkTarget::WrappedExclusiveWriteMemory8:
++            c.BL(prelude_info.wrapped_exclusive_write_memory_8);
++            break;
++        case LinkTarget::WrappedExclusiveWriteMemory16:
++            c.BL(prelude_info.wrapped_exclusive_write_memory_16);
++            break;
++        case LinkTarget::WrappedExclusiveWriteMemory32:
++            c.BL(prelude_info.wrapped_exclusive_write_memory_32);
++            break;
++        case LinkTarget::WrappedExclusiveWriteMemory64:
++            c.BL(prelude_info.wrapped_exclusive_write_memory_64);
++            break;
+         case LinkTarget::CallSVC:
+             c.BL(prelude_info.call_svc);
+             break;
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 05eca5c..095903e 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -150,6 +150,10 @@ protected:
+         void* exclusive_write_memory_32;
+         void* exclusive_write_memory_64;
+         void* exclusive_write_memory_128;
++        void* wrapped_exclusive_write_memory_8;
++        void* wrapped_exclusive_write_memory_16;
++        void* wrapped_exclusive_write_memory_32;
++        void* wrapped_exclusive_write_memory_64;
+ 
+         void* call_svc;
+         void* exception_raised;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.cpp b/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 218c8bb..7893eaf 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -5,13 +5,19 @@
+ 
+ #include "dynarmic/backend/arm64/emit_arm64.h"
+ 
++#include <array>
++#include <iterator>
++#include <string>
++
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/abi.h"
+ #include "dynarmic/backend/arm64/emit_context.h"
+ #include "dynarmic/backend/arm64/fpsr_manager.h"
+ #include "dynarmic/backend/arm64/reg_alloc.h"
++#include "dynarmic/backend/arm64/stack_layout.h"
+ #include "dynarmic/backend/arm64/verbose_debugging_output.h"
++#include "dynarmic/frontend/A32/a32_types.h"
+ #include "dynarmic/ir/basic_block.h"
+ #include "dynarmic/ir/microinstruction.h"
+ #include "dynarmic/ir/opcodes.h"
+@@ -41,7 +47,9 @@ void EmitIR<IR::Opcode::CallHostFunction>(oaknut::CodeGenerator& code, EmitConte
+ 
+     ctx.reg_alloc.PrepareForCall(args[1], args[2], args[3]);
+     code.MOV(Xscratch0, args[0].GetImmediateU64());
++    StorePinned(code);
+     code.BLR(Xscratch0);
++    LoadPinned(code);
+ }
+ 
+ template<>
+@@ -191,6 +199,41 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
+     }
+ }
+ 
++void EnsureFpcr(oaknut::CodeGenerator& code, EmitContext& ctx, u32 fpcr) {
++    if (ctx.host_fpcr == fpcr) {
++        return;
++    }
++    code.MOV(Wscratch1, fpcr);
++    if (ctx.host_fpcr) {
++        code.MSR(oaknut::SystemReg::FPCR, Xscratch1);
++        code.STR(Wscratch1, SP, offsetof(StackLayout, current_fpcr));
++    } else {
++        // The mode the last block left: writing FPCR is slow, checking is not.
++        oaknut::Label same;
++        code.LDR(Wscratch0, SP, offsetof(StackLayout, current_fpcr));
++        code.EOR(Wscratch0, Wscratch0, Wscratch1);
++        code.CBZ(Wscratch0, same);
++        code.MSR(oaknut::SystemReg::FPCR, Xscratch1);
++        code.STR(Wscratch1, SP, offsetof(StackLayout, current_fpcr));
++        code.l(same);
++    }
++    ctx.host_fpcr = fpcr;
++}
++
++// Scalar floating point: under the guest's own FPSCR mode. The vector
++// opcodes set theirs where they are emitted (MaybeStandardFPSCRValue).
++static bool IsScalarFP(IR::Opcode op) {
++    static const auto table = [] {
++        std::array<bool, IR::OpcodeCount> t{};
++        for (size_t i = 0; i < t.size(); i++) {
++            const std::string name = IR::GetNameOf(static_cast<IR::Opcode>(i));
++            t[i] = name.starts_with("FP") && !name.starts_with("FPVector");
++        }
++        return t;
++    }();
++    return table[static_cast<size_t>(op)];
++}
++
+ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& conf, FastmemManager& fastmem_manager) {
+     if (conf.very_verbose_debugging_output) {
+         std::puts(IR::DumpBlock(block).c_str());
+@@ -199,7 +242,7 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+     EmittedBlockInfo ebi;
+ 
+     FpsrManager fpsr_manager{code, conf.state_fpsr_offset};
+-    RegAlloc reg_alloc{code, fpsr_manager, GPR_ORDER, FPR_ORDER};
++    RegAlloc reg_alloc{code, fpsr_manager, GPR_ORDER_PINNED, FPR_ORDER};
+     EmitContext ctx{block, reg_alloc, conf, ebi, fpsr_manager, fastmem_manager, {}};
+ 
+     ebi.entry_point = code.xptr<CodePtr>();
+@@ -220,6 +263,23 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+     for (auto iter = block.begin(); iter != block.end(); ++iter) {
+         IR::Inst* inst = &*iter;
+ 
++        auto next = std::next(iter);
++        while (next != block.end() && next->GetOpcode() == IR::Opcode::Void) {
++            ++next;
++        }
++        ctx.next_inst = next != block.end() ? &*next : nullptr;
++        reg_alloc.hint = {};
++        if (ctx.next_inst && ctx.next_inst->GetOpcode() == IR::Opcode::A32SetRegister) {
++            const auto reg = ctx.next_inst->GetArg(0).GetA32RegRef();
++            const auto value = ctx.next_inst->GetArg(1);
++            if (reg != A32::Reg::PC && !value.IsImmediate() && value.GetInst() == inst) {
++                reg_alloc.hint = {inst, PINNED_GPR[static_cast<size_t>(reg)]};
++            }
++        }
++        if (IsScalarFP(inst->GetOpcode())) {
++            EnsureFpcr(code, ctx, ctx.FPCR().Value());
++        }
++
+         switch (inst->GetOpcode()) {
+ #define OPCODE(name, type, ...)                    \
+     case IR::Opcode::name:                         \
+@@ -243,6 +303,7 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         }
+ 
+         reg_alloc.UpdateAllUses();
++        reg_alloc.last = {inst, code.xptr<u32*>()};
+ #ifndef NDEBUG
+         // Nestbox: a consistency check on every IR instruction, a few
+         // percent of compile time; debug builds only.
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.h b/src/dynarmic/backend/arm64/emit_arm64.h
+index fb9dd37..6665361 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.h
++++ b/src/dynarmic/backend/arm64/emit_arm64.h
+@@ -73,6 +73,10 @@ enum class LinkTarget {
+     ExclusiveWriteMemory32,
+     ExclusiveWriteMemory64,
+     ExclusiveWriteMemory128,
++    WrappedExclusiveWriteMemory8,
++    WrappedExclusiveWriteMemory16,
++    WrappedExclusiveWriteMemory32,
++    WrappedExclusiveWriteMemory64,
+     CallSVC,
+     ExceptionRaised,
+     InstructionSynchronizationBarrierRaised,
+@@ -160,6 +164,8 @@ struct EmitConfig {
+     size_t state_nzcv_offset;
+     size_t state_fpsr_offset;
+     size_t state_exclusive_state_offset;
++    size_t state_exclusive_addr_offset;
++    size_t state_exclusive_value_offset;
+ 
+     // A32 specific
+     std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
+@@ -172,6 +178,8 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+ 
+ template<IR::Opcode op>
+ void EmitIR(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst);
++// Nestbox: the FPCR value, set only when the host's differs.
++void EnsureFpcr(oaknut::CodeGenerator& code, EmitContext& ctx, u32 fpcr);
+ void EmitRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, LinkTarget link_target);
+ void EmitBlockLinkRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, const IR::LocationDescriptor& descriptor, BlockRelocationType type);
+ oaknut::Label EmitA32Cond(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Cond cond);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index dcf0705..b3ed2f9 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -23,11 +23,24 @@ namespace Dynarmic::Backend::Arm64 {
+ 
+ using namespace oaknut::util;
+ 
++static void EmitStoreUpper(oaknut::CodeGenerator& code, EmitContext& ctx, IR::LocationDescriptor location);
++static void EmitNeedUpper(oaknut::CodeGenerator& code, EmitContext& ctx, bool at_end);
++
+ oaknut::Label EmitA32Cond(oaknut::CodeGenerator& code, EmitContext&, IR::Cond cond) {
+     oaknut::Label pass;
+-    // TODO: Flags in host flags
+-    code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
++    // Nestbox: conditions on one flag test its bit.
++    switch (cond) {
++    case IR::Cond::EQ: code.TBNZ(Wpinned_nzcv, 30, pass); return pass;
++    case IR::Cond::NE: code.TBZ(Wpinned_nzcv, 30, pass); return pass;
++    case IR::Cond::CS: code.TBNZ(Wpinned_nzcv, 29, pass); return pass;
++    case IR::Cond::CC: code.TBZ(Wpinned_nzcv, 29, pass); return pass;
++    case IR::Cond::MI: code.TBNZ(Wpinned_nzcv, 31, pass); return pass;
++    case IR::Cond::PL: code.TBZ(Wpinned_nzcv, 31, pass); return pass;
++    case IR::Cond::VS: code.TBNZ(Wpinned_nzcv, 28, pass); return pass;
++    case IR::Cond::VC: code.TBZ(Wpinned_nzcv, 28, pass); return pass;
++    default: break;
++    }
++    code.MSR(oaknut::SystemReg::NZCV, Xpinned_nzcv);
+     code.B(static_cast<oaknut::Cond>(cond), pass);
+     return pass;
+ }
+@@ -39,29 +52,27 @@ void EmitA32Terminal(oaknut::CodeGenerator&, EmitContext&, IR::Term::Interpret,
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::ReturnToDispatch, IR::LocationDescriptor, bool) {
++    EmitNeedUpper(code, ctx, true);
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+ }
+ 
+-static void EmitSetUpperLocationDescriptor(oaknut::CodeGenerator& code, EmitContext& ctx, IR::LocationDescriptor new_location, IR::LocationDescriptor old_location) {
+-    auto get_upper = [](const IR::LocationDescriptor& desc) -> u32 {
+-        return static_cast<u32>(A32::LocationDescriptor{desc}.SetSingleStepping(false).UniqueHash() >> 32);
+-    };
+-
+-    const u32 old_upper = get_upper(old_location);
+-    const u32 new_upper = [&] {
+-        const u32 mask = ~u32(ctx.conf.always_little_endian ? 0x2 : 0);
+-        return get_upper(new_location) & mask;
+-    }();
++static void EmitStoreUpper(oaknut::CodeGenerator& code, EmitContext& ctx, IR::LocationDescriptor location) {
++    const u32 mask = ~u32(ctx.conf.always_little_endian ? 0x2 : 0);
++    const u32 upper = static_cast<u32>(A32::LocationDescriptor{location}.SetSingleStepping(false).UniqueHash() >> 32) & mask;
++    code.MOV(Wscratch0, upper);
++    code.STR(Wscratch0, Xstate, offsetof(A32JitState, upper_location_descriptor));
++}
+ 
+-    if (old_upper != new_upper) {
+-        code.MOV(Wscratch0, new_upper);
+-        code.STR(Wscratch0, Xstate, offsetof(A32JitState, upper_location_descriptor));
++// For instructions that read it from memory; terminals and calls out store
++// the end's, unless the block has.
++static void EmitNeedUpper(oaknut::CodeGenerator& code, EmitContext& ctx, bool at_end) {
++    if (!ctx.upper_stored) {
++        EmitStoreUpper(code, ctx, at_end ? ctx.block.EndLocation() : ctx.block.Location());
++        ctx.upper_stored = at_end;
+     }
+ }
+ 
+-void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::LinkBlock terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+-    EmitSetUpperLocationDescriptor(code, ctx, terminal.next, initial_location);
+-
++void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::LinkBlock terminal, IR::LocationDescriptor, bool is_single_step) {
+     oaknut::Label fail;
+ 
+     if (ctx.conf.HasOptimization(OptimizationFlag::BlockLinking) && !is_single_step) {
+@@ -70,31 +81,32 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Li
+             code.B(LE, fail);
+             EmitBlockLinkRelocation(code, ctx, terminal.next, BlockRelocationType::Branch);
+         } else {
+-            code.LDAR(Wscratch0, Xhalt);
++            code.LDR(Wscratch0, Xhalt);
+             code.CBNZ(Wscratch0, fail);
+             EmitBlockLinkRelocation(code, ctx, terminal.next, BlockRelocationType::Branch);
+         }
+     }
+ 
+     code.l(fail);
++    EmitStoreUpper(code, ctx, terminal.next);
+     code.MOV(Wscratch0, A32::LocationDescriptor{terminal.next}.PC());
+     code.STR(Wscratch0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+ }
+ 
+-void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::LinkBlockFast terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+-    EmitSetUpperLocationDescriptor(code, ctx, terminal.next, initial_location);
+-
++void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::LinkBlockFast terminal, IR::LocationDescriptor, bool is_single_step) {
+     if (ctx.conf.HasOptimization(OptimizationFlag::BlockLinking) && !is_single_step) {
+         EmitBlockLinkRelocation(code, ctx, terminal.next, BlockRelocationType::Branch);
+     }
+ 
++    EmitStoreUpper(code, ctx, terminal.next);
+     code.MOV(Wscratch0, A32::LocationDescriptor{terminal.next}.PC());
+     code.STR(Wscratch0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
+     EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::PopRSBHint, IR::LocationDescriptor, bool is_single_step) {
++    EmitNeedUpper(code, ctx, true);
+     if (ctx.conf.HasOptimization(OptimizationFlag::ReturnStackBuffer) && !is_single_step) {
+         oaknut::Label fail;
+ 
+@@ -120,6 +132,7 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool is_single_step) {
++    EmitNeedUpper(code, ctx, true);
+     // Nestbox: look the next block up in AddressSpace's direct-mapped table
+     // (filled by the dispatcher) instead of always returning to it: indirect
+     // branches (computed gotos, virtual calls) stay in generated code.
+@@ -128,7 +141,7 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Fa
+ 
+         // A chain of indirect branches never reaches the dispatcher, which
+         // is where a halt is noticed: check it here.
+-        code.LDAR(Wscratch0, Xhalt);
++        code.LDR(Wscratch0, Xhalt);
+         code.CBNZ(Wscratch0, fail);
+ 
+         static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
+@@ -166,8 +179,9 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Ch
+ }
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::CheckHalt terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
++    EmitNeedUpper(code, ctx, true);
+     oaknut::Label fail;
+-    code.LDAR(Wscratch0, Xhalt);
++    code.LDR(Wscratch0, Xhalt);
+     code.CBNZ(Wscratch0, fail);
+     EmitA32Terminal(code, ctx, terminal.else_, initial_location, is_single_step);
+     code.l(fail);
+@@ -200,10 +214,11 @@ void EmitA32CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::
+     // it is therefore an unaligned single-copy atomic load: cores that check
+     // alignment (Cortex-A78/A55) raise SIGBUS, and only implementations that
+     // silently split it (Oryon) keep going. Read the word the field is.
+-    code.LDAR(Wscratch0, Xhalt);
+-    code.TST(Wscratch0, static_cast<u32>(HaltReason::MemoryAbort));
++    // Nestbox: in Wscratch1; a read's result is still in Xscratch0.
++    code.LDR(Wscratch1, Xhalt);
++    code.TST(Wscratch1, static_cast<u32>(HaltReason::MemoryAbort));
+     code.B(EQ, end);
+-    EmitSetUpperLocationDescriptor(code, ctx, current_location, ctx.block.Location());
++    EmitStoreUpper(code, ctx, current_location);
+     code.MOV(Wscratch0, current_location.PC());
+     code.STR(Wscratch0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
+     EmitRelocation(code, ctx, LinkTarget::ReturnFromRunCode);
+@@ -231,11 +246,15 @@ template<>
+ void EmitIR<IR::Opcode::A32GetRegister>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     const A32::Reg reg = inst->GetArg(0).GetA32RegRef();
+ 
++    if (reg != A32::Reg::PC) {
++        ctx.reg_alloc.GetArgumentInfo(inst);
++        ctx.reg_alloc.DefineAsPinned(inst, PINNED_GPR[static_cast<size_t>(reg)]);
++        return;
++    }
++
+     auto Wresult = ctx.reg_alloc.WriteW(inst);
+     RegAlloc::Realize(Wresult);
+ 
+-    // TODO: Detect if Gpr vs Fpr is more appropriate
+-
+     code.LDR(Wresult, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg));
+ }
+ 
+@@ -291,6 +310,11 @@ void EmitIR<IR::Opcode::A32SetRegister>(oaknut::CodeGenerator& code, EmitContext
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+ 
++    if (reg != A32::Reg::PC) {
++        ctx.reg_alloc.SetPinned(PINNED_GPR[static_cast<size_t>(reg)], args[1]);
++        return;
++    }
++
+     auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
+     RegAlloc::Realize(Wvalue);
+ 
+@@ -306,6 +330,13 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
+     const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::S0);
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[1].IsInGpr() && ctx.reg_alloc.IsLastUse(args[1])) {
++        auto Rvalue = ctx.reg_alloc.ReadW(args[1]);
++        RegAlloc::Realize(Rvalue);
++        code.STR(Rvalue, Xstate, offsetof(A32JitState, ext_regs) + sizeof(u32) * index);
++        return;
++    }
++
+     auto Svalue = ctx.reg_alloc.ReadS(args[1]);
+     RegAlloc::Realize(Svalue);
+ 
+@@ -321,6 +352,13 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
+     const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::D0);
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[1].IsInGpr() && ctx.reg_alloc.IsLastUse(args[1])) {
++        auto Rvalue = ctx.reg_alloc.ReadX(args[1]);
++        RegAlloc::Realize(Rvalue);
++        code.STR(Rvalue, Xstate, offsetof(A32JitState, ext_regs) + 2 * sizeof(u32) * index);
++        return;
++    }
++
+     auto Dvalue = ctx.reg_alloc.ReadD(args[1]);
+     RegAlloc::Realize(Dvalue);
+ 
+@@ -352,12 +390,13 @@ template<>
+ void EmitIR<IR::Opcode::A32GetCpsr>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto Wcpsr = ctx.reg_alloc.WriteW(inst);
+     RegAlloc::Realize(Wcpsr);
++    EmitNeedUpper(code, ctx, false);
+ 
+     static_assert(offsetof(A32JitState, cpsr_nzcv) + sizeof(u32) == offsetof(A32JitState, cpsr_q));
+ 
+-    code.LDP(Wscratch0, Wscratch1, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.LDR(Wscratch1, Xstate, offsetof(A32JitState, cpsr_q));
+     code.LDR(Wcpsr, Xstate, offsetof(A32JitState, cpsr_jaifm));
+-    code.ORR(Wcpsr, Wcpsr, Wscratch0);
++    code.ORR(Wcpsr, Wcpsr, Wpinned_nzcv);
+     code.ORR(Wcpsr, Wcpsr, Wscratch1);
+ 
+     code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_ge));
+@@ -381,13 +420,15 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     auto Wcpsr = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wcpsr);
++    EmitNeedUpper(code, ctx, false);
++    ctx.upper_stored = true;
+ 
+     // NZCV, Q flags
+-    code.AND(Wscratch0, Wcpsr, 0xF0000000);
++    code.AND(Wpinned_nzcv, Wcpsr, 0xF0000000);
+     code.AND(Wscratch1, Wcpsr, 1 << 27);
+ 
+     static_assert(offsetof(A32JitState, cpsr_nzcv) + sizeof(u32) == offsetof(A32JitState, cpsr_q));
+-    code.STP(Wscratch0, Wscratch1, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.STR(Wscratch1, Xstate, offsetof(A32JitState, cpsr_q));
+ 
+     // GE flags
+     // this does the following:
+@@ -429,19 +470,27 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[0].IsInFlags()) {
++        code.MRS(Xpinned_nzcv, oaknut::SystemReg::NZCV);
++        return;
++    }
+     auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnzcv);
+ 
+-    code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.MOV(Wpinned_nzcv, Wnzcv);
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZCVRaw>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[0].IsInFlags()) {
++        code.MRS(Xpinned_nzcv, oaknut::SystemReg::NZCV);
++        return;
++    }
+     auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnzcv);
+ 
+-    code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.MOV(Wpinned_nzcv, Wnzcv);
+ }
+ 
+ template<>
+@@ -452,9 +501,9 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
+ 
+     static_assert(offsetof(A32JitState, cpsr_nzcv) + sizeof(u32) == offsetof(A32JitState, cpsr_q));
+ 
+-    code.AND(Wscratch0, Wnzcv, 0xf000'0000);
++    code.AND(Wpinned_nzcv, Wnzcv, 0xf000'0000);
+     code.AND(Wscratch1, Wnzcv, 0x0800'0000);
+-    code.STP(Wscratch0, Wscratch1, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.STR(Wscratch1, Xstate, offsetof(A32JitState, cpsr_q));
+ }
+ 
+ template<>
+@@ -466,10 +515,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
+ 
+     // TODO: Track latent value
+ 
+-    code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-    code.AND(Wscratch0, Wscratch0, 0x30000000);
+-    code.ORR(Wscratch0, Wscratch0, Wnz);
+-    code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    code.AND(Wpinned_nzcv, Wpinned_nzcv, 0x30000000);
++    code.ORR(Wpinned_nzcv, Wpinned_nzcv, Wnz);
+ }
+ 
+ template<>
+@@ -482,20 +529,16 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+         if (args[1].IsImmediate()) {
+             const u32 carry = args[1].GetImmediateU1() ? 0x2000'0000 : 0;
+ 
+-            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-            code.AND(Wscratch0, Wscratch0, 0x10000000);
++            code.AND(Wpinned_nzcv, Wpinned_nzcv, 0x10000000);
+             if (carry) {
+-                code.ORR(Wscratch0, Wscratch0, carry);
++                code.ORR(Wpinned_nzcv, Wpinned_nzcv, carry);
+             }
+-            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+         } else {
+             auto Wc = ctx.reg_alloc.ReadW(args[1]);
+             RegAlloc::Realize(Wc);
+ 
+-            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-            code.AND(Wscratch0, Wscratch0, 0x10000000);
+-            code.ORR(Wscratch0, Wscratch0, Wc);
+-            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++            code.AND(Wpinned_nzcv, Wpinned_nzcv, 0x10000000);
++            code.ORR(Wpinned_nzcv, Wpinned_nzcv, Wc);
+         }
+     } else {
+         if (args[1].IsImmediate()) {
+@@ -503,23 +546,19 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+             auto Wnz = ctx.reg_alloc.ReadW(args[0]);
+             RegAlloc::Realize(Wnz);
+ 
+-            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-            code.AND(Wscratch0, Wscratch0, 0x10000000);
+-            code.ORR(Wscratch0, Wscratch0, Wnz);
++            code.AND(Wpinned_nzcv, Wpinned_nzcv, 0x10000000);
++            code.ORR(Wpinned_nzcv, Wpinned_nzcv, Wnz);
+             if (carry) {
+-                code.ORR(Wscratch0, Wscratch0, carry);
++                code.ORR(Wpinned_nzcv, Wpinned_nzcv, carry);
+             }
+-            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+         } else {
+             auto Wnz = ctx.reg_alloc.ReadW(args[0]);
+             auto Wc = ctx.reg_alloc.ReadW(args[1]);
+             RegAlloc::Realize(Wnz, Wc);
+ 
+-            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-            code.AND(Wscratch0, Wscratch0, 0x10000000);
+-            code.ORR(Wscratch0, Wscratch0, Wnz);
+-            code.ORR(Wscratch0, Wscratch0, Wc);
+-            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++            code.AND(Wpinned_nzcv, Wpinned_nzcv, 0x10000000);
++            code.ORR(Wpinned_nzcv, Wpinned_nzcv, Wnz);
++            code.ORR(Wpinned_nzcv, Wpinned_nzcv, Wc);
+         }
+     }
+ }
+@@ -529,8 +568,7 @@ void EmitIR<IR::Opcode::A32GetCFlag>(oaknut::CodeGenerator& code, EmitContext& c
+     auto Wflag = ctx.reg_alloc.WriteW(inst);
+     RegAlloc::Realize(Wflag);
+ 
+-    code.LDR(Wflag, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-    code.AND(Wflag, Wflag, 1 << 29);
++    code.AND(Wflag, Wpinned_nzcv, 1 << 29);
+ }
+ 
+ template<>
+@@ -580,6 +618,7 @@ void EmitIR<IR::Opcode::A32SetGEFlagsCompressed>(oaknut::CodeGenerator& code, Em
+ template<>
+ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    ctx.upper_stored = true;
+ 
+     const u32 upper_without_t = (A32::LocationDescriptor{ctx.block.EndLocation()}.SetSingleStepping(false).UniqueHash() >> 32) & 0xFFFFFFFE;
+ 
+@@ -614,13 +653,15 @@ void EmitIR<IR::Opcode::A32UpdateUpperLocationDescriptor>(oaknut::CodeGenerator&
+             return;
+         }
+     }
+-    EmitSetUpperLocationDescriptor(code, ctx, ctx.block.EndLocation(), ctx.block.Location());
++    EmitStoreUpper(code, ctx, ctx.block.EndLocation());
++    ctx.upper_stored = true;
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::A32CallSupervisor>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall();
++    EmitNeedUpper(code, ctx, true);
+ 
+     if (ctx.conf.enable_cycle_counting) {
+         code.LDR(X1, SP, offsetof(StackLayout, cycles_to_run));
+@@ -642,6 +683,7 @@ template<>
+ void EmitIR<IR::Opcode::A32ExceptionRaised>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall();
++    EmitNeedUpper(code, ctx, true);
+ 
+     if (ctx.conf.enable_cycle_counting) {
+         code.LDR(X1, SP, offsetof(StackLayout, cycles_to_run));
+@@ -684,6 +726,7 @@ template<>
+ void EmitIR<IR::Opcode::A32GetFpscr>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto Wfpscr = ctx.reg_alloc.WriteW(inst);
+     RegAlloc::Realize(Wfpscr);
++    EmitNeedUpper(code, ctx, false);
+     ctx.fpsr.SaveForCall();
+ 
+     static_assert(offsetof(A32JitState, fpsr) + sizeof(u32) == offsetof(A32JitState, fpsr_nzcv));
+@@ -700,6 +743,8 @@ void EmitIR<IR::Opcode::A32SetFpscr>(oaknut::CodeGenerator& code, EmitContext& c
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     auto Wfpscr = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wfpscr);
++    EmitNeedUpper(code, ctx, false);
++    ctx.upper_stored = true;
+     ctx.fpsr.Overwrite();
+ 
+     static_assert(offsetof(A32JitState, fpsr) + sizeof(u32) == offsetof(A32JitState, fpsr_nzcv));
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
+index fafb808..e9090a7 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
+@@ -31,7 +31,9 @@ static void CallCoprocCallback(oaknut::CodeGenerator& code, EmitContext& ctx, A3
+     }
+ 
+     code.MOV(Xscratch0, reinterpret_cast<u64>(callback.function));
++    StorePinned(code);
+     code.BLR(Xscratch0);
++    LoadPinned(code);
+ 
+     if (inst) {
+         ctx.reg_alloc.DefineAsRegister(inst, X0);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp b/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
+index 9e8c03c..7ab02e7 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
+@@ -199,6 +199,18 @@ void EmitIR<IR::Opcode::TestBit>(oaknut::CodeGenerator& code, EmitContext& ctx,
+     code.UBFX(Xresult, Xoperand, args[1].GetImmediateU8(), 1);
+ }
+ 
++// Nestbox: the host condition for the guest's flags; trashes the host's.
++static oaknut::Cond EmitTestCond(oaknut::CodeGenerator& code, IR::Cond cond) {
++    const int c = static_cast<int>(cond);
++    if (c < 8) {  // EQ NE CS CC MI PL VS VC
++        constexpr int bit[4]{30, 29, 31, 28};
++        code.TST(Wpinned_nzcv, u32{1} << bit[c / 2]);
++        return c % 2 == 0 ? oaknut::Cond::NE : oaknut::Cond::EQ;
++    }
++    code.MSR(oaknut::SystemReg::NZCV, Xpinned_nzcv);
++    return static_cast<oaknut::Cond>(cond);
++}
++
+ template<>
+ void EmitIR<IR::Opcode::ConditionalSelect32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+@@ -211,9 +223,8 @@ void EmitIR<IR::Opcode::ConditionalSelect32>(oaknut::CodeGenerator& code, EmitCo
+ 
+     // TODO: FSEL for fprs
+ 
+-    code.LDR(Wscratch0, Xstate, ctx.conf.state_nzcv_offset);
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
+-    code.CSEL(Wresult, Wthen, Welse, static_cast<oaknut::Cond>(cond));
++    const auto host_cond = EmitTestCond(code, cond);
++    code.CSEL(Wresult, Wthen, Welse, host_cond);
+ }
+ 
+ template<>
+@@ -228,9 +239,8 @@ void EmitIR<IR::Opcode::ConditionalSelect64>(oaknut::CodeGenerator& code, EmitCo
+ 
+     // TODO: FSEL for fprs
+ 
+-    code.LDR(Wscratch0, Xstate, ctx.conf.state_nzcv_offset);
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
+-    code.CSEL(Xresult, Xthen, Xelse, static_cast<oaknut::Cond>(cond));
++    const auto host_cond = EmitTestCond(code, cond);
++    code.CSEL(Xresult, Xthen, Xelse, host_cond);
+ }
+ 
+ template<>
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+index e02b84e..feeebb8 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+@@ -96,18 +96,16 @@ LinkTarget WrappedWriteMemoryLinkTarget(size_t bitsize) {
+     UNREACHABLE();
+ }
+ 
+-LinkTarget ExclusiveReadMemoryLinkTarget(size_t bitsize) {
++LinkTarget WrappedExclusiveWriteMemoryLinkTarget(size_t bitsize) {
+     switch (bitsize) {
+     case 8:
+-        return LinkTarget::ExclusiveReadMemory8;
++        return LinkTarget::WrappedExclusiveWriteMemory8;
+     case 16:
+-        return LinkTarget::ExclusiveReadMemory16;
++        return LinkTarget::WrappedExclusiveWriteMemory16;
+     case 32:
+-        return LinkTarget::ExclusiveReadMemory32;
++        return LinkTarget::WrappedExclusiveWriteMemory32;
+     case 64:
+-        return LinkTarget::ExclusiveReadMemory64;
+-    case 128:
+-        return LinkTarget::ExclusiveReadMemory128;
++        return LinkTarget::WrappedExclusiveWriteMemory64;
+     }
+     UNREACHABLE();
+ }
+@@ -175,9 +173,9 @@ void CallbackOnlyEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContex
+     ctx.reg_alloc.PrepareForCall({}, args[1]);
+     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
+ 
+-    code.MOV(Wscratch0, 1);
+-    code.STRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
+-    EmitRelocation(code, ctx, ExclusiveReadMemoryLinkTarget(bitsize));
++    code.STRB(WZR, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.STR(W1, Xstate, ctx.conf.state_exclusive_addr_offset);
++    EmitRelocation(code, ctx, ReadMemoryLinkTarget(bitsize));
+     if (ordered) {
+         code.DMB(oaknut::BarrierOp::ISH);
+     }
+@@ -192,6 +190,9 @@ void CallbackOnlyEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContex
+         ctx.reg_alloc.DefineAsRegister(inst, Q8);
+     } else {
+         EmitZeroExtendCallbackResult<bitsize>(code);
++        code.STR(X0, Xstate, ctx.conf.state_exclusive_value_offset);
++        code.MOV(Wscratch0, 1);
++        code.STRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
+         ctx.reg_alloc.DefineAsRegister(inst, X0);
+     }
+ }
+@@ -317,7 +318,7 @@ std::pair<oaknut::XReg, oaknut::XReg> InlinePageTableEmitVAddrLookup(oaknut::Cod
+     return std::make_pair(Xscratch0, Xscratch1);
+ }
+ 
+-template<std::size_t bitsize>
++template<std::size_t bitsize, bool fpr = false>
+ CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xbase, oaknut::XReg Xoffset, bool ordered, bool extend32 = false) {
+     const auto index_ext = extend32 ? oaknut::IndexExt::UXTW : oaknut::IndexExt::LSL;
+     const auto add_ext = extend32 ? oaknut::AddSubExt::UXTW : oaknut::AddSubExt::LSL;
+@@ -361,10 +362,18 @@ CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
+             code.LDRH(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
+             break;
+         case 32:
+-            code.LDR(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
++            if constexpr (fpr) {
++                code.LDR(oaknut::SReg{value_idx}, Xbase, Roffset, index_ext);
++            } else {
++                code.LDR(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
++            }
+             break;
+         case 64:
+-            code.LDR(oaknut::XReg{value_idx}, Xbase, Roffset, index_ext);
++            if constexpr (fpr) {
++                code.LDR(oaknut::DReg{value_idx}, Xbase, Roffset, index_ext);
++            } else {
++                code.LDR(oaknut::XReg{value_idx}, Xbase, Roffset, index_ext);
++            }
+             break;
+         case 128:
+             code.LDR(oaknut::QReg{value_idx}, Xbase, Roffset, index_ext);
+@@ -377,7 +386,7 @@ CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
+     return fastmem_location;
+ }
+ 
+-template<std::size_t bitsize>
++template<std::size_t bitsize, bool fpr = false>
+ CodePtr EmitMemoryStr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xbase, oaknut::XReg Xoffset, bool ordered, bool extend32 = false) {
+     const auto index_ext = extend32 ? oaknut::IndexExt::UXTW : oaknut::IndexExt::LSL;
+     const auto add_ext = extend32 ? oaknut::AddSubExt::UXTW : oaknut::AddSubExt::LSL;
+@@ -422,10 +431,18 @@ CodePtr EmitMemoryStr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
+             code.STRH(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
+             break;
+         case 32:
+-            code.STR(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
++            if constexpr (fpr) {
++                code.STR(oaknut::SReg{value_idx}, Xbase, Roffset, index_ext);
++            } else {
++                code.STR(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
++            }
+             break;
+         case 64:
+-            code.STR(oaknut::XReg{value_idx}, Xbase, Roffset, index_ext);
++            if constexpr (fpr) {
++                code.STR(oaknut::DReg{value_idx}, Xbase, Roffset, index_ext);
++            } else {
++                code.STR(oaknut::XReg{value_idx}, Xbase, Roffset, index_ext);
++            }
+             break;
+         case 128:
+             code.STR(oaknut::QReg{value_idx}, Xbase, Roffset, index_ext);
+@@ -466,6 +483,10 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+         if (ordered) {
+             code.DMB(oaknut::BarrierOp::ISH);
+         }
++        // The result may go into a guest register, which an abort leaves alone.
++        oaknut::Label done;
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, done);
++        code.l(done);
+         if constexpr (bitsize == 128) {
+             code.MOV(Rvalue.B16(), Q0.B16());
+         } else if constexpr (bitsize == 8) {
+@@ -475,7 +496,6 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+         } else {
+             code.MOV(Rvalue.toX(), Xscratch0);
+         }
+-        ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
+         code.B(*end);
+     });
+ 
+@@ -561,12 +581,14 @@ std::pair<oaknut::XReg, oaknut::XReg> FastmemEmitVAddrLookup(oaknut::CodeGenerat
+     return std::make_pair(Xfastmem, Xaddr);
+ }
+ 
+-template<size_t bitsize>
++template<size_t bitsize, bool fpr = false>
+ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
+     auto Rvalue = [&] {
+-        if constexpr (bitsize == 128) {
++        if constexpr (fpr) {
++            return ctx.reg_alloc.WriteVec<bitsize>(inst);
++        } else if constexpr (bitsize == 128) {
+             return ctx.reg_alloc.WriteQ(inst);
+         } else {
+             return ctx.reg_alloc.WriteReg<std::max<std::size_t>(bitsize, 32)>(inst);
+@@ -580,7 +602,7 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+ 
+     const auto [Xbase, Xoffset] = FastmemEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
+-    const auto fastmem_location = EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
++    const auto fastmem_location = EmitMemoryLdr<bitsize, fpr>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
+         ctx.ebi.fastmem_patch_info.emplace_back(
+@@ -599,7 +621,15 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+         if (ordered) {
+             code.DMB(oaknut::BarrierOp::ISH);
+         }
+-        if constexpr (bitsize == 128) {
++        // The result may go into a guest register, which an abort leaves alone.
++        oaknut::Label done;
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, done);
++        code.l(done);
++        if constexpr (fpr && bitsize == 32) {
++            code.FMOV(Rvalue, Wscratch0);
++        } else if constexpr (fpr) {
++            code.FMOV(Rvalue, Xscratch0);
++        } else if constexpr (bitsize == 128) {
+             code.MOV(Rvalue.B16(), Q0.B16());
+         } else if constexpr (bitsize == 8) {
+             code.UXTB(Rvalue.toW(), Wscratch0);
+@@ -608,19 +638,20 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+         } else {
+             code.MOV(Rvalue.toX(), Xscratch0);
+         }
+-        ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
+         code.B(*end);
+     });
+ 
+     code.l(*end);
+ }
+ 
+-template<size_t bitsize>
++template<size_t bitsize, bool fpr = false>
+ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
+     auto Rvalue = [&] {
+-        if constexpr (bitsize == 128) {
++        if constexpr (fpr) {
++            return ctx.reg_alloc.ReadVec<bitsize>(args[2]);
++        } else if constexpr (bitsize == 128) {
+             return ctx.reg_alloc.ReadQ(args[2]);
+         } else {
+             return ctx.reg_alloc.ReadReg<std::max<std::size_t>(bitsize, 32)>(args[2]);
+@@ -634,7 +665,7 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+ 
+     const auto [Xbase, Xoffset] = FastmemEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
+-    const auto fastmem_location = EmitMemoryStr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
++    const auto fastmem_location = EmitMemoryStr<bitsize, fpr>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
+         ctx.ebi.fastmem_patch_info.emplace_back(
+@@ -648,7 +679,13 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+             });
+ 
+         code.l(*fallback);
+-        if constexpr (bitsize == 128) {
++        if constexpr (fpr && bitsize == 32) {
++            code.MOV(Xscratch0, Xaddr);
++            code.FMOV(Wscratch1, Rvalue);
++        } else if constexpr (fpr) {
++            code.MOV(Xscratch0, Xaddr);
++            code.FMOV(Xscratch1, Rvalue);
++        } else if constexpr (bitsize == 128) {
+             code.MOV(Xscratch0, Xaddr);
+             code.MOV(Q0.B16(), Rvalue.B16());
+         } else {
+@@ -669,11 +706,135 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     code.l(*end);
+ }
+ 
++// Nestbox: load and store exclusive in translated code, with no monitor. The
++// load remembers the address and the value; the store succeeds if memory
++// still holds that value, under the host's own exclusive access. (As QEMU
++// does; the callbacks' compare and swap for pages that fault agrees.)
++template<size_t bitsize>
++void FastmemEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++    auto Rvalue = ctx.reg_alloc.WriteReg<std::max<std::size_t>(bitsize, 32)>(inst);
++    const bool ordered = IsOrdered(args[2].GetImmediateAccType());
++    ctx.fpsr.Spill();
++    ctx.reg_alloc.SpillFlags();
++    RegAlloc::Realize(Xaddr, Rvalue);
++
++    SharedLabel end = GenSharedLabel();
++
++    const auto location = EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xfastmem, Xaddr, ordered, true);
++
++    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, end, location] {
++        ctx.ebi.fastmem_patch_info.emplace_back(
++            location - ctx.ebi.entry_point,
++            FastmemPatchInfo{.marker = marker, .fc = FakeCall{.call_pc = mcl::bit_cast<u64>(code.xptr<void*>())}, .recompile = ctx.conf.recompile_on_fastmem_failure});
++
++        code.MOV(Xscratch0, Xaddr);
++        EmitRelocation(code, ctx, WrappedReadMemoryLinkTarget(bitsize));
++        if (ordered) {
++            code.DMB(oaknut::BarrierOp::ISH);
++        }
++        oaknut::Label done;
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, done);
++        code.l(done);
++        if constexpr (bitsize == 8) {
++            code.UXTB(Rvalue.toW(), Wscratch0);
++        } else if constexpr (bitsize == 16) {
++            code.UXTH(Rvalue.toW(), Wscratch0);
++        } else {
++            code.MOV(Rvalue.toX(), Xscratch0);
++        }
++        code.B(*end);
++    });
++
++    code.l(*end);
++    code.MOV(Wscratch0, 1);
++    code.STRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.STR(Xaddr->toW(), Xstate, ctx.conf.state_exclusive_addr_offset);
++    code.STR(Rvalue->toX(), Xstate, ctx.conf.state_exclusive_value_offset);
++}
++
++template<size_t bitsize>
++void FastmemEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, DoNotFastmemMarker marker) {
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++    auto Rvalue = ctx.reg_alloc.ReadReg<std::max<std::size_t>(bitsize, 32)>(args[2]);
++    auto Wstatus = ctx.reg_alloc.WriteW(inst);
++    const bool ordered = IsOrdered(args[3].GetImmediateAccType());
++    ctx.fpsr.Spill();
++    ctx.reg_alloc.SpillFlags();
++    RegAlloc::Realize(Xaddr, Rvalue, Wstatus);
++
++    SharedLabel fail = GenSharedLabel(), end = GenSharedLabel();
++
++    code.LDRB(Wscratch0, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.LDR(Wscratch1, Xstate, ctx.conf.state_exclusive_addr_offset);
++    code.STRB(WZR, Xstate, ctx.conf.state_exclusive_state_offset);
++    code.CBZ(Wscratch0, *fail);
++    code.EOR(Wscratch1, Wscratch1, Xaddr->toW());
++    code.CBNZ(Wscratch1, *fail);
++    code.ADD(Xscratch0, Xfastmem, Xaddr->toW(), oaknut::AddSubExt::UXTW);
++    code.LDR(Xscratch2, Xstate, ctx.conf.state_exclusive_value_offset);
++
++    const auto load = code.xptr<CodePtr>();
++    if constexpr (bitsize == 8) {
++        code.LDXRB(Wscratch1, Xscratch0);
++    } else if constexpr (bitsize == 16) {
++        code.LDXRH(Wscratch1, Xscratch0);
++    } else if constexpr (bitsize == 32) {
++        code.LDXR(Wscratch1, Xscratch0);
++    } else {
++        code.LDXR(Xscratch1, Xscratch0);
++    }
++    code.EOR(Xscratch1, Xscratch1, Xscratch2);
++    code.CBNZ(Xscratch1, *fail);
++    const auto store = code.xptr<CodePtr>();
++    if constexpr (bitsize == 8) {
++        ordered ? code.STLXRB(Wstatus, Rvalue, Xscratch0) : code.STXRB(Wstatus, Rvalue, Xscratch0);
++    } else if constexpr (bitsize == 16) {
++        ordered ? code.STLXRH(Wstatus, Rvalue, Xscratch0) : code.STXRH(Wstatus, Rvalue, Xscratch0);
++    } else {
++        ordered ? code.STLXR(Wstatus, Rvalue, Xscratch0) : code.STXR(Wstatus, Rvalue, Xscratch0);
++    }
++
++    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, Wstatus = *Wstatus, fail, end, load, store] {
++        for (const auto location : {load, store}) {
++            ctx.ebi.fastmem_patch_info.emplace_back(
++                location - ctx.ebi.entry_point,
++                FastmemPatchInfo{.marker = marker, .fc = FakeCall{.call_pc = mcl::bit_cast<u64>(code.xptr<void*>())}, .recompile = ctx.conf.recompile_on_fastmem_failure});
++        }
++
++        code.MOV(Xscratch0, Xaddr);
++        code.MOV(Xscratch1, Rvalue.toX());
++        EmitRelocation(code, ctx, WrappedExclusiveWriteMemoryLinkTarget(bitsize));
++        oaknut::Label done;
++        ctx.conf.emit_check_memory_abort(code, ctx, inst, done);
++        code.l(done);
++        code.MOV(Wstatus, Wscratch0);
++        code.B(*end);
++
++        code.l(*fail);
++        code.MOV(Wstatus, 1);
++        code.B(*end);
++    });
++
++    code.l(*end);
++}
++
+ }  // namespace
+ 
+ template<size_t bitsize>
+ void EmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     if (const auto marker = ShouldFastmem(ctx, inst)) {
++        // Nestbox: floating point values stay in floating point registers.
++        if constexpr (bitsize == 32 || bitsize == 64) {
++            const auto set = bitsize == 32 ? IR::Opcode::A32SetExtendedRegister32 : IR::Opcode::A32SetExtendedRegister64;
++            if (!IsOrdered(inst->GetArg(2).GetAccType()) && ctx.next_inst && ctx.next_inst->GetOpcode() == set
++                && !ctx.next_inst->GetArg(1).IsImmediate() && ctx.next_inst->GetArg(1).GetInst() == inst) {
++                FastmemEmitReadMemory<bitsize, true>(code, ctx, inst, *marker);
++                return;
++            }
++        }
+         FastmemEmitReadMemory<bitsize>(code, ctx, inst, *marker);
+     } else if (ctx.conf.page_table_pointer != 0) {
+         InlinePageTableEmitReadMemory<bitsize>(code, ctx, inst);
+@@ -684,12 +845,24 @@ void EmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* ins
+ 
+ template<size_t bitsize>
+ void EmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    if constexpr (bitsize != 128) {
++        if (const auto marker = ShouldFastmem(ctx, inst); marker && ShouldExt32(ctx)) {
++            FastmemEmitExclusiveReadMemory<bitsize>(code, ctx, inst, *marker);
++            return;
++        }
++    }
+     CallbackOnlyEmitExclusiveReadMemory<bitsize>(code, ctx, inst);
+ }
+ 
+ template<size_t bitsize>
+ void EmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     if (const auto marker = ShouldFastmem(ctx, inst)) {
++        if constexpr (bitsize == 32 || bitsize == 64) {
++            if (!IsOrdered(inst->GetArg(3).GetAccType()) && ctx.reg_alloc.IsInFpr(inst->GetArg(2))) {
++                FastmemEmitWriteMemory<bitsize, true>(code, ctx, inst, *marker);
++                return;
++            }
++        }
+         FastmemEmitWriteMemory<bitsize>(code, ctx, inst, *marker);
+     } else if (ctx.conf.page_table_pointer != 0) {
+         InlinePageTableEmitWriteMemory<bitsize>(code, ctx, inst);
+@@ -700,6 +873,12 @@ void EmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* in
+ 
+ template<size_t bitsize>
+ void EmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    if constexpr (bitsize != 128) {
++        if (const auto marker = ShouldFastmem(ctx, inst); marker && ShouldExt32(ctx)) {
++            FastmemEmitExclusiveWriteMemory<bitsize>(code, ctx, inst, *marker);
++            return;
++        }
++    }
+     CallbackOnlyEmitExclusiveWriteMemory<bitsize>(code, ctx, inst);
+ }
+ 
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp b/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+index e42e5cb..a3e3b16 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+@@ -48,15 +48,9 @@ using VectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T>>
+ 
+ template<typename EmitFn>
+ static void MaybeStandardFPSCRValue(oaknut::CodeGenerator& code, EmitContext& ctx, bool fpcr_controlled, EmitFn emit) {
+-    if (ctx.FPCR(fpcr_controlled) != ctx.FPCR()) {
+-        code.MOV(Wscratch0, ctx.FPCR(fpcr_controlled).Value());
+-        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+-        emit();
+-        code.MOV(Wscratch0, ctx.FPCR().Value());
+-        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+-    } else {
+-        emit();
+-    }
++    // Left set for the block's next ones and for the next block.
++    EnsureFpcr(code, ctx, ctx.FPCR(fpcr_controlled).Value());
++    emit();
+ }
+ 
+ template<typename EmitFn>
+diff --git a/src/dynarmic/backend/arm64/emit_context.h b/src/dynarmic/backend/arm64/emit_context.h
+index 92983be..36d48e5 100644
+--- a/src/dynarmic/backend/arm64/emit_context.h
++++ b/src/dynarmic/backend/arm64/emit_context.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include <functional>
++#include <optional>
+ #include <memory>
+ #include <vector>
+ 
+@@ -42,6 +43,15 @@ struct EmitContext {
+ 
+     std::vector<std::function<void()>> deferred_emits;
+ 
++    // Nestbox: the IR instruction after the one being emitted (or null).
++    const IR::Inst* next_inst = nullptr;
++    // A32: the block has stored the upper half of its next location (T, IT,
++    // E, FPSCR mode). Direct links leave it to the paths out of translated
++    // code; who reads it in a block stores it first.
++    bool upper_stored = false;
++    // The host's FPCR, once this block has set or checked it.
++    std::optional<u32> host_fpcr;
++
+     FP::FPCR FPCR(bool fpcr_controlled = true) const {
+         const FP::FPCR fpcr = conf.descriptor_to_fpcr(block.Location());
+         return fpcr_controlled ? fpcr : fpcr.ASIMDStandardValue();
+diff --git a/src/dynarmic/backend/arm64/reg_alloc.cpp b/src/dynarmic/backend/arm64/reg_alloc.cpp
+index ade5b3f..84c6f7e 100644
+--- a/src/dynarmic/backend/arm64/reg_alloc.cpp
++++ b/src/dynarmic/backend/arm64/reg_alloc.cpp
+@@ -20,6 +20,8 @@
+ #include "dynarmic/backend/arm64/fpsr_manager.h"
+ #include "dynarmic/backend/arm64/verbose_debugging_output.h"
+ #include "dynarmic/common/always_false.h"
++#include "dynarmic/ir/microinstruction.h"
++#include "dynarmic/ir/opcodes.h"
+ 
+ namespace Dynarmic::Backend::Arm64 {
+ 
+@@ -162,6 +164,11 @@ void RegAlloc::PrepareForCall(std::optional<Argument::copyable_reference> arg0,
+         }
+     }
+ 
++    // The callee may change the guest's registers.
++    for (int i : PINNED_GPR) {
++        SpillGpr(i);
++    }
++
+     const std::array<std::optional<Argument::copyable_reference>, 4> args{arg0, arg1, arg2, arg3};
+ 
+     // AAPCS64 Next General-purpose Register Number
+@@ -213,6 +220,96 @@ void RegAlloc::DefineAsRegister(IR::Inst* inst, oaknut::Reg reg) {
+     info.expected_uses += inst->UseCount();
+ }
+ 
++void RegAlloc::DefineAsPinned(IR::Inst* inst, int index) {
++    defined_insts.insert(inst);
++
++    ASSERT(!ValueLocation(inst));
++    auto& info = gprs[index];
++    info.values.push_back(inst);
++    info.expected_uses += inst->UseCount();
++}
++
++// Opcodes whose code for a register result ends in the one instruction that
++// writes it, without branches.
++static bool EndsInItsResult(const IR::Inst* inst) {
++    switch (inst->GetOpcode()) {
++    case IR::Opcode::Add32:
++    case IR::Opcode::Sub32:
++    case IR::Opcode::Mul32:
++    case IR::Opcode::And32:
++    case IR::Opcode::AndNot32:
++    case IR::Opcode::Eor32:
++    case IR::Opcode::Or32:
++    case IR::Opcode::Not32:
++    case IR::Opcode::ZeroExtendByteToWord:
++    case IR::Opcode::ZeroExtendHalfToWord:
++    case IR::Opcode::SignExtendByteToWord:
++    case IR::Opcode::SignExtendHalfToWord:
++    case IR::Opcode::ConditionalSelect32:
++        return true;
++    case IR::Opcode::LogicalShiftLeft32:
++    case IR::Opcode::LogicalShiftRight32:
++    case IR::Opcode::ArithmeticShiftRight32:
++    case IR::Opcode::RotateRight32:
++        return inst->GetArg(1).IsImmediate();
++    default:
++        return false;
++    }
++}
++
++// The destination of a data-processing instruction that only writes Rd.
++static bool WritesOnlyRd(u32 insn, int rd) {
++    if (static_cast<int>(insn & 31) != rd) {
++        return false;
++    }
++    if ((insn & 0x1c000000) == 0x10000000) {                  // immediate
++        const bool movk = (insn & 0x7f800000) == 0x72800000;  // these read Rd
++        const bool bfm = (insn & 0x7f800000) == 0x33000000;
++        return !movk && !bfm;
++    }
++    return (insn & 0x0e000000) == 0x0a000000;  // register
++}
++
++void RegAlloc::SetPinned(int index, Argument& arg) {
++    const oaknut::XReg pin{index};
++    const auto evict = [&] {
++        auto& info = gprs[index];
++        ASSERT(!info.locked && !info.realized);
++        // Values this instruction does not use again need no copy.
++        if (info.values.empty() || info.accumulated_uses + info.uses_this_inst == info.expected_uses) {
++            return;
++        }
++        const int to = AllocateRegister(gprs, gpr_order);
++        SpillGpr(to);
++        code.MOV(oaknut::XReg{to}, pin);
++        gprs[to] = std::exchange(info, {});
++    };
++
++    if (arg.IsImmediate()) {
++        evict();
++        code.MOV(pin.toW(), arg.GetImmediateU32());
++        return;
++    }
++    if (const auto loc = ValueLocation(arg.value.GetInst()); loc->kind == HostLoc::Kind::Gpr && loc->index == index) {
++        return;
++    }
++    // The value was just computed, from the register's old value (else the
++    // hint had put it here): make that instruction write here instead.
++    const IR::Inst* const def = arg.value.GetInst();
++    if (const auto loc = ValueLocation(def); loc->kind == HostLoc::Kind::Gpr && def == last.inst && code.xptr<u32*>() == last.end
++                                             && EndsInItsResult(def) && gprs[index].IsCompletelyEmpty()
++                                             && WritesOnlyRd(last.end[-1], loc->index)) {
++        last.end[-1] = (last.end[-1] & ~u32{31}) | static_cast<u32>(index);
++        gprs[index] = std::exchange(gprs[loc->index], {});
++        return;
++    }
++
++    auto Wvalue = ReadW(arg);
++    Realize(Wvalue);
++    evict();
++    code.MOV(pin.toW(), Wvalue);
++}
++
+ void RegAlloc::UpdateAllUses() {
+     for (auto& gpr : gprs) {
+         gpr.UpdateUses();
+@@ -378,6 +475,10 @@ int RegAlloc::RealizeWriteImpl(const IR::Inst* value) {
+     ASSERT(!ValueLocation(value));
+ 
+     if constexpr (kind == HostLoc::Kind::Gpr) {
++        if (hint.inst == value && gprs[hint.index].IsCompletelyEmpty()) {
++            gprs[hint.index].SetupLocation(value);
++            return hint.index;
++        }
+         const int new_location_index = AllocateRegister(gprs, gpr_order);
+         SpillGpr(new_location_index);
+         gprs[new_location_index].SetupLocation(value);
+@@ -436,6 +537,7 @@ int RegAlloc::AllocateRegister(const std::array<HostLocInfo, 32>& regs, const st
+     std::vector<int> candidates;
+     std::copy_if(order.begin(), order.end(), std::back_inserter(candidates), [&](int i) { return regs[i].MaybeAllocatable(); });
+ 
++    ASSERT(!candidates.empty());
+     // TODO: LRU
+     std::uniform_int_distribution<size_t> dis{0, candidates.size() - 1};
+     return candidates[dis(rand_gen)];
+diff --git a/src/dynarmic/backend/arm64/reg_alloc.h b/src/dynarmic/backend/arm64/reg_alloc.h
+index 8df29d2..e3c09b6 100644
+--- a/src/dynarmic/backend/arm64/reg_alloc.h
++++ b/src/dynarmic/backend/arm64/reg_alloc.h
+@@ -63,6 +63,7 @@ public:
+     // Only valid if not immediate
+     HostLoc::Kind CurrentLocationKind() const;
+     bool IsInGpr() const { return !IsImmediate() && CurrentLocationKind() == HostLoc::Kind::Gpr; }
++    bool IsInFlags() const { return !IsImmediate() && CurrentLocationKind() == HostLoc::Kind::Flags; }
+     bool IsInFpr() const { return !IsImmediate() && CurrentLocationKind() == HostLoc::Kind::Fpr; }
+ 
+ private:
+@@ -281,6 +282,23 @@ public:
+     void DefineAsExisting(IR::Inst* inst, Argument& arg);
+     void DefineAsRegister(IR::Inst* inst, oaknut::Reg reg);
+ 
++    // Nestbox: guest registers in pinned host registers (abi.h). A value got
++    // from one stays there until the register is set (SetPinned moves it).
++    void DefineAsPinned(IR::Inst* inst, int index);
++    // The value inst defines is set into this pinned register next.
++    struct {
++        const IR::Inst* inst = nullptr;
++        int index = 0;
++    } hint;
++    // The instruction emitted last, and where its code ends.
++    struct {
++        const IR::Inst* inst = nullptr;
++        u32* end = nullptr;
++    } last;
++    void SetPinned(int index, Argument& arg);
++    bool IsInFpr(const IR::Value& value) const { return !value.IsImmediate() && ValueLocation(value.GetInst())->kind == HostLoc::Kind::Fpr; }
++    bool IsLastUse(const Argument& arg) { return ValueInfo(arg.value.GetInst()).IsOneRemainingUse(); }
++
+     void ReadWriteFlags(Argument& read, IR::Inst* write);
+     void SpillFlags();
+     void SpillAll();
+diff --git a/src/dynarmic/backend/arm64/stack_layout.h b/src/dynarmic/backend/arm64/stack_layout.h
+index f095523..9da5e59 100644
+--- a/src/dynarmic/backend/arm64/stack_layout.h
++++ b/src/dynarmic/backend/arm64/stack_layout.h
+@@ -37,6 +37,9 @@ struct alignas(16) StackLayout {
+ 
+     u32 save_host_fpcr;
+ 
++    // Nestbox: what the host's FPCR holds now (EnsureFpcr).
++    u32 current_fpcr;
++
+     bool check_bit;
+ };
+ 
+diff --git a/src/dynarmic/frontend/A32/a32_ir_emitter.cpp b/src/dynarmic/frontend/A32/a32_ir_emitter.cpp
+index 8f2ad01..4fdcec0 100644
+--- a/src/dynarmic/frontend/A32/a32_ir_emitter.cpp
++++ b/src/dynarmic/frontend/A32/a32_ir_emitter.cpp
+@@ -71,6 +71,10 @@ IR::U128 IREmitter::GetVector(ExtReg reg) {
+ 
+ void IREmitter::SetRegister(const Reg reg, const IR::U32& value) {
+     ASSERT(reg != A32::Reg::PC);
++    if (select_cond) {
++        Inst(Opcode::A32SetRegister, IR::Value(reg), ConditionalSelect(*select_cond, value, GetRegister(reg)));
++        return;
++    }
+     Inst(Opcode::A32SetRegister, IR::Value(reg), value);
+ }
+ 
+diff --git a/src/dynarmic/frontend/A32/a32_ir_emitter.h b/src/dynarmic/frontend/A32/a32_ir_emitter.h
+index 08911fd..a1c5926 100644
+--- a/src/dynarmic/frontend/A32/a32_ir_emitter.h
++++ b/src/dynarmic/frontend/A32/a32_ir_emitter.h
+@@ -5,11 +5,13 @@
+ 
+ #pragma once
+ 
++#include <optional>
+ #include <utility>
+ 
+ #include <mcl/stdint.hpp>
+ 
+ #include "dynarmic/frontend/A32/a32_location_descriptor.h"
++#include "dynarmic/ir/cond.h"
+ #include "dynarmic/ir/ir_emitter.h"
+ #include "dynarmic/ir/value.h"
+ 
+@@ -33,6 +35,10 @@ public:
+ 
+     LocationDescriptor current_location;
+ 
++    /// Nestbox: the instruction being translated is conditional, and registers
++    /// it sets keep their value where this fails (ConditionalSelect).
++    std::optional<IR::Cond> select_cond;
++
+     size_t ArchVersion() const;
+ 
+     u32 PC() const;
+diff --git a/src/dynarmic/frontend/A32/translate/conditional_state.cpp b/src/dynarmic/frontend/A32/translate/conditional_state.cpp
+index dfb6697..861052e 100644
+--- a/src/dynarmic/frontend/A32/translate/conditional_state.cpp
++++ b/src/dynarmic/frontend/A32/translate/conditional_state.cpp
+@@ -31,6 +31,10 @@ bool IsConditionPassed(TranslatorVisitor& v, IR::Cond cond) {
+     ASSERT_MSG(v.cond_state != ConditionalState::Break,
+                "This should never happen. We requested a break but that wasn't honored.");
+ 
++    if (v.ir.select_cond) {
++        return true;
++    }
++
+     if (cond == IR::Cond::NV) {
+         // NV conditional is obsolete
+         v.cond_state = ConditionalState::Break;
+@@ -79,4 +83,55 @@ bool IsConditionPassed(TranslatorVisitor& v, IR::Cond cond) {
+     return true;
+ }
+ 
++void BeginSelect(TranslatorVisitor& v, IR::Cond cond) {
++    if (cond == IR::Cond::AL || cond == IR::Cond::NV) {
++        return;
++    }
++    if (v.cond_state == ConditionalState::Translating) {
++        if (v.ir.block.ConditionFailedLocation() == v.ir.current_location && cond == v.ir.block.GetCondition()) {
++            return;  // part of the block's own conditional run
++        }
++        v.cond_state = ConditionalState::Trailing;
++    }
++    v.ir.select_cond = cond;
++}
++
++// Data processing without flags, not to the PC.
++bool CanSelectArm(u32 i) {
++    if (((i >> 26) & 3) != 0 || (i & (1 << 20)) || ((i >> 12) & 15) == 15) {
++        return false;
++    }
++    const u32 op = (i >> 21) & 15;
++    if (i & (1 << 25)) {
++        return op != 9 && op != 11;  // MSR, hints; 8 and 10 are MOVW and MOVT
++    }
++    return (op < 8 || op > 11) && (i & 0x90) != 0x90;  // not multiplies, extra loads
++}
++
++// In an IT block these leave the flags alone.
++bool CanSelectThumb16(u32 i) {
++    if (i < 0x2800) return true;                     // shifts, add, subtract, MOV immediate
++    if (i >= 0x3000 && i < 0x4000) return true;      // ADD, SUB immediate
++    if (i >= 0x4000 && i < 0x4400) {                 // data processing
++        const u32 op = (i >> 6) & 15;
++        return op != 8 && op != 10 && op != 11;      // TST, CMP, CMN
++    }
++    if ((i & 0xFD00) == 0x4400) {                    // ADD, MOV high registers
++        return ((i & 7) | ((i >> 4) & 8)) != 15;
++    }
++    return (i & 0xFF00) == 0xB200;                   // extends
++}
++
++bool CanSelectThumb32(u32 i) {
++    const u32 rd = (i >> 8) & 15;
++    if (rd == 15 || rd == 13) return false;
++    if ((i & 0xFA108000) == 0xF0000000) return true;  // modified immediate, no flags
++    if ((i & 0xFE100000) == 0xEA000000) return true;  // shifted register, no flags
++    if ((i & 0xFA008000) == 0xF2000000) {
++        const u32 op = (i >> 20) & 31;
++        return op == 0 || op == 4 || op == 10 || op == 12 || op == 20 || op == 22 || op == 28;
++    }
++    return false;
++}
++
+ }  // namespace Dynarmic::A32
+diff --git a/src/dynarmic/frontend/A32/translate/conditional_state.h b/src/dynarmic/frontend/A32/translate/conditional_state.h
+index 5aff5cc..55410dd 100644
+--- a/src/dynarmic/frontend/A32/translate/conditional_state.h
++++ b/src/dynarmic/frontend/A32/translate/conditional_state.h
+@@ -7,6 +7,8 @@
+ 
+ #include <mcl/stdint.hpp>
+ 
++#include <mcl/stdint.hpp>
++
+ namespace Dynarmic::IR {
+ enum class Cond;
+ }  // namespace Dynarmic::IR
+@@ -30,4 +32,12 @@ enum class ConditionalState {
+ bool CondCanContinue(ConditionalState cond_state, const A32::IREmitter& ir);
+ bool IsConditionPassed(TranslatorVisitor& v, IR::Cond cond);
+ 
++/// Nestbox: for a conditional instruction that only sets a general register,
++/// from registers and flags: translate it as a select, not as a new block.
++/// The caller clears ir.select_cond after the instruction.
++void BeginSelect(TranslatorVisitor& v, IR::Cond cond);
++bool CanSelectArm(u32 instruction);
++bool CanSelectThumb16(u32 instruction);
++bool CanSelectThumb32(u32 instruction);
++
+ }  // namespace Dynarmic::A32
+diff --git a/src/dynarmic/frontend/A32/translate/impl/vfp.cpp b/src/dynarmic/frontend/A32/translate/impl/vfp.cpp
+index 67f2212..19fac4b 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/vfp.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/vfp.cpp
+@@ -1257,7 +1257,9 @@ bool TranslatorVisitor::vfp_VLDR(Cond cond, bool U, bool D, Reg n, size_t Vd, bo
+     const auto base = n == Reg::PC ? ir.Imm32(ir.AlignPC(4)) : ir.GetRegister(n);
+     const auto address = U ? ir.Add(base, ir.Imm32(imm32)) : ir.Sub(base, ir.Imm32(imm32));
+ 
+-    if (sz) {
++    if (sz && !ir.current_location.EFlag()) {
++        ir.SetExtendedRegister(d, ir.ReadMemory64(address, IR::AccType::ATOMIC));
++    } else if (sz) {
+         auto lo = ir.ReadMemory32(address, IR::AccType::ATOMIC);
+         auto hi = ir.ReadMemory32(ir.Add(address, ir.Imm32(4)), IR::AccType::ATOMIC);
+         if (ir.current_location.EFlag()) {
+diff --git a/src/dynarmic/frontend/A32/translate/translate_arm.cpp b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+index 04bca57..09197ec 100644
+--- a/src/dynarmic/frontend/A32/translate/translate_arm.cpp
++++ b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+@@ -41,6 +41,9 @@ IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, c
+             tcb->PreCodeTranslationHook(false, arm_pc, visitor.ir);
+             ticks_for_instruction = tcb->GetTicksForCode(false, arm_pc, *arm_instruction);
+ 
++            if (CanSelectArm(*arm_instruction)) {
++                BeginSelect(visitor, static_cast<IR::Cond>(*arm_instruction >> 28));
++            }
+             if (const auto vfp_decoder = DecodeVFP<TranslatorVisitor>(*arm_instruction)) {
+                 should_continue = vfp_decoder->get().call(visitor, *arm_instruction);
+             } else if (const auto asimd_decoder = DecodeASIMD<TranslatorVisitor>(*arm_instruction)) {
+@@ -50,6 +53,7 @@ IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, c
+             } else {
+                 should_continue = visitor.arm_UDF();
+             }
++            visitor.ir.select_cond.reset();
+         } else {
+             visitor.current_instruction_size = 4;
+ 
+diff --git a/src/dynarmic/frontend/A32/translate/translate_thumb.cpp b/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
+index f6de158..d90a5c5 100644
+--- a/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
++++ b/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
+@@ -124,6 +124,9 @@ IR::Block TranslateThumb(LocationDescriptor descriptor, TranslateCallbacks* tcb,
+             tcb->PreCodeTranslationHook(true, arm_pc, visitor.ir);
+             ticks_for_instruction = tcb->GetTicksForCode(true, arm_pc, thumb_instruction);
+ 
++            if (is_thumb_16 ? CanSelectThumb16(thumb_instruction) : CanSelectThumb32(thumb_instruction)) {
++                BeginSelect(visitor, visitor.ir.current_location.IT().Cond());
++            }
+             if (IsUnconditionalInstruction(is_thumb_16, thumb_instruction) || visitor.ThumbConditionPassed()) {
+                 if (is_thumb_16) {
+                     if (const auto decoder = DecodeThumb16<TranslatorVisitor>(static_cast<u16>(thumb_instruction))) {
+@@ -149,6 +152,7 @@ IR::Block TranslateThumb(LocationDescriptor descriptor, TranslateCallbacks* tcb,
+                     }
+                 }
+             }
++            visitor.ir.select_cond.reset();
+         } else {
+             visitor.current_instruction_size = 2;
+ 
+diff --git a/src/dynarmic/ir/opt/a32_get_set_elimination_pass.cpp b/src/dynarmic/ir/opt/a32_get_set_elimination_pass.cpp
+index dd11cf8..7be0263 100644
+--- a/src/dynarmic/ir/opt/a32_get_set_elimination_pass.cpp
++++ b/src/dynarmic/ir/opt/a32_get_set_elimination_pass.cpp
+@@ -360,6 +360,15 @@ void RegisterPass(IR::Block& block) {
+             if (inst->ReadsFromCoreRegister() || inst->WritesToCoreRegister()) {
+                 reg_info = {};
+                 ext_reg_info = {};
++            } else if (inst->IsMemoryReadOrWrite()) {
++                // Nestbox: this may fault, and the guest's signal handler
++                // sees the registers set before it.
++                for (auto& info : reg_info) {
++                    info.last_set_instruction.reset();
++                }
++                for (auto& info : ext_reg_info) {
++                    info.last_set_instruction.reset();
++                }
+             }
+             break;
+         }

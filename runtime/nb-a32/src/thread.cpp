@@ -147,6 +147,12 @@ template<typename T> bool Env::cas(uint32_t a, T v, T expected) {
         fault(a, true);
         return false;
     }
+    if (a % sizeof(T)) {  // as the CPU: exclusives must be aligned
+        fault(a, true);
+        t->fault_sig = SIGBUS;
+        t->fault_code = 1;  // BUS_ADRALN
+        return false;
+    }
     code_write(a, sizeof v);
     return __atomic_compare_exchange_n(reinterpret_cast<T*>(g2h(a)), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }

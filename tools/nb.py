@@ -1807,7 +1807,8 @@ def cmd_guest_sh(_args) -> int:
                 f"-- /system/bin/sh"], check=False).returncode
 
 
-A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod", "t_acqrel"]
+A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod", "t_acqrel", "t_cond", "t_fpmode",
+             "t_excl"]
 # Built for ARMv8 AArch32 (load-acquire, store-release); the others for ARMv7.
 A32_V8 = {"t_acqrel"}
 # Behaviour a real CPU does not define (code changed without cacheflush,
@@ -1883,17 +1884,18 @@ def cmd_a32_test(args) -> int:
 
 
 def cmd_a32_bench(args) -> int:
-    """Card Y9: the CPU benchmark (bench/bench.c) and the syscall one
-    (bench/syscall.c), each natively as 32-bit and under nb-a32 (inside its
+    """Card Y9: the CPU benchmarks (bench/bench.c, and bench/mix.c for what
+    apps spend time on) and the syscall one (bench/syscall.c), each natively as 32-bit and under nb-a32 (inside its
     zone filter, under tools/a32-guard.sh), side by side."""
     exe = ".exe" if os.name == "nt" else ""
     host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
     clang = ndk_root() / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"clang{exe}"
     out = ROOT / "build" / "a32-tests"
     out.mkdir(parents=True, exist_ok=True)
-    names = ["bench", "syscall", "pingpong"]
+    names = ["bench", "mix", "syscall", "pingpong"]
     for n in names:
-        run([str(clang), "--target=armv7a-linux-androideabi29", "-mthumb", "-O2", "-static", "-Wall",
+        flags = ["-ffast-math"] if n == "mix" else []  # NEON for its vector loop
+        run([str(clang), "--target=armv7a-linux-androideabi29", "-mthumb", "-O2", *flags, "-static", "-Wall",
              "-o", str(out / f"b_{n}"), str(A32_DIR / "bench" / f"{n}.c")], cwd=ROOT)
     a32 = build_a32()
     sh(f"mkdir -p {A32_DEV}")
