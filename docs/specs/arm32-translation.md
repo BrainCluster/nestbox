@@ -1040,9 +1040,23 @@ that zygote does not have open. The fork takes 33-50 ms, mostly
 for copying zygote's page tables; the F3's kernel has no transparent huge
 pages, which would make them smaller.
 
+On the F6 (no AArch32; 7.1 from `nbox-7-1-arm64`), the same day and guest,
+0.4.2's `nb-a32` against this one, records cleared in between:
+
+| | 0.4.2 | 9.8 |
+|---|---|---|
+| `app32bench` in a new guest, no records yet | 1470 ms | 1041 ms |
+| after three recorded starts, two medians of 12 | 738, 754 ms | 421, 427 ms |
+| `app32bench` after that | 815 ms | 434 ms |
+| frame time, work (then) | 17.64, 5.13 ms | 16.71, 8.12 ms |
+| zygote's resident memory for blocks ahead | +102 MB | +120 MB |
+
+(9.6 measured 986-989 ms on the F6 with `app32bench`.)
+
 Tested on the F3: `test a32`, `test a32bench` (same checksums), and
-translated `app32test`, `uitest` and `m4` (7.1) and `e4` (4.4). Not on the
-F6 or with other Android versions.
+translated `app32test`, `uitest` and `m4` (7.1) and `e4` (4.4). On the F6:
+`app32test`, `uitest`, `installtest` and `m4` (7.1). Not with other Android
+versions.
 
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
