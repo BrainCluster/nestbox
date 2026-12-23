@@ -887,6 +887,51 @@ fn open_status(host: *const u8, flags: u32) -> Option<isize> {
     }
 }
 
+/// Opens a memfd holding `/proc/cpuinfo` as an ARMv7 kernel shows it, for
+/// 32-bit guest programs ([`crate::cpuinfo`]). `None`: open the real one.
+#[cfg(target_arch = "arm")]
+fn open_cpuinfo(flags: u32) -> Option<isize> {
+    let mut buf = [0u8; 8192];
+    let mut n = 0;
+    // SAFETY: plain syscalls on our own buffer.
+    unsafe {
+        let fd = sys!(
+            nr::OPENAT,
+            AT_FDCWD,
+            c"/proc/cpuinfo".as_ptr(),
+            O_RDONLY | O_CLOEXEC
+        );
+        if fd < 0 {
+            return None;
+        }
+        while n < buf.len() {
+            let r = sys!(nr::READ, fd, buf.as_mut_ptr().add(n), buf.len() - n);
+            if r <= 0 {
+                break;
+            }
+            n += r as usize;
+        }
+        sys!(nr::CLOSE, fd);
+        if n == 0 {
+            return None;
+        }
+        crate::cpuinfo::to_armv7(&mut buf[..n]);
+        let out = sys!(
+            nr::MEMFD_CREATE,
+            c"cpuinfo".as_ptr(),
+            if flags & O_CLOEXEC != 0 { 1 } else { 0 }
+        );
+        if out < 0 {
+            return None;
+        }
+        let first = crate::cpuinfo::FIRST;
+        sys!(nr::WRITE, out, first.as_ptr(), first.len());
+        sys!(nr::WRITE, out, buf.as_ptr(), n);
+        sys!(nr::LSEEK, out, 0, 0, 0, 0);
+        Some(out)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Syscall handlers. All are `unsafe` because they dereference guest pointers.
 // ---------------------------------------------------------------------------
@@ -906,6 +951,13 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
         && (leaf == b"status" || (leaf.starts_with(b"task/") && leaf.ends_with(b"/status")))
         && flags & 3 == O_RDONLY
         && let Some(fd) = open_status(hp.ptr(), flags)
+    {
+        return Ok(fd);
+    }
+    #[cfg(target_arch = "arm")]
+    if g.bytes() == b"/proc/cpuinfo"
+        && flags & 3 == O_RDONLY
+        && let Some(fd) = open_cpuinfo(flags)
     {
         return Ok(fd);
     }

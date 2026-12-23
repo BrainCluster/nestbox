@@ -9,6 +9,7 @@
 #![no_builtins]
 
 pub mod bpf;
+pub mod cpuinfo;
 pub mod elf;
 pub mod path;
 

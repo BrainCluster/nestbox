@@ -392,6 +392,29 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     // intermediate, which the helper context then draws into m_tex, so it
     // takes the read surface's format.
     const bool gl2 = tInfo->currContext->isGL2();
+
+    // A program may swap with a framebuffer object of its own bound; the
+    // window's picture is still the one to show, not that object's.
+    typedef void (GL_APIENTRY *BindFramebufferOES)(GLenum, GLuint);
+    static const BindFramebufferOES bindFramebuffer1 =
+            (BindFramebufferOES)gles1_dispatch_get_proc_func("glBindFramebufferOES", NULL);
+    GLint guestFbo = 0;
+    if (gl2) {
+        s_gles2.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &guestFbo);
+        if (guestFbo) s_gles2.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    } else {
+        s_gles1.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &guestFbo);
+        if (guestFbo) bindFramebuffer1(GL_FRAMEBUFFER, 0);
+    }
+    const auto restoreFbo = [&]() {
+        if (!guestFbo) return;
+        if (gl2) {
+            s_gles2.glBindFramebuffer(GL_FRAMEBUFFER, guestFbo);
+        } else {
+            bindFramebuffer1(GL_FRAMEBUFFER, guestFbo);
+        }
+    };
+
     GLint red = 0, alpha = 0;
     if (gl2) {
         s_gles2.glGetIntegerv(GL_RED_BITS, &red);
@@ -407,6 +430,7 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     // save the helper's draw, but that draw also turns the picture upright:
     // a direct copy showed the guest upside down.)
     if (red > 0 && want != m_blitFormat && !setBlitFormat(want)) {
+        restoreFbo();
         return false;
     }
 
@@ -433,6 +457,7 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
         s_gles1.glFlush();
         s_gles1.glBindTexture(GL_TEXTURE_2D, currTexBind);
     }
+    restoreFbo();
 
     ScopedHelperContext context(m_helper);
     if (!context.isOk()) {

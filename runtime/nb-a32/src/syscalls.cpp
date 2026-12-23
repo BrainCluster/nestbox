@@ -198,9 +198,11 @@ constexpr uint32_t PER_LINUX32_TYPE = 0x0008;
 // (arch/arm64/kernel/cpuinfo.c, c_show): a model name line and the 32-bit
 // feature names. Programs of Android 4.4's time look for "vfp"/"neon" in
 // it (FMOD Ex will not start without them). Made from the host's; a kernel
-// without 32-bit support (the F6) cannot show it itself.
+// without 32-bit support (the F6) cannot show it itself. The processor is an
+// ARMv7, with the "Processor" line of 32-bit kernels, as the shim shows it to
+// native programs (nb-shim's cpuinfo.rs says why).
 static std::string compat_cpuinfo(const std::string& host) {
-    std::string out;
+    std::string out = "Processor\t: ARMv7 Processor rev 1 (v7l)\n";
     size_t pos = 0;
     auto field = [](const std::string& line) {
         size_t c = line.find(':');
@@ -217,7 +219,7 @@ static std::string compat_cpuinfo(const std::string& host) {
             size_t rev = host.find("CPU revision", pos), next = host.find("processor", pos);
             std::string r = rev != std::string::npos && (next == std::string::npos || rev < next)
                                 ? field(host.substr(rev, host.find('\n', rev) - rev)) : "0";
-            out += "model name\t: ARMv8 Processor rev " + r + " (v8l)\n";
+            out += "model name\t: ARMv7 Processor rev " + r + " (v7l)\n";
         } else if (line.rfind("Features", 0) == 0) {
             std::string f = " " + field(line) + " ", feat = "Features\t: half thumb fastmult";
             auto has = [&](const char* n) { return f.find(std::string(" ") + n + " ") != std::string::npos; };
@@ -233,6 +235,8 @@ static std::string compat_cpuinfo(const std::string& host) {
             for (const char* n : {"evtstrm", "aes", "pmull", "sha1", "sha2", "crc32"})
                 if (has(n)) feat += std::string(" ") + n;
             out += feat + '\n';
+        } else if (line.rfind("CPU architecture", 0) == 0) {
+            out += "CPU architecture: 7\n";
         } else if (line.rfind("Processor", 0) == 0 || line.rfind("model name", 0) == 0) {
             // Older arm64 kernels' first line ("Processor : AArch64 ..."),
             // replaced by the model name above.

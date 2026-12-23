@@ -20,6 +20,19 @@
 #include "OpenGLESDispatch/EGLDispatch.h"
 #include "DispatchTables.h"
 
+#include <atomic>
+
+// Nestbox: names for textures of our own in a guest's context. Guest texture
+// names reach the driver as they are, and a program may bind or delete any
+// name, made by glGenTextures or not. With a name from glGenTextures, a game
+// that deleted one it did not own took the texture its frames are copied
+// through, and its window stayed black. No program counts this far; the
+// names are unique because contexts can share their textures.
+static GLuint nextOwnTexture() {
+    static std::atomic<GLuint> next(0x6e620000);
+    return next++;
+}
+
 RenderContext* RenderContext::create(EGLDisplay display,
                                      EGLConfig config,
                                      EGLContext sharedContext,
@@ -72,13 +85,11 @@ GLuint RenderContext::imageTexture(uint64_t id, EGLImageKHR image) {
         }
         mImageTextures.erase(mImageTextures.begin());
     }
-    GLuint tex = 0;
+    const GLuint tex = nextOwnTexture();
     if (mIsGl2) {
-        s_gles2.glGenTextures(1, &tex);
         s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
         s_gles2.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     } else {
-        s_gles1.glGenTextures(1, &tex);
         s_gles1.glBindTexture(GL_TEXTURE_2D, tex);
         s_gles1.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     }

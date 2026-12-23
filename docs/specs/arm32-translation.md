@@ -495,7 +495,8 @@ is 2.8 s (3.85 s on the F3), its per-frame work 7.1 ms (13.5 ms).
   `nb-a32` (the F6's kernel cannot) `nb-a32` writes that one itself for a
   `PER_LINUX32` guest, from the host's: a model name line and the 32-bit
   feature names, as `arch/arm64/kernel/cpuinfo.c` would (`t_files` checks
-  it, natively and translated).
+  it, natively and translated). Since 2026-12-23 both ways show an ARMv7
+  processor instead of an ARMv8 one (syscalls.md section 4).
 - The first 4.4 boot after `guest setup` once had ContactsProvider's
   "column mimetype is not unique": two of its threads filling the new
   database at once, a race in 4.4's own code (seen on real devices) that a

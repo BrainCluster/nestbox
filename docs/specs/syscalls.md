@@ -115,6 +115,7 @@ Applied to guest paths under `/proc/self`, `/proc/thread-self` and
 | `…/cmdline` (`open`) | synthesized memfd: the real content minus the first two strings (loader path, guest exe path) |
 | `…/maps`, `…/smaps` (`open`) | pass unchanged in M1. (Filtering loader lines and translating paths is a later card if a guest needs it) |
 | `/proc/<init host pid>` | also reachable as `/proc/1` |
+| `/proc/cpuinfo` (`open`, 32-bit programs) | synthesized memfd: the real content as an ARMv7 phone shows it (`nb-shim`'s `cpuinfo.rs`): a first line `Processor : ARMv7 Processor rev 1 (v7l)`, and 7 for the architecture. The kernel's 32-bit view of an arm64 CPU says `ARMv8` and 8, which no phone of Android 4.4's time did: old Mono (many Unity games) takes the digit after `ARMv` for the instruction set, knows no 8, generates code for the oldest ARM and aborts ("wrong maximal instruction length of instruction r4const"). `nb-a32` writes the same for translated programs |
 
 ## 5. exec (card V7)
 
