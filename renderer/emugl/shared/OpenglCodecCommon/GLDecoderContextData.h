@@ -19,6 +19,7 @@
 #include <string>
 
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 // Convenient class used to hold the common context data shared
@@ -74,8 +75,92 @@ public:
         }
     }
 
+    // Nestbox: what is known of each vertex array, to keep the driver from
+    // reading memory that is not there. A program may enable an array it
+    // never gave data (Android 4.4's encoder then sends none, or a type of
+    // garbage), and phones' drivers survive it or take the program down; here
+    // the driver runs in the renderer, and the whole virtual phone went.
+
+    // Bytes of one element of |size| values of |type|, 0 if there is no such.
+    static size_t elementBytes(int size, unsigned type) {
+        if (size < 1 || size > 4) return 0;
+        switch (type) {
+            case 0x1400: case 0x1401: return size;                // (unsigned) byte
+            case 0x1402: case 0x1403: case 0x8D61: return size * 2;  // short, half float
+            case 0x1404: case 0x1405: case 0x1406: case 0x140C: return size * 4;
+            case 0x8368: case 0x8D9F: return 4;                    // 2_10_10_10
+            default: return 0;
+        }
+    }
+
+    void enableArray(unsigned loc, bool on) {
+        if (loc >= kMaxVertexAttributes) return;
+        if (on) mEnabled |= bit(loc); else mEnabled &= ~bit(loc);
+    }
+
+    // The array's data is the |len| bytes stored for it.
+    void setClientArray(unsigned loc, size_t element, size_t len) {
+        if (loc >= kMaxVertexAttributes) return;
+        mArrays[loc] = Array{0, element, element ? len / element : 0};
+        mInBuffer &= ~bit(loc);
+    }
+
+    // The array's data is in buffer object |buffer| (0: nowhere).
+    void setBufferArray(unsigned loc, unsigned buffer) {
+        if (loc >= kMaxVertexAttributes) return;
+        mArrays[loc] = Array{buffer, 0, 0};
+        if (buffer) mInBuffer |= bit(loc); else mInBuffer &= ~bit(loc);
+    }
+
+    // Deleting a buffer detaches it from the current context's arrays.
+    void deleteBuffer(unsigned buffer) {
+        if (!buffer) return;
+        for (unsigned i = 0; i < kMaxVertexAttributes; i++) {
+            if (mArrays[i].buffer == buffer) setBufferArray(i, 0);
+        }
+    }
+
+    // Is an array enabled whose data did not come from a buffer object?
+    bool hasClientArrays() const { return (mEnabled & ~mInBuffer) != 0; }
+
+    // The enabled arrays (a bit each) without data for |vertices| vertices.
+    uint64_t missingArrays(uint64_t vertices) const {
+        uint64_t out = 0;
+        for (uint64_t left = mEnabled & ~mInBuffer; left; left &= left - 1) {
+            const unsigned i = __builtin_ctzll(left);
+            if (mArrays[i].count == 0 || mArrays[i].count < vertices) out |= bit(i);
+        }
+        return out;
+    }
+
+    // How many vertices a draw with these client indices needs.
+    static uint64_t verticesOf(const void* indices, size_t count, unsigned type) {
+        uint32_t top = 0;
+        for (size_t i = 0; i < count; i++) {
+            uint32_t v = type == 0x1401 ? ((const uint8_t*)indices)[i] : 0;
+            if (type == 0x1403) memcpy(&v, (const uint8_t*)indices + i * 2, 2);
+            if (type == 0x1405) memcpy(&v, (const uint8_t*)indices + i * 4, 4);
+            if (v > top) top = v;
+        }
+        return count ? (uint64_t)top + 1 : 0;
+    }
+
+    // GL ES 1: the texture unit glEnableClientState and glTexCoordPointer mean.
+    unsigned clientUnit = 0;
+
 private:
     static const int kMaxVertexAttributes = 64;
+
+    struct Array {
+        unsigned buffer;   // its buffer object, 0: client data
+        size_t element;    // bytes of one vertex's value
+        size_t count;      // vertices there is client data for
+    };
+    static uint64_t bit(unsigned i) { return 1ull << i; }
+
+    Array mArrays[kMaxVertexAttributes] = {};
+    uint64_t mEnabled = 0;
+    uint64_t mInBuffer = 0;
 
     std::vector<std::string> mPointerData;
     unsigned mNumLocations = 0;

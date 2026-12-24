@@ -165,6 +165,16 @@ int main(void) {
     sigaction(SIGUSR1, NULL, &cur_sa);
     CHECK("SA_RESETHAND", cur_sa.sa_handler == SIG_DFL);
 
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = h_segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGSEGV, NULL, &cur_sa);
+    CHECK("the SIGSEGV action reads back", cur_sa.sa_sigaction == h_segv);
+    got = 0;
+    if (!sigsetjmp(jb, 1)) { raise(SIGSEGV); }
+    CHECK("a sent SIGSEGV reaches the handler", got == SIGSEGV && got_code <= 0);
+
     // A fault becomes SIGSEGV at the faulting address, and the handler can
     // leave it (ART's null checks do much the same).
     memset(&sa, 0, sizeof sa);

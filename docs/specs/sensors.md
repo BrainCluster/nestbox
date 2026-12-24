@@ -98,7 +98,9 @@ one of them gives a guest that lists the feature but not the sensor.
 
 `SensorBridge` runs in `DisplayActivity` from `onStart` to `onStop`: the
 guest gets readings only while its display is shown, and a guest app left
-running in the background keeps none of the phone's sensors on. It
+running in the background keeps none of the phone's sensors on (a debug
+build's `VmService` also runs it without a display on the `SENSORS`
+action, for `tools/gametest.py`). It
 listens to the sensors the supervisor asks for, at its period (no faster
 than 200 Hz, the most an app may ask without `HIGH_SAMPLING_RATE_SENSORS`),
 and sends each reading with its own timestamp; the guest shares the

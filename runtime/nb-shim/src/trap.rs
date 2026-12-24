@@ -1823,6 +1823,158 @@ fn set_ids(n: u32, a: &[usize; 6]) -> isize {
 const SIGSYS_BYTE: usize = (SIGSYS - 1) / 8;
 const SIGSYS_BIT: u8 = 1 << ((SIGSYS - 1) % 8);
 
+// ---------------------------------------------------------------------------
+// Code in data memory (arm32): phones up to Android 2.2 or so ran code from
+// any readable memory, and games of the time built with Marmalade ("Airplay")
+// copy theirs into malloc's. The first fault of a process that is a jump into
+// private anonymous read-write memory makes that mapping executable. Any
+// other fault puts the guest's own handler in place, for good, and happens
+// again under it.
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "arm")]
+mod old_code {
+    use super::*;
+    use core::cell::UnsafeCell;
+
+    pub const SIGSEGV: usize = 11;
+    const SEGV_ACCERR: i32 = 2;
+
+    struct Guest(UnsafeCell<KSigaction>);
+    // SAFETY: written only by a thread setting the process's SIGSEGV action;
+    // two doing so at once race on a real phone too.
+    unsafe impl Sync for Guest {}
+    static GUEST: Guest = Guest(UnsafeCell::new(KSigaction {
+        handler: 0,
+        flags: 0,
+        restorer: 0,
+        mask: [0; 2],
+    }));
+
+    /// The action to install for the guest's `act`: ours in front of a
+    /// handler, the guest's own for SIG_DFL and SIG_IGN.
+    ///
+    /// # Safety
+    /// None beyond the static's rule above.
+    pub unsafe fn wrap(act: KSigaction) -> KSigaction {
+        if act.handler <= 1 {
+            return act;
+        }
+        // SAFETY: see GUEST.
+        unsafe { *GUEST.0.get() = act };
+        KSigaction {
+            handler: on_segv as *const () as usize,
+            flags: act.flags | SA_SIGINFO,
+            ..act
+        }
+    }
+
+    /// The guest's action ours stands in front of.
+    pub fn guest() -> KSigaction {
+        // SAFETY: see GUEST.
+        unsafe { *GUEST.0.get() }
+    }
+
+    pub fn is_ours(act: &KSigaction) -> bool {
+        act.handler == on_segv as *const () as usize
+    }
+
+    unsafe extern "C" fn on_segv(sig: i32, info: *const i32, uc: *const u8) {
+        // SAFETY: the kernel passes a siginfo and a ucontext; plain syscalls.
+        unsafe {
+            let code = *info.add(2);
+            let addr = *info.cast::<u8>().add(SI_ADDR).cast::<usize>();
+            let pc = *uc.add(UC_REGS).cast::<usize>().add(REG_LR_SP_PC[2]);
+            if code == SEGV_ACCERR
+                && pc & !1 == addr & !1
+                && let Some((lo, hi)) = data_mapping(addr)
+                && make_executable(lo, hi) == 0
+            {
+                return;
+            }
+            sys!(nr::RT_SIGACTION, sig, GUEST.0.get(), 0, 8);
+            if code <= 0 {
+                // Sent, not a fault: it does not come again by itself.
+                let (pid, tid) = (sys!(nr::GETPID), sys!(nr::GETTID));
+                sys!(nr::TGKILL, pid, tid, sig);
+            }
+        }
+    }
+
+    /// Makes `lo..hi` executable, also when it holds this thread's stack: old
+    /// engines allocate both from one heap. SELinux refuses that to an app
+    /// (execstack) if the stack pointer lies in the mapping during the call,
+    /// so it points at nothing then, with every signal blocked.
+    ///
+    /// # Safety
+    /// `lo..hi` is one mapping of the guest's.
+    unsafe fn make_executable(lo: usize, hi: usize) -> isize {
+        let (all, mut old) = ([!0u32; 2], [0u32; 2]);
+        let ret: isize;
+        // SAFETY: nothing uses the stack between the two moves of sp, and no
+        // signal can arrive there. r7 is saved by hand, as in sys::raw.
+        unsafe {
+            sys!(nr::RT_SIGPROCMASK, 2, all.as_ptr(), old.as_mut_ptr(), 8);
+            core::arch::asm!("mov {r7}, r7", "mov {sp}, sp", "mov r7, {n}", "mov sp, {none}",
+                 "svc 0", "mov sp, {sp}", "mov r7, {r7}",
+                 r7 = out(reg) _, sp = out(reg) _,
+                 n = in(reg) nr::MPROTECT as usize, none = in(reg) 16usize,
+                 inlateout("r0") lo => ret, in("r1") hi - lo, in("r2") 7usize);
+            sys!(nr::RT_SIGPROCMASK, 2, old.as_ptr(), 0, 8);
+        }
+        ret
+    }
+
+    /// The private anonymous read-write mapping that holds `addr`.
+    fn data_mapping(addr: usize) -> Option<(usize, usize)> {
+        let mut buf = [0u8; 1024];
+        let (mut len, mut found) = (0, None);
+        // SAFETY: plain syscalls on our own buffer.
+        unsafe {
+            let fd = sys!(
+                nr::OPENAT,
+                AT_FDCWD,
+                c"/proc/self/maps".as_ptr(),
+                O_RDONLY | O_CLOEXEC,
+                0
+            );
+            if fd < 0 {
+                return None;
+            }
+            loop {
+                let r = sys!(nr::READ, fd, buf.as_mut_ptr().add(len), buf.len() - len);
+                if r <= 0 {
+                    break;
+                }
+                len += r as usize;
+                let mut at = 0;
+                while let Some(end) = buf[at..len].iter().position(|&c| c == b'\n') {
+                    found = found.or(holds(&buf[at..at + end], addr));
+                    at += end + 1;
+                }
+                if at == 0 && len == buf.len() {
+                    at = len; // no line is this long; give up on it
+                }
+                buf.copy_within(at..len, 0);
+                len -= at;
+            }
+            sys!(nr::CLOSE, fd);
+        }
+        found
+    }
+
+    /// `line`'s range, if it holds `addr` and is "rw-p" of no file
+    /// (`lo-hi perms offset dev inode path`).
+    fn holds(line: &[u8], addr: usize) -> Option<(usize, usize)> {
+        let mut words = line.split(|&c| c == b' ').filter(|w| !w.is_empty());
+        let (range, perms) = (words.next()?, words.next()?);
+        let inode = words.nth(2)?;
+        let dash = range.iter().position(|&c| c == b'-')?;
+        let (lo, hi) = (parse_hex(&range[..dash]), parse_hex(&range[dash + 1..]));
+        (perms == b"rw-p" && inode == b"0" && (lo..hi).contains(&addr)).then_some((lo, hi))
+    }
+}
+
 /// # Safety
 /// Pointers in `a` follow the `rt_sigaction` contract.
 unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
@@ -1849,8 +2001,25 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
             }
             return 0;
         }
+        #[cfg(target_arch = "arm")]
+        let seen = {
+            let before = old_code::guest();
+            move |r: isize| {
+                let old = a[2] as *mut KSigaction;
+                if r == 0
+                    && a[0] == old_code::SIGSEGV
+                    && !old.is_null()
+                    && old_code::is_ours(&old.read_unaligned())
+                {
+                    old.write_unaligned(before);
+                }
+                r
+            }
+        };
+        #[cfg(not(target_arch = "arm"))]
+        let seen = |r: isize| r;
         if act.is_null() {
-            return raw(nr::RT_SIGACTION as usize, a);
+            return seen(raw(nr::RT_SIGACTION as usize, a));
         }
         // With --trace the fault reporter keeps its signals.
         if st().profile & PROFILE_TRACE != 0 && FAULT_SIGNALS.contains(&a[0]) {
@@ -1860,9 +2029,13 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         let mut copy = act.read_unaligned();
         let bytes = copy.mask.as_mut_ptr().cast::<u8>();
         *bytes.add(SIGSYS_BYTE) &= !SIGSYS_BIT;
+        #[cfg(target_arch = "arm")]
+        if a[0] == old_code::SIGSEGV {
+            copy = old_code::wrap(copy);
+        }
         let mut b = *a;
         b[1] = &copy as *const KSigaction as usize;
-        raw(nr::RT_SIGACTION as usize, &b)
+        seen(raw(nr::RT_SIGACTION as usize, &b))
     }
 }
 

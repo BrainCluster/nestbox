@@ -59,6 +59,24 @@ private:
 
     static int gles1_APIENTRY s_glFinishRoundTrip(void *self);
 
+    // Nestbox: draws leave out enabled arrays without data (see
+    // GLDecoderContextData). These replace calls that carry no |self|.
+    static void gles1_APIENTRY guardDrawArrays(GLenum mode, GLint first, GLsizei count);
+    static void gles1_APIENTRY guardDeleteBuffers(GLsizei n, const GLuint* names);
+    static void gles1_APIENTRY guardEnableClientState(GLenum array);
+    static void gles1_APIENTRY guardDisableClientState(GLenum array);
+    static void gles1_APIENTRY guardClientActiveTexture(GLenum texture);
+    void clientArray(unsigned loc, GLint size, GLenum type, GLuint datalen);
+    void setArray(unsigned loc, bool on);
+    glEnableClientState_server_proc_t m_enableClientState;
+    glDisableClientState_server_proc_t m_disableClientState;
+    glClientActiveTexture_server_proc_t m_clientActiveTexture;
+    template <class Draw> void guarded(uint64_t vertices, Draw draw);
+    void drawElements(GLenum mode, GLsizei count, GLenum type, const void* data, GLuint datalen);
+    void bufferArray(unsigned loc, GLint size, GLenum type, GLsizei stride);
+    glDrawArrays_server_proc_t m_drawArrays;
+    glDeleteBuffers_server_proc_t m_deleteBuffers;
+
     static void * s_getProc(const char *name, void *userData);
 
     GLDecoderContextData *m_contextData;

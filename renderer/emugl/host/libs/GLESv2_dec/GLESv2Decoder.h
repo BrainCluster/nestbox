@@ -44,5 +44,19 @@ private:
     static void gles2_APIENTRY s_glDrawElementsData(void *self, GLenum mode, GLsizei count, GLenum type, void * data, GLuint datalen);
     static void gles2_APIENTRY s_glShaderString(void *self, GLuint shader, const GLchar* string, GLsizei len);
     static int  gles2_APIENTRY s_glFinishRoundTrip(void *self);
+
+    // Nestbox: draws leave out enabled arrays without data (see
+    // GLDecoderContextData). These replace calls that carry no |self|.
+    static void gles2_APIENTRY guardDrawArrays(GLenum mode, GLint first, GLsizei count);
+    static void gles2_APIENTRY guardDeleteBuffers(GLsizei n, const GLuint* names);
+    static void gles2_APIENTRY guardEnableArray(GLuint index);
+    static void gles2_APIENTRY guardDisableArray(GLuint index);
+    glEnableVertexAttribArray_server_proc_t m_enableArray;
+    glDisableVertexAttribArray_server_proc_t m_disableArray;
+    template <class Draw> void guarded(uint64_t vertices, Draw draw);
+    void drawElements(GLenum mode, GLsizei count, GLenum type, const void* data, GLuint datalen);
+    void bufferArray(unsigned loc, GLint size, GLenum type, GLsizei stride);
+    glDrawArrays_server_proc_t m_drawArrays;
+    glDeleteBuffers_server_proc_t m_deleteBuffers;
 };
 #endif

@@ -154,6 +154,9 @@ def boot(translate32: bool, cpu: bool) -> None:
             time.sleep(12)
             # No lock screen, and a screen that stays on.
             nb.guest_sh("mkdir -p /data/local/tmp; chmod 777 /data/local/tmp; input keyevent 82; input keyevent 3")
+            # The phone's motion sensors, which otherwise need the display:
+            # some games wait for a first reading.
+            nb.vm_service(nb.pkg_name(None), "SENSORS", check=False)
             return
         time.sleep(3)
     nb.die("the guest does not boot")
@@ -527,7 +530,8 @@ def cmd_run(args) -> int:
 MISBEHAVE = nb.ROOT / "testapps" / "misbehave" / "build" / "outputs" / "apk" / "release" / "misbehave-release.apk"
 SELFTEST = {"good": None, "crash": "java crash", "native": "native crash", "exit": "closed itself",
             "hang": "hang", "black": "blank screen", "leak": "processes left behind",
-            "gl1names": None, "gl2names": None, "gl1fbo": None, "gl2fbo": None}
+            "gl1names": None, "gl2names": None, "gl1fbo": None, "gl2fbo": None,
+            "gl1arrays": None, "gl2arrays": None}
 
 
 def cmd_selftest(args) -> int:

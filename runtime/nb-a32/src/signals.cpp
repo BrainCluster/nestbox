@@ -124,7 +124,9 @@ void on_host(int sig, siginfo_t* info, void* ucv) {
     // now, the write is made again on return.
     if (sig == SIGSEGV && info->si_code == SEGV_ACCERR && code_fault(reinterpret_cast<uint64_t>(info->si_addr)))
         return;
-    if (!t || is_sync(sig)) {
+    // One that was sent (raise, or a crash handler passing its signal on)
+    // goes to the guest like any other.
+    if (!t || (is_sync(sig) && info->si_code > 0)) {
         // A fault in nb-a32 itself (Dynarmic passes on what is not its own).
         // Into the container's log too (a32.log): stderr is often nowhere.
         // Not signal-safe, but the process ends here anyway.

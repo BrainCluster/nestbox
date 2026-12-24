@@ -652,10 +652,10 @@ VM_SLOTS = [VM_SERVICE, f"{BASE_PKG}.VmService1", f"{BASE_PKG}.VmService2"]
 
 
 def vm_service(pkg: str, action: str, check=True) -> None:
-    """Sends START, STOP or SHOT to the app's VmService. It is not exported:
+    """Sends START, STOP, SHOT or SENSORS to the app's VmService. It is not exported:
     with root directly, otherwise through the debug build's test runner
     activity, which passes it on (phones without root). START goes to slot
-    0; STOP and SHOT to every slot, and only the one running the container
+    0; the others to every slot, and only the one running the container
     acts on them."""
     if has_root():
         for service in (VM_SLOTS[:1] if action == "START" else VM_SLOTS):

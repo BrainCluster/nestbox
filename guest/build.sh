@@ -144,6 +144,9 @@ patches() {
     git -C "$AOSP/system/extras" checkout -q -- su/su.c
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.c
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
+    # eglSwapBuffers after the window is gone.
+    git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp
+    python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish-opengl/system/egl/egl.cpp"
 }
 
 build() {
@@ -283,7 +286,10 @@ nestbox5_tree() {
 # (connectivity44.py). The GL
 # pipe stream reads only what is missing (pipestream44.py), and a GL
 # thread's freed state is not used again at its exit (threadinfo44.py).
-# GLES 1's glBufferData takes NULL data (bufferdata44.py).
+# GLES 1's glBufferData takes NULL data (bufferdata44.py), vertex arrays
+# without data are left out (arrays44.py), games made for Android 1.5 may
+# pass ordinary buffers (indirect44.py), and a window that went away gives
+# an error, not a crash (swapnull.py, also for 5.1 and 7.1).
 # Gralloc gives the CPU buffers the GPU drew: SurfaceFlinger's screenshots
 # (gralloc44.py).
 # Settings' status screen asks for a phone only where there is mobile data
@@ -323,6 +329,13 @@ patches4() {
     git -C "$AOSP/packages/apps/Settings" checkout -q -- \
         src/com/android/settings/deviceinfo/Status.java AndroidManifest.xml
     python3.8 "$HERE/patches/packages_apps_Settings/status44.py" "$AOSP/packages/apps/Settings"
+    git -C "$AOSP/frameworks/base" checkout -q -- core/jni/com_google_android_gles_jni_GLImpl.cpp
+    python3.8 "$HERE/patches/frameworks_base/indirect44.py" "$AOSP/frameworks/base"
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/shared/OpenglCodecCommon/GLClientState.cpp \
+        opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
+    python3.8 "$HERE/patches/device_goldfish/arrays44.py" "$AOSP/device/generic/goldfish"
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
+    python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
 }
 
 # Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the
@@ -339,6 +352,9 @@ patches5() {
     git -C "$AOSP/system/extras" checkout -q -- su/su.c
     git -C "$AOSP/system/core" checkout -q -- include/private/android_filesystem_config.h
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
+    # eglSwapBuffers after the window is gone.
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
+    python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
 }
 
 # Android 9's versions of the 7.1 patches: the libc fast path (R4) and su

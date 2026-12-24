@@ -57,6 +57,62 @@ void *GLESv2Decoder::s_getProc(const char *name, void *userData)
     return func;
 }
 
+// Nestbox: the decoder of this thread, for the calls that carry no |self|.
+static thread_local GLESv2Decoder* tDecoder = nullptr;
+
+void GLESv2Decoder::guardDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    GLESv2Decoder* ctx = tDecoder;
+    const uint64_t vertices = first >= 0 && count > 0 ? (uint64_t)first + count : 0;
+    ctx->guarded(vertices, [&] { ctx->m_drawArrays(mode, first, count); });
+}
+
+void GLESv2Decoder::guardDeleteBuffers(GLsizei n, const GLuint* names) {
+    GLESv2Decoder* ctx = tDecoder;
+    if (ctx->m_contextData) {
+        for (GLsizei i = 0; i < n; i++) ctx->m_contextData->deleteBuffer(names[i]);
+    }
+    ctx->m_deleteBuffers(n, names);
+}
+
+// The array at |loc| is in the buffer object bound now.
+// (A description the driver refuses leaves the array what it had before,
+// which may be nothing.)
+void GLESv2Decoder::bufferArray(unsigned loc, GLint size, GLenum type, GLsizei stride) {
+    GLint buffer = 0;
+    if (GLDecoderContextData::elementBytes(size, type) && stride >= 0)
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buffer);
+    if (m_contextData) m_contextData->setBufferArray(loc, buffer);
+}
+
+// Indices from the stream, |datalen| bytes.
+void GLESv2Decoder::drawElements(GLenum mode, GLsizei count, GLenum type, const void* data, GLuint datalen) {
+    const uint64_t each = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 4;
+    if (count > 0 && (!data || datalen < count * each)) return;
+    uint64_t vertices = 0;
+    if (count > 0 && m_contextData && m_contextData->hasClientArrays()) {
+        vertices = GLDecoderContextData::verticesOf(data, count, type);
+    }
+    guarded(vertices, [&] { glDrawElements(mode, count, type, data); });
+}
+
+void GLESv2Decoder::guardEnableArray(GLuint index) {
+    if (tDecoder->m_contextData) tDecoder->m_contextData->enableArray(index, true);
+    tDecoder->m_enableArray(index);
+}
+
+void GLESv2Decoder::guardDisableArray(GLuint index) {
+    if (tDecoder->m_contextData) tDecoder->m_contextData->enableArray(index, false);
+    tDecoder->m_disableArray(index);
+}
+
+template <class Draw>
+void GLESv2Decoder::guarded(uint64_t vertices, Draw draw) {
+    const uint64_t missing = m_contextData ? m_contextData->missingArrays(vertices) : 0;
+    for (uint64_t m = missing; m; m &= m - 1) m_disableArray(__builtin_ctzll(m));
+    draw();
+    for (uint64_t m = missing; m; m &= m - 1) m_enableArray(__builtin_ctzll(m));
+}
+
 int GLESv2Decoder::initGL(get_proc_func_t getProcFunc, void *getProcFuncData)
 {
     this->initDispatchByName(getProcFunc, getProcFuncData);
@@ -69,6 +125,16 @@ int GLESv2Decoder::initGL(get_proc_func_t getProcFunc, void *getProcFuncData)
     glDrawElementsData = s_glDrawElementsData;
     glShaderString = s_glShaderString;
     glFinishRoundTrip = s_glFinishRoundTrip;
+
+    tDecoder = this;
+    m_drawArrays = glDrawArrays;
+    m_deleteBuffers = glDeleteBuffers;
+    m_enableArray = glEnableVertexAttribArray;
+    m_disableArray = glDisableVertexAttribArray;
+    glDrawArrays = guardDrawArrays;
+    glDeleteBuffers = guardDeleteBuffers;
+    glEnableVertexAttribArray = guardEnableArray;
+    glDisableVertexAttribArray = guardDisableArray;
     return 0;
 
 }
@@ -99,6 +165,7 @@ void GLESv2Decoder::s_glVertexAttribPointerData(void *self, GLuint indx, GLint s
     GLESv2Decoder *ctx = (GLESv2Decoder *) self;
     if (ctx->m_contextData != NULL) {
         ctx->m_contextData->storePointerData(indx, data, datalen);
+        ctx->m_contextData->setClientArray(indx, GLDecoderContextData::elementBytes(size, type), datalen);
         // note - the stride of the data is always zero when it comes out of the codec.
         // See gl2.attrib for the packing function call.
         ctx->glVertexAttribPointer(indx, size, type, normalized, 0, ctx->m_contextData->pointerData(indx));
@@ -109,6 +176,7 @@ void GLESv2Decoder::s_glVertexAttribPointerOffset(void *self, GLuint indx, GLint
                                                GLboolean normalized, GLsizei stride,  GLuint data)
 {
     GLESv2Decoder *ctx = (GLESv2Decoder *) self;
+    ctx->bufferArray(indx, size, type, stride);
     ctx->glVertexAttribPointer(indx, size, type, normalized, stride, SafePointerFromUInt(data));
 }
 
@@ -116,14 +184,18 @@ void GLESv2Decoder::s_glVertexAttribPointerOffset(void *self, GLuint indx, GLint
 void GLESv2Decoder::s_glDrawElementsData(void *self, GLenum mode, GLsizei count, GLenum type, void * data, GLuint datalen)
 {
     GLESv2Decoder *ctx = (GLESv2Decoder *)self;
-    ctx->glDrawElements(mode, count, type, data);
+    ctx->drawElements(mode, count, type, data, datalen);
 }
 
 
 void GLESv2Decoder::s_glDrawElementsOffset(void *self, GLenum mode, GLsizei count, GLenum type, GLuint offset)
 {
     GLESv2Decoder *ctx = (GLESv2Decoder *)self;
-    ctx->glDrawElements(mode, count, type, SafePointerFromUInt(offset));
+    // Without an index buffer the offset would be an address.
+    GLint buffer = 0;
+    ctx->glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &buffer);
+    if (!buffer) return;
+    ctx->guarded(0, [&] { ctx->glDrawElements(mode, count, type, SafePointerFromUInt(offset)); });
 }
 
 void GLESv2Decoder::s_glShaderString(void *self, GLuint shader, const GLchar* string, GLsizei len)

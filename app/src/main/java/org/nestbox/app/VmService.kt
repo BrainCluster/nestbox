@@ -39,6 +39,9 @@ open class VmService : Service() {
         /** Debuggable builds: the renderer's next frame to `renderer-shot.raw` in the container (card G11). */
         const val ACTION_SHOT = "org.nestbox.app.SHOT"
 
+        /** Debuggable builds: the phone's sensors for the guest without a display, until it stops (tools/gametest.py). */
+        const val ACTION_SENSORS = "org.nestbox.app.SENSORS"
+
         /** Internal: a job (VmJobs) started; go to the foreground for it. */
         private const val ACTION_JOB = "org.nestbox.app.JOB"
 
@@ -90,6 +93,9 @@ open class VmService : Service() {
 
     /** The last start handled (main thread), for [finish]'s stopSelf. */
     private var lastStartId = 0
+
+    /** [ACTION_SENSORS]'s, main thread. */
+    private var testSensors: SensorBridge? = null
     private lateinit var jobs: VmJobs
 
     override fun onCreate() {
@@ -227,11 +233,11 @@ open class VmService : Service() {
             if (!jobs.busy && synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
             return START_NOT_STICKY
         }
-        // STOP and SHOT for a container another slot runs (VmSlots.sendToAll).
+        // STOP, SHOT and SENSORS for a container another slot runs (VmSlots.sendToAll).
         val forOther = intent?.getStringExtra(EXTRA_CONTAINER)?.let { want ->
             synchronized(lock) { machine.status.let { it.state == VmState.STOPPED || it.containerId != want } }
         } ?: false
-        if ((intent?.action == ACTION_STOP || intent?.action == ACTION_SHOT) && forOther) {
+        if (intent?.action in setOf(ACTION_STOP, ACTION_SHOT, ACTION_SENSORS) && forOther) {
             if (!jobs.busy && synchronized(lock) { machine.status.state } == VmState.STOPPED) finish()
             return START_NOT_STICKY
         }
@@ -247,6 +253,13 @@ open class VmService : Service() {
                     out.delete()
                     Log.i(Vm.TAG, "renderer screenshot: ${Renderer.shot(out)}")
                 }
+            }
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SENSORS) {
+            val id = intent.getStringExtra(EXTRA_CONTAINER) ?: Vm.DEFAULT_CONTAINER
+            if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && testSensors == null) {
+                testSensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
             }
             return START_NOT_STICKY
         }
@@ -569,6 +582,8 @@ open class VmService : Service() {
 
     /** Nothing runs: leave the foreground; stay bound for the UI. */
     private fun finish() {
+        testSensors?.close()
+        testSensors = null
         if (::jobs.isInitialized && jobs.busy) return
         stopForeground(STOP_FOREGROUND_REMOVE)
         // Only if no start came after the last one handled: a plain
@@ -586,6 +601,7 @@ open class VmService : Service() {
     }
 
     override fun onDestroy() {
+        testSensors?.close()
         // The service only goes away while nothing runs, or with the whole
         // process, whose death stops the supervisor anyway.
         synchronized(lock) { process }?.destroy()

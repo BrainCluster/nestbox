@@ -8,6 +8,10 @@ import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.view.MotionEvent;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
@@ -15,12 +19,13 @@ import javax.microedition.khronos.opengles.GL10;
  * Coloured squares drawn with GL ES 1 ("gl1...") or 2 ("gl2..."), with
  * something a renderer can trip over: "names" deletes texture names it never
  * made, "fbo" leaves a black framebuffer object of its own bound when the
- * frame ends.
+ * frame ends, "arrays" draws with a vertex array enabled whose description the driver
+ * refuses, so that it has no data.
  */
 class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final int SIZE = 64;
 
-    private final boolean gl2, names;
+    private final boolean gl2, names, arrays;
     private volatile int touched;
     private int frame, width, height, fbo;
 
@@ -28,13 +33,15 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
         super(c);
         gl2 = mode.startsWith("gl2");
         names = mode.endsWith("names");
+        arrays = mode.endsWith("arrays");
         setEGLContextClientVersion(gl2 ? 2 : 1);
         setRenderer(this);
     }
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-        if (names) return;
+        if (arrays && gl2) program();
+        if (names || arrays) return;
         int[] id = new int[1];
         if (gl2) GLES20.glGenTextures(1, id, 0); else GLES11.glGenTextures(1, id, 0);
         int tex = id[0];
@@ -78,14 +85,60 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
             for (int i = 0; i < all.length; i++) all[i] = i + 1;
             if (gl2) GLES20.glDeleteTextures(all.length, all, 0);
             else GLES11.glDeleteTextures(all.length, all, 0);
+        } else if (arrays) {
+            triangle();
         } else {
             bind(fbo);
             clear(0, 0, SIZE, SIZE, Color.BLACK);
         }
     }
 
+    private final FloatBuffer corners = ByteBuffer.allocateDirect(36)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().put(new float[] {-.1f, -.1f, .1f, -.1f, 0, .1f, 0, 0, 0});
+    private final ByteBuffer order = ByteBuffer.allocateDirect(3).put(new byte[] {0, 1, 2});
+
+    /** A small one, with an array the driver refuses: colours of 3 values, and a type that is none. */
+    private void triangle() {
+        corners.position(0);
+        order.position(0);
+        if (gl2) {
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glEnableVertexAttribArray(1);
+            GLES20.glVertexAttribPointer(1, 2, GLES20.GL_FLOAT_VEC2, false, 0, corners);
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, corners);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, 3, GLES20.GL_UNSIGNED_BYTE, order);
+        } else {
+            GLES11.glDisable(GLES11.GL_SCISSOR_TEST);
+            GLES11.glEnableClientState(GLES11.GL_VERTEX_ARRAY);
+            GLES11.glEnableClientState(GLES11.GL_COLOR_ARRAY);
+            GLES11.glColorPointer(3, GLES11.GL_FLOAT, 0, corners);
+            GLES11.glVertexPointer(2, GLES11.GL_FLOAT, 0, corners);
+            GLES11.glDrawArrays(GLES11.GL_TRIANGLES, 0, 3);
+            GLES11.glDrawElements(GLES11.GL_TRIANGLES, 3, GLES11.GL_UNSIGNED_BYTE, order);
+        }
+    }
+
+    private static void program() {
+        int p = GLES20.glCreateProgram();
+        String[] source = {"attribute vec4 a; attribute vec4 b; varying vec4 c;"
+                + "void main() { gl_Position = a; c = b; }",
+                "precision mediump float; varying vec4 c; void main() { gl_FragColor = c; }"};
+        for (int i = 0; i < 2; i++) {
+            int s = GLES20.glCreateShader(i == 0 ? GLES20.GL_VERTEX_SHADER : GLES20.GL_FRAGMENT_SHADER);
+            GLES20.glShaderSource(s, source[i]);
+            GLES20.glCompileShader(s);
+            GLES20.glAttachShader(p, s);
+        }
+        GLES20.glBindAttribLocation(p, 0, "a");
+        GLES20.glBindAttribLocation(p, 1, "b");
+        GLES20.glLinkProgram(p);
+        GLES20.glUseProgram(p);
+    }
+
     private void bind(int name) {
-        if (names) return;
+        if (names || arrays) return;
         if (gl2) GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, name);
         else GLES11Ext.glBindFramebufferOES(GLES11Ext.GL_FRAMEBUFFER_OES, name);
     }

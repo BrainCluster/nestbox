@@ -244,6 +244,10 @@ size field says "no pointer inside" pass through; others fail with
   `si_syscall`, `si_arch` and `si_call_addr` as the kernel fills them.
 - The host's own synchronous signals (SEGV, BUS, ILL, FPE, TRAP) stay with
   Dynarmic and `nb-a32`; a crash in `nb-a32` itself is reported and kills.
+  One that was sent (`raise`, or a crash handler passing its signal on;
+  `si_code` 0 or less) goes to the guest like any other signal. Until
+  2026-12-24 it was taken for a fault of `nb-a32`'s own and ended the
+  process with a "host signal 11" report (`t_signals` checks it).
 
 ### 3.6 Threads, fork and exec
 
