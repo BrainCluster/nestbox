@@ -47,7 +47,8 @@ object VmClient {
 
     fun fromParcel(j: JobStatus) = Job(j.kind, j.state, j.target, j.done, j.total, j.message)
 
-    fun fromParcel(s: VmStatus) = VmStateMachine.Status(s.state, s.containerId, s.gpu, s.error, s.width, s.height)
+    fun fromParcel(s: VmStatus) =
+        VmStateMachine.Status(s.state, s.containerId, s.gpu, s.error, s.width, s.height, s.rendered)
 
     /** What [start] did. */
     enum class Start { STARTED, ALREADY_RUNNING, NO_SLOT, FAILED }

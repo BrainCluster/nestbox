@@ -81,7 +81,7 @@ fun GuestPreview(
             .testTag("guest-preview"),
     ) {
         // A new view for each rotation: it attaches with that rotation.
-        androidx.compose.runtime.key(rotation, status.gpu) {
+        androidx.compose.runtime.key(rotation, status.rendered) {
             val preview = remember { PreviewSurface(status, rotation, debuggable, id, context) }
             // Hidden behind the display, the view keeps its surface: let
             // the guest go while the home screen is stopped, and take it
@@ -200,7 +200,7 @@ private class PreviewSurface(
         if (paused) return
         val s = Surface(texture)
         surface = s
-        if (status.gpu) {
+        if (status.rendered) {
             // The renderer turns the frame clockwise; the guest's rotation
             // turns it counterclockwise (as DisplayActivity).
             token = VmClient.attachSurface(id, s, width, height, (360 - 90 * rotation) % 360)

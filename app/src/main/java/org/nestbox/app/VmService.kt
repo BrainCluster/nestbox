@@ -65,6 +65,7 @@ open class VmService : Service() {
             state = s.state
             containerId = s.containerId
             gpu = s.gpu
+            rendered = s.rendered
             error = s.error
             width = s.width
             height = s.height
@@ -185,7 +186,7 @@ open class VmService : Service() {
 
         override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int {
             val s = synchronized(lock) { machine.status }
-            if (!s.gpu || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return 0
+            if (!s.rendered || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return 0
             synchronized(surfaceLock) {
                 if (!Renderer.setSurface(surface, width, height, s.width, s.height, rotation)) return 0
                 surfaceToken += 1
@@ -431,7 +432,7 @@ open class VmService : Service() {
         val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
-        if (!onGpu) synchronized(lock) { machine.renderInSoftware() }
+        synchronized(lock) { machine.drawing(onGpu, rendered) }
         Log.i(
             Vm.TAG,
             "starting guest $id, rendering with " +

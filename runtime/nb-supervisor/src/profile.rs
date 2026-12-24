@@ -290,6 +290,33 @@ impl Rom {
                 props.push((k.clone(), v.clone()));
             }
         }
+        // Android 12 and later: SurfaceFlinger's Skia renderer (the default
+        // backend of 13) wraps each layer's gralloc buffer as an SkImage
+        // through the emulator's EGL layer. On a Mali GPU that wrap fails
+        // and `AutoBackendTexture::makeImage` aborts the process
+        // ("Unable to generate SkImage. isTextureValid:1 dataspace:513");
+        // SurfaceFlinger then restarts every few seconds and the virtual
+        // phone never shows (Redmi K70 Ultra, Android 13). The older GLES
+        // renderer makes an EGLImage from those buffers directly, which this
+        // host implements (`rcCreateClientImage`), and draws.
+        if self.android_api >= 31 {
+            if !props.iter().any(|(k, _)| k == "debug.renderengine.backend") {
+                props.push(("debug.renderengine.backend".into(), "gles".into()));
+            }
+            // The GLES renderer aborts when blurs are on and the guest's GL
+            // is ES 2 (which this host reports): "Blurs require OpenGL ES
+            // 3.0. Please unset ro.surface_flinger.supports_background_blur".
+            // Android 13's images set it to 1, so turn it off.
+            if !props
+                .iter()
+                .any(|(k, _)| k == "ro.surface_flinger.supports_background_blur")
+            {
+                props.push((
+                    "ro.surface_flinger.supports_background_blur".into(),
+                    "0".into(),
+                ));
+            }
+        }
         let mut words = boot_words;
         // The guest's SELinux is the shim's permissive fake.
         words.push("androidboot.selinux=permissive".into());
