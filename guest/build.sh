@@ -145,8 +145,10 @@ patches() {
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.c
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # eglSwapBuffers after the window is gone.
-    git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp
+    git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp \
+        system/GLESv1_enc/GLEncoder.cpp system/GLESv2_enc/GL2Encoder.cpp
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish-opengl/system/egl/egl.cpp"
+    encoders "$AOSP/device/generic/goldfish-opengl/system"
 }
 
 build() {
@@ -334,8 +336,15 @@ patches4() {
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/shared/OpenglCodecCommon/GLClientState.cpp \
         opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
     python3.8 "$HERE/patches/device_goldfish/arrays44.py" "$AOSP/device/generic/goldfish"
+    encoders "$AOSP/device/generic/goldfish/opengl/system"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
+}
+
+# glDrawArrays with a negative count, glDeleteBuffers of a bound buffer:
+# the encoders under $1, on files the caller checked out.
+encoders() {
+    python3.8 "$HERE/patches/device_goldfish/encoders.py" "$1/GLESv1_enc/GLEncoder.cpp" "$1/GLESv2_enc/GL2Encoder.cpp"
 }
 
 # Android 5.1's versions of the 7.1 patches: the libc fast path (R4; the
@@ -353,8 +362,10 @@ patches5() {
     git -C "$AOSP/system/core" checkout -q -- include/private/android_filesystem_config.h
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # eglSwapBuffers after the window is gone.
-    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp \
+        opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
+    encoders "$AOSP/device/generic/goldfish/opengl/system"
 }
 
 # Android 9's versions of the 7.1 patches: the libc fast path (R4) and su
