@@ -545,5 +545,7 @@ section 2.2), and `m4` checks the same facts in the newer versions'
 output: 22 of 22 on 11, 12 and 13, `installtest` 6 of 6, `keytest` 5 of
 5. Android 11's 32-bit graphics mapper gets the same patch as the 64-bit
 one. Open: video on a screen buffer (YUV, which the renderer lacks:
-Android 13's codec service crashes), `screenrecord` on 11, and
-Settings crashing on 11.
+Android 13's codec service crashes), and `screenrecord` on 11. Settings,
+SystemUI and the launcher no longer crash on 11: the renderer reported
+more vertex arrays than the guest's library has room for
+(renderer/README.md, `GLESv2Decoder`).

@@ -535,7 +535,7 @@ SELFTEST = {"good": None, "crash": "java crash", "native": "native crash", "exit
             "hang": "hang", "black": "blank screen", "leak": "processes left behind",
             "gl1names": None, "gl2names": None, "gl1fbo": None, "gl2fbo": None,
             "gl1arrays": None, "gl2arrays": None,
-            "gl1empty": None, "gl2empty": None}
+            "gl1empty": None, "gl2empty": None, "gl2limits": None}
 
 
 def cmd_selftest(args) -> int:

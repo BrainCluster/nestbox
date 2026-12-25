@@ -20,12 +20,13 @@ import javax.microedition.khronos.opengles.GL10;
  * something a renderer can trip over: "names" deletes texture names it never
  * made, "fbo" leaves a black framebuffer object of its own bound when the
  * frame ends, "arrays" draws with a vertex array enabled whose description the driver
- * refuses, so that it has no data, "empty" draws no indices at all.
+ * refuses, so that it has no data, "empty" draws no indices at all,
+ * "limits" fails if there are more vertex arrays than the guest's library keeps.
  */
 class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final int SIZE = 64;
 
-    private final boolean gl2, names, arrays, empty;
+    private final boolean gl2, names, arrays, empty, limits;
     private volatile int touched;
     private int frame, width, height, fbo;
 
@@ -35,6 +36,7 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
         names = mode.endsWith("names");
         arrays = mode.endsWith("arrays");
         empty = mode.endsWith("empty");
+        limits = mode.endsWith("limits");
         setEGLContextClientVersion(gl2 ? 2 : 1);
         setRenderer(this);
     }
@@ -42,7 +44,8 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         if ((arrays || empty) && gl2) program();
-        if (names || arrays || empty) return;
+        if (limits) limits();
+        if (names || arrays || empty || limits) return;
         int[] id = new int[1];
         if (gl2) GLES20.glGenTextures(1, id, 0); else GLES11.glGenTextures(1, id, 0);
         int tex = id[0];
@@ -70,6 +73,16 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void onSurfaceChanged(GL10 gl, int w, int h) {
         width = w;
         height = h;
+    }
+
+    /** Skia, too, switches off every array up to the limit; the library's list has 16. */
+    private static void limits() {
+        int[] max = new int[1];
+        GLES20.glGetIntegerv(GLES20.GL_MAX_VERTEX_ATTRIBS, max, 0);
+        if (max[0] < 8 || max[0] > 16) throw new IllegalStateException("GL_MAX_VERTEX_ATTRIBS is " + max[0]);
+        for (int i = 0; i < max[0]; i++) GLES20.glDisableVertexAttribArray(i);
+        int error = GLES20.glGetError();
+        if (error != 0) throw new IllegalStateException("glDisableVertexAttribArray: " + error);
     }
 
     @Override
@@ -157,7 +170,7 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void bind(int name) {
-        if (names || arrays || empty) return;
+        if (names || arrays || empty || limits) return;
         if (gl2) GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, name);
         else GLES11Ext.glBindFramebufferOES(GLES11Ext.GL_FRAMEBUFFER_OES, name);
     }

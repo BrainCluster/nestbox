@@ -58,5 +58,11 @@ private:
     void bufferArray(unsigned loc, GLint size, GLenum type, GLsizei stride);
     glDrawArrays_server_proc_t m_drawArrays;
     glDeleteBuffers_server_proc_t m_deleteBuffers;
+
+    // Nestbox: GL_MAX_VERTEX_ATTRIBS as the guest's library can keep them.
+    static void gles2_APIENTRY cappedGetIntegerv(GLenum pname, GLint* params);
+    static void gles2_APIENTRY cappedGetFloatv(GLenum pname, GLfloat* params);
+    glGetIntegerv_server_proc_t m_getIntegerv;
+    glGetFloatv_server_proc_t m_getFloatv;
 };
 #endif

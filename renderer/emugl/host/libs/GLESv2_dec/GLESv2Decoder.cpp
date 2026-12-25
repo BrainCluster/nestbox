@@ -105,6 +105,22 @@ void GLESv2Decoder::guardDisableArray(GLuint index) {
     tDecoder->m_disableArray(index);
 }
 
+// The guest's library keeps 16 vertex arrays (CODEC_MAX_VERTEX_ATTRIBUTES).
+// Up to Android 11 it takes this limit from here, and with a GPU's 32 it
+// let programs switch off arrays 16 to 31, past the end of its own list:
+// the guest's Skia does so, and its heap was damaged.
+static const GLint kMaxVertexAttribs = 16;
+
+void GLESv2Decoder::cappedGetIntegerv(GLenum pname, GLint* params) {
+    tDecoder->m_getIntegerv(pname, params);
+    if (pname == GL_MAX_VERTEX_ATTRIBS && *params > kMaxVertexAttribs) *params = kMaxVertexAttribs;
+}
+
+void GLESv2Decoder::cappedGetFloatv(GLenum pname, GLfloat* params) {
+    tDecoder->m_getFloatv(pname, params);
+    if (pname == GL_MAX_VERTEX_ATTRIBS && *params > kMaxVertexAttribs) *params = kMaxVertexAttribs;
+}
+
 template <class Draw>
 void GLESv2Decoder::guarded(uint64_t vertices, Draw draw) {
     const uint64_t missing = m_contextData ? m_contextData->missingArrays(vertices) : 0;
@@ -135,6 +151,10 @@ int GLESv2Decoder::initGL(get_proc_func_t getProcFunc, void *getProcFuncData)
     glDeleteBuffers = guardDeleteBuffers;
     glEnableVertexAttribArray = guardEnableArray;
     glDisableVertexAttribArray = guardDisableArray;
+    m_getIntegerv = glGetIntegerv;
+    m_getFloatv = glGetFloatv;
+    glGetIntegerv = cappedGetIntegerv;
+    glGetFloatv = cappedGetFloatv;
     return 0;
 
 }
