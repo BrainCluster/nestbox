@@ -1053,6 +1053,11 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if goldfish && crate::gfpipe::is_device(g.bytes()) {
         return Ok(crate::gfpipe::open(flags));
     }
+    // Emulated storage of Android 11 and later; the older ones' daemon uses
+    // sdcardfs, and Android 4.4 and 5 have a storage of their own.
+    if goldfish && g.bytes() == b"/dev/fuse" && st().profile & nb_abi::PROFILE_VOLD_STUB == 0 {
+        return Ok(crate::gfpipe::open_service(flags, b"pipe:nestbox:fuse\0"));
+    }
     if goldfish && crate::gfas::is_device(g.bytes()) {
         return Ok(crate::gfas::open(flags));
     }
@@ -1349,9 +1354,15 @@ pub unsafe fn readlinkat(dirfd: i32, p: *const u8, buf: *mut u8, size: usize) ->
         {
             return Err(err(EINVAL)); // an emulated hard link is not a symlink to the guest
         }
+        if raw[..n].ends_with(MOUNT_MARK) && may_be_mount_point(g.bytes()) {
+            return Err(err(EINVAL)); // a mount point is a directory
+        }
         if raw[0] == b'/' {
             // Absolute stored targets are host paths (SP3 section 5).
             n = path::to_guest(st(), &raw[..n], &mut out).map_err(err)?;
+            if matches!(proc_entry(g.bytes()), Some((_, rest)) if rest.starts_with(b"fd/")) {
+                n = shared_storage_name(&mut out, n);
+            }
         } else {
             out[..n].copy_from_slice(&raw[..n]);
         }
@@ -1360,6 +1371,39 @@ pub unsafe fn readlinkat(dirfd: i32, p: *const u8, buf: *mut u8, size: usize) ->
     // SAFETY: the guest supplied buf with at least `size` bytes.
     unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), buf, n) };
     Ok(n as isize)
+}
+
+/// Gives an open file below `/data/media/<user>` its name in the shared
+/// storage, `/storage/emulated/<user>`, where that is the same file. The
+/// two are one directory behind a mount link ([`mount`]), and the kernel
+/// names a file by its real place. `realpath` asks for this name (Android 10
+/// and later), and MediaProvider indexes only files it finds below
+/// `/storage`. `name[..n]` is a guest path; returns its new length.
+fn shared_storage_name(name: &mut [u8; PATH_MAX + 1], n: usize) -> usize {
+    const PRIVATE: &[u8] = b"/data/media/";
+    const SHARED: &[u8] = b"/storage/emulated/";
+    let Some(rest) = name[..n].strip_prefix(PRIVATE) else {
+        return n;
+    };
+    let len = SHARED.len() + rest.len();
+    if !rest.first().is_some_and(u8::is_ascii_digit) || len > PATH_MAX {
+        return n;
+    }
+    let mut new = [0u8; PATH_MAX + 1];
+    new[..SHARED.len()].copy_from_slice(SHARED);
+    new[SHARED.len()..len].copy_from_slice(rest);
+    name[n] = 0;
+    let (mut a, mut b, mut g) = (HostPath::new(), HostPath::new(), GuestPath::new());
+    // SAFETY: both names end in NUL.
+    let found = unsafe {
+        xlate(AT_FDCWD, name.as_ptr(), &mut a, &mut g).is_ok()
+            && xlate(AT_FDCWD, new.as_ptr(), &mut b, &mut g).is_ok()
+    };
+    if !found || !same_file(&a, &b) {
+        return n;
+    }
+    *name = new;
+    len
 }
 
 /// # Safety
@@ -1870,26 +1914,67 @@ fn may_be_mount_point(guest: &[u8]) -> bool {
     guest.starts_with(b"/mnt/") || guest.starts_with(b"/storage")
 }
 
-/// `mount`. Everything except directory binds and sdcardfs is accepted and
-/// ignored (SP2 section 6).
+/// True if both host paths lead to the same file.
+fn same_file(a: &HostPath, b: &HostPath) -> bool {
+    let (mut sa, mut sb) = ([0u64; 32], [0u64; 32]);
+    // SAFETY: valid paths; the buffers are larger than any struct stat.
+    unsafe {
+        sys!(NR_FSTATAT, AT_FDCWD, a.ptr(), sa.as_mut_ptr(), 0usize) == 0
+            && sys!(NR_FSTATAT, AT_FDCWD, b.ptr(), sb.as_mut_ptr(), 0usize) == 0
+            && sa == sb
+    }
+}
+
+/// `mount`. Everything except directory binds, sdcardfs and the emulated
+/// storage's FUSE is accepted and ignored (SP2 section 6).
 ///
 /// # Safety
 /// `a` holds the guest's `mount` arguments.
 pub unsafe fn mount(a: &[usize; 6]) -> R {
     let flags = a[3];
     // SAFETY: a NULL type is allowed; otherwise a guest string.
-    let sdcardfs = a[2] != 0 && unsafe { guest_str(a[2] as *const u8)? } == b"sdcardfs";
-    if flags & MS_REMOUNT != 0 || !(sdcardfs || flags & MS_BIND != 0) || a[0] == 0 {
+    let (sdcardfs, fuse) = if a[2] == 0 {
+        (false, false)
+    } else {
+        let kind = unsafe { guest_str(a[2] as *const u8)? };
+        (kind == b"sdcardfs", kind == b"fuse")
+    };
+    if flags & MS_REMOUNT != 0 || !(sdcardfs || fuse || flags & MS_BIND != 0) || a[0] == 0 {
         return Ok(0);
     }
     let (mut src, mut dst, mut g) = (HostPath::new(), HostPath::new(), GuestPath::new());
     // SAFETY: forwarded.
     unsafe {
-        xlate(AT_FDCWD, a[0] as *const u8, &mut src, &mut g)?;
         xlate(AT_FDCWD, a[1] as *const u8, &mut dst, &mut g)?;
     }
-    if is_mount_link(&dst) || src.len + MOUNT_MARK.len() >= HP_CAP {
+    let emulated = g.bytes().starts_with(b"/mnt/") && g.bytes().ends_with(b"/emulated");
+    let from = if fuse {
+        // Android 11 and later: vold mounts /mnt/user/<user>/emulated, which
+        // MediaProvider serves from /data/media. The guest gets that
+        // directory itself; MediaProvider's session stays idle
+        // (nb-supervisor's gfpipe.rs).
+        if !(emulated && g.bytes().starts_with(b"/mnt/user/")) {
+            return Ok(0);
+        }
+        c"/data/media".as_ptr()
+    } else {
+        a[0] as *const u8
+    };
+    // SAFETY: a guest string or our own.
+    unsafe { xlate(AT_FDCWD, from, &mut src, &mut g)? };
+    // A bind of a directory onto itself: vold puts Android/data and
+    // Android/obb of /data/media over the same ones of the FUSE mount.
+    if is_mount_link(&dst) || src.len + MOUNT_MARK.len() >= HP_CAP || same_file(&src, &dst) {
         return Ok(0);
+    }
+    // init makes the user's directory in it before the mount.
+    if emulated && dst.len + 2 < HP_CAP {
+        let mut user = HostPath::new();
+        user.buf[..dst.len].copy_from_slice(dst.bytes());
+        user.buf[dst.len..dst.len + 2].copy_from_slice(b"/0");
+        user.len = dst.len + 2;
+        // SAFETY: valid host path; fails if it is missing or not empty.
+        unsafe { sys!(nr::UNLINKAT, AT_FDCWD, user.ptr(), AT_REMOVEDIR) };
     }
     // Only an empty directory can become a mount point here; a bind onto
     // anything else stays a no-op.

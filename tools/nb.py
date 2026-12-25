@@ -1151,7 +1151,7 @@ def cmd_guest_displaytest(args) -> int:
 # Guest shell: the line naming the activity in front. Android 7.1 has
 # mFocusedActivity; Android 9 dropped it, its resumed activity is the one.
 FOCUSED_SH = ("{ d=$(dumpsys activity activities); echo \"$d\" | grep mFocusedActivity "
-              "|| echo \"$d\" | grep mResumedActivity; }")
+              "|| echo \"$d\" | grep ResumedActivity; }")
 HELLO_APK = ROOT / "testapps" / "hello" / "build" / "outputs" / "apk" / "release" / "hello-release.apk"
 HELLO_PKG = "org.nestbox.test.hello"
 

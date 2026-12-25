@@ -35,6 +35,11 @@
 //!   once, then reports its heartbeat on the second pipe and waits for an
 //!   answer. On end of file Android 11 to 13's library reads again for
 //!   ever, a whole core.
+//! - `nestbox:fuse`: the shim's `/dev/fuse` (Android 11 and later).
+//!   MediaProvider serves the emulated storage on it, and vold and the
+//!   framework wait until it has answered the kernel's first request. It
+//!   gets that request and never another: the guest reaches `/data/media`
+//!   without it (`mount` in nb-shim's fs.rs).
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
@@ -84,8 +89,26 @@ pub struct Hub {
 fn holds_open(service: &[u8]) -> bool {
     matches!(
         service,
-        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe"
+        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe" | FUSE
     )
+}
+
+const FUSE: &[u8] = b"nestbox:fuse";
+
+/// `FUSE_INIT` as Linux 5.4 sends it (protocol 7.31), offering nothing
+/// optional: `struct fuse_in_header`, then `struct fuse_init_in`.
+fn fuse_init() -> Vec<u8> {
+    const FUSE_INIT: u32 = 26;
+    const LEN: u32 = 40 + 16;
+    let mut r = Vec::with_capacity(LEN as usize);
+    r.extend(LEN.to_le_bytes());
+    r.extend(FUSE_INIT.to_le_bytes());
+    r.extend(2u64.to_le_bytes()); // unique
+    r.extend([0; 8 + 4 * 4]); // node, uid, gid, pid, padding
+    for v in [7u32, 31, 128 << 10, 0] {
+        r.extend(v.to_le_bytes()); // major, minor, read-ahead, flags
+    }
+    r
 }
 
 const BOOT_PROPERTIES: &[u8] = b"qemud:boot-properties";
@@ -378,10 +401,15 @@ impl Hub {
                     self.sensors.attach_guest(fd);
                     break;
                 }
-                if service == BOOT_PROPERTIES {
-                    let end = NO_MORE_PROPERTIES;
+                let greeting = match &service[..] {
+                    BOOT_PROPERTIES => NO_MORE_PROPERTIES.to_vec(),
+                    FUSE => fuse_init(),
+                    _ => Vec::new(),
+                };
+                if !greeting.is_empty() {
+                    let (p, n) = (greeting.as_ptr().cast(), greeting.len());
                     // SAFETY: valid buffer; a new connection has room for it.
-                    unsafe { libc::send(fd, end.as_ptr().cast(), end.len(), libc::MSG_NOSIGNAL) };
+                    unsafe { libc::send(fd, p, n, libc::MSG_NOSIGNAL) };
                 }
                 if !hold {
                     // SAFETY: half-close of our own socket.
@@ -426,5 +454,19 @@ impl Hub {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuse_init_is_one_whole_request() {
+        let r = fuse_init();
+        assert_eq!(r.len(), 56);
+        let word = |i: usize| u32::from_le_bytes(r[i..i + 4].try_into().unwrap());
+        assert_eq!((word(0), word(4)), (56, 26));
+        assert_eq!((word(40), word(44), word(52)), (7, 31, 0));
     }
 }

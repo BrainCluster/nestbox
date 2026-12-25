@@ -129,7 +129,7 @@ pub mod errno {
 pub const STATE_MAGIC: u32 = 0x4E42_5354; // "NBST"
 /// 2: `display` (card K8). 4: `a32` and `translate32` (card Y1).
 pub const STATE_VERSION: u32 = 4;
-pub const MAX_BINDINGS: usize = 48;
+pub const MAX_BINDINGS: usize = 64;
 pub const MAX_GROUPS: usize = 64;
 
 /// Longest guest or host path the shim handles, excluding the NUL.

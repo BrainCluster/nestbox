@@ -56,6 +56,16 @@ pub fn open(flags: u32) -> isize {
     }
 }
 
+/// [`open`], then names the service (`pipe:<name>\0`).
+pub fn open_service(flags: u32, name: &[u8]) -> isize {
+    let fd = open(flags);
+    if fd >= 0 {
+        // SAFETY: valid buffer; a new connection has room for it.
+        unsafe { sys!(nr::WRITE, fd, name.as_ptr(), name.len()) };
+    }
+    fd
+}
+
 /// Connects the unix stream socket `fd` to the supervisor's pipe service;
 /// `-ENOENT` without one.
 pub fn connect(fd: isize) -> isize {

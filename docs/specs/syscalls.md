@@ -425,6 +425,10 @@ type; `connect` to that port and context 2 connects it to `run/pipe`, any
 other vsock address gets `ECONNRESET`, and `bind` `EADDRNOTAVAIL`. The
 first bytes name the service, as on the pipe.
 
+`nestbox:fuse` is Nestbox's own service: the shim's `/dev/fuse` for
+Android 11 and later (section 16.2). It sends one `FUSE_INIT` request and
+is then held open.
+
 ### 15.3 Other new traps and rules
 
 | Call | Behaviour | Why |
@@ -465,9 +469,11 @@ compare (`Cond::ArgMaskEq`) for this.
 
 ### 16.2 Directory mounts (`nb-shim/src/fs.rs`)
 
-`mount` used to be accepted and ignored. Two kinds now have an effect:
+`mount` used to be accepted and ignored. Three kinds now have an effect:
 
-- file system type `sdcardfs`, and
+- file system type `sdcardfs`,
+- file system type `fuse` on `/mnt/user/<user>/emulated`, whose source is
+  always `/data/media`, and
 - `MS_BIND` without `MS_REMOUNT`,
 
 when the target is an empty directory. The target is then replaced by a
@@ -480,7 +486,8 @@ needed. The `/.` marks the link as a mount point:
 | `stat`, `lstat`, `fstatat` of the path itself | the mounted directory, with `st_dev` XOR `0x00a50000` so that it differs from its parent. Looked for only under `/mnt/` and `/storage` |
 | `umount2` | becomes an empty directory again |
 | `mount` on it | 0, nothing changes |
-| `readlink` | shows the link (wrong, harmless so far) |
+| `readlink` | `EINVAL`: a directory is not a link. Below `/mnt/` and `/storage`, as `stat` |
+| `readlink` of `/proc/<pid>/fd/<n>`, for a file below `/data/media/<user>` | its name below `/storage/emulated/<user>`, when that is the same file: bionic's `realpath` asks this way from Android 10 on, and MediaProvider refused to index `/data/media/0/…` |
 
 A mount onto a directory that is not empty, and every other kind of
 mount, is still accepted and ignored.
@@ -493,6 +500,21 @@ sdcardfs on `/mnt/runtime/{default,read,write}/emulated` instead of
 serving FUSE. init's bind of `/mnt/runtime/default` on `/storage` works
 the same way. Every app sees the `default` view: there are no per-app
 mount namespaces and no sdcardfs permission filtering.
+
+From Android 11 on, vold always uses FUSE: it opens `/dev/fuse`, mounts it
+on `/mnt/user/0/emulated`, binds `/data/media` on
+`/mnt/pass_through/0/emulated`, and hands the descriptor to the framework,
+which starts MediaProvider's FUSE daemon on it and waits until that has
+seen `FUSE_INIT`. An app cannot open `/dev/fuse`, so the volume became
+unmountable and `/sdcard` was a plain directory under `/mnt`, emptied at
+every boot: no Shared folder, and files lost. Now the mount point leads
+to `/data/media` itself, and the daemon gets the pipe service
+`nestbox:fuse`, which sends it that one request and no other. Two details:
+init has made an empty `0` in the mount point by then, which is removed
+first; and vold's binds of `/data/media/0/Android/{data,obb}` onto the
+same directories seen through the mount are ignored. MediaProvider
+therefore does not filter what an app sees by scoped storage, nor learns
+of files that apps write by path.
 
 `nb-run --boot` empties `/mnt` and `/storage` (tmpfs on a real device),
 which also removes the mount points of the previous run.

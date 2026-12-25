@@ -12,7 +12,12 @@
 //! otherwise the newest), with a configuration that has every option the
 //! matrix requires.
 //!
-//! Pure code apart from [`for_image`], unit-tested on the build machine.
+//! The other half of that contract is the vendor manifest, which lists the
+//! HALs the image has. [`without_missing_omx`] corrects it where the image
+//! lists the OMX codecs but does not have them.
+//!
+//! Pure code apart from [`for_image`] and [`without_missing_omx`],
+//! unit-tested on the build machine.
 
 use std::path::Path;
 
@@ -28,7 +33,7 @@ pub struct Kernel {
 /// The kernel for the image under `root`: `None` for an image without a
 /// framework compatibility matrix (Android 7 and older).
 pub fn for_image(root: &Path) -> Option<Kernel> {
-    let manifest = ["vendor/etc/vintf/manifest.xml", "vendor/manifest.xml"]
+    let manifest = MANIFESTS
         .iter()
         .find_map(|p| std::fs::read_to_string(root.join(p)).ok());
     let level = manifest.as_deref().and_then(matrix_level);
@@ -44,6 +49,49 @@ pub fn for_image(root: &Path) -> Option<Kernel> {
         .iter()
         .find_map(|p| std::fs::read_to_string(root.join(p)).ok())
         .and_then(|m| from_matrix_for(&m, host))
+}
+
+/// Where the image keeps its vendor manifest, under its root.
+const MANIFESTS: [&str; 2] = ["vendor/etc/vintf/manifest.xml", "vendor/manifest.xml"];
+
+const OMX: &str = "android.hardware.media.omx";
+
+/// The vendor manifest (its path under the root and its new text) of an
+/// image that lists the OMX codec service without having it: AOSP builds
+/// the service for 32-bit only, so a 64-bit only emulator image (Android 12
+/// and 13) has none. A client waits for a listed HAL for ever: mediaserver
+/// did when it made the codec list, and then every process that asked for a
+/// codec, MediaProvider with the shared storage among them. Not listed, OMX
+/// is skipped and the codecs are Codec2's.
+pub fn without_missing_omx(root: &Path) -> Option<(&'static str, String)> {
+    // An unreadable directory says nothing about the service.
+    let mut hals = std::fs::read_dir(root.join("vendor/bin/hw")).ok()?;
+    if hals.any(|e| e.map_or(true, |e| e.file_name().to_string_lossy().starts_with(OMX))) {
+        return None;
+    }
+    MANIFESTS.iter().find_map(|p| {
+        let xml = std::fs::read_to_string(root.join(p)).ok()?;
+        Some((*p, without_hal(&xml, OMX)?))
+    })
+}
+
+/// `xml` without the `<hal>` entries named `name`; `None` if it has none.
+fn without_hal(xml: &str, name: &str) -> Option<String> {
+    const END: &str = "</hal>";
+    let (mut out, mut rest, mut found) = (String::with_capacity(xml.len()), xml, false);
+    while let Some(start) = rest.find("<hal ") {
+        let Some(len) = rest[start..].find(END) else {
+            break;
+        };
+        let end = start + len + END.len();
+        let is_it =
+            between(&rest[start..end], "<name>", "</name>").is_some_and(|n| n.trim() == name);
+        found |= is_it;
+        out.push_str(&rest[..if is_it { start } else { end }]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    found.then_some(out)
 }
 
 /// The phone kernel's `uname` release (an app may not read
@@ -357,6 +405,16 @@ mod tests {
         assert_eq!(matrix_level(m).as_deref(), Some("5"));
         let old = r#"<manifest version="1.0" type="device" target-level="3"><hal/></manifest>"#;
         assert_eq!(matrix_level(old).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_hal_leaves_the_manifest() {
+        let hal = |n: &str| format!("<hal format=\"hidl\">\n<name>{n}</name>\n</hal>");
+        let m = format!("<manifest>{}{}{}</manifest>", hal("a"), hal(OMX), hal("b"));
+        let want = format!("<manifest>{}{}</manifest>", hal("a"), hal("b"));
+        assert_eq!(without_hal(&m, OMX), Some(want.clone()));
+        assert_eq!(without_hal(&want, OMX), None);
+        assert_eq!(without_missing_omx(Path::new("/nonexistent")), None);
     }
 
     #[test]

@@ -538,3 +538,12 @@ side, `--translate32`) in about 40 s, `m4` 11 of 17.
 Android 13's ROM gives `m4` 10 of 17: one check more than Google's
 image fails, "its keys use the generic layout" (as both Android 11
 images do; open).
+
+Since 2026-12-25 the emulated storage works on all three (syscalls.md
+section 16.2; the missing OMX service of 12 and 13: container-layout.md
+section 2.2), and `m4` checks the same facts in the newer versions'
+output: 22 of 22 on 11, 12 and 13, `installtest` 6 of 6, `keytest` 5 of
+5. Android 11's 32-bit graphics mapper gets the same patch as the 64-bit
+one. Open: video on a screen buffer (YUV, which the renderer lacks:
+Android 13's codec service crashes), `screenrecord` on 11, and
+Settings crashing on 11.

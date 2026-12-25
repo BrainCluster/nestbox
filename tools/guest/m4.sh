@@ -18,18 +18,35 @@ check "sys.boot_completed is 1" '[ "$(getprop sys.boot_completed)" = 1 ]'
 
 # The user is unlocked and the real home screen replaces the placeholder.
 # This needs emulated storage: unlocking waits for vold to mount it.
+# Android 8 and later name the focused activity otherwise.
+front='(mFocusedActivity|ResumedActivity)'
 waited=0
-while ! dumpsys activity activities | grep -q "mFocusedActivity.*launcher3" && [ $waited -lt 60 ]; do
+while ! dumpsys activity activities | grep -qE "$front.*launcher3" && [ $waited -lt 60 ]; do
     sleep 1
     waited=$((waited + 1))
 done
 echo "# launcher after about $waited s more"
 check "the launcher is the focused activity" \
-    'dumpsys activity activities | grep -q "mFocusedActivity.*com.android.launcher3/.Launcher"'
+    'dumpsys activity activities | grep -qE "$front.*com.android.launcher3/.*Launcher"'
 
 # Emulated storage without FUSE (sdcardfs mounts become bindings).
 check "vold does not wait for FUSE" '[ "$(logcat -d | grep -c "Waiting for FUSE")" -le 5 ]'
-check "the sdcard daemon chose sdcardfs" 'logcat -d | grep -q "sdcard.*enabled sdcardfs"'
+# Android 11 and later have FUSE there always; Nestbox answers for it
+# (syscalls.md section 16.2).
+if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
+    top=/mnt/user/0
+    # The launcher does not wait for it: it is there a few seconds later.
+    waited=0
+    while ! dumpsys mount | grep -q "type=EMULATED.*state=MOUNTED" && [ $waited -lt 30 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    echo "# emulated storage after about $waited s more"
+    check "vold mounted the emulated FUSE volume" 'dumpsys mount | grep -q "type=EMULATED.*state=MOUNTED"'
+else
+    top=/mnt/runtime/write
+    check "the sdcard daemon chose sdcardfs" 'logcat -d | grep -q "sdcard.*enabled sdcardfs"'
+fi
 check "/sdcard is a directory" '[ -d /sdcard/ ]'
 echo m4 > /sdcard/nb-m4.txt
 check "a file written to /sdcard appears in /data/media/0" '[ "$(cat /data/media/0/nb-m4.txt)" = m4 ]'
@@ -50,7 +67,7 @@ echo one > /data/local/tmp/Nb-Case
 check "other directories tell them apart" '[ "$(cat /data/local/tmp/nb-case 2>/dev/null)" != one ]'
 rm /data/local/tmp/Nb-Case
 check "a mount point is a directory on its own device" \
-    '[ -d /mnt/runtime/write/emulated ] && [ "$(stat -c %d /mnt/runtime/write/emulated)" != "$(stat -c %d /mnt/runtime/write)" ]'
+    '[ -d $top/emulated ] && [ "$(stat -c %d $top/emulated)" != "$(stat -c %d $top)" ]'
 check "the volume is mounted for the framework" 'sm list-volumes | grep -q "emulated.*mounted"'
 
 # The virtual touch screen.
@@ -62,10 +79,10 @@ dh=${3#*x}
 inp=$(dumpsys input)
 check "the input device is found" 'echo "$inp" | grep -q "1: nestbox-input"'
 check "it is a multi-touch screen" \
-    'echo "$inp" | grep -q "DeviceType: touchScreen" && echo "$inp" | grep -q "GestureMode: multi-touch"'
+    'echo "$inp" | grep -qi "DeviceType: touch_\{0,1\}Screen" && echo "$inp" | grep -qE "GestureMode: multi-touch|TOUCH_MT"'
 check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=$((dw - 1))"'
 check "its y axis covers the display" 'echo "$inp" | grep -q "Y: min=0, max=$((dh - 1))"'
-check "its keys use the generic layout" 'logcat -d | grep -q "nestbox-input.*Generic.kl"'
+check "its keys use the generic layout" 'logcat -d | grep -q "nestbox-input.*Generic.kl" || echo "$inp" | grep -A 12 "1: nestbox-input" | grep -q Generic.kl'
 
 # The display.
 check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "${dw}x${dh}"'

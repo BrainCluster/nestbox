@@ -866,6 +866,16 @@ mod android {
             new: &[0x0a, 0x64, 0x40, 0xf9],
             name: "mapper@3.0-impl-ranchu.so",
         },
+        // The same call in Nestbox's ROM's 32-bit copy (0x64 for 0x8c),
+        // which Android 11's codecs use: the renderer does not know the
+        // DMA call, and stopped with the whole guest.
+        Patch {
+            guest: "/vendor/lib/hw/android.hardware.graphics.mapper@3.0-impl-ranchu.so",
+            offset: 0x3182,
+            old: &[0xd0, 0xf8, 0x8c, 0xc0],
+            new: &[0xd0, 0xf8, 0x64, 0xc0],
+            name: "mapper@3.0-impl-ranchu-32.so",
+        },
     ];
 
     /// Android 12's mapper: the same call, now through x24 (the encoder)
@@ -1038,8 +1048,21 @@ mod android {
                 .split_whitespace()
                 .any(|w| w == "androidboot.nestbox.su=1");
         }
-        let prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace })?;
+        let mut prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace })?;
         let goldfish = prof.bits & PROFILE_GOLDFISH != 0;
+        // An image without the OMX codecs it lists (vintf.rs): Codec2 has
+        // them all, which the ROM's boot properties turn off, and an
+        // encoder's input surface is made in its own process (-1).
+        let vendor_manifest = nb_supervisor::vintf::without_missing_omx(&dir.join("root"));
+        if vendor_manifest.is_some() {
+            for (k, v) in [
+                ("debug.stagefright.ccodec", "4"),
+                ("debug.stagefright.c2inputsurface", "-1"),
+            ] {
+                prof.props.retain(|(o, _)| o != k);
+                prof.props.push((k.into(), v.into()));
+            }
+        }
         // The running guest's mode is kept next to init.pid, for commands
         // that join it.
         let display_file = dir.join("display");
@@ -1671,6 +1694,13 @@ done
                 bound.push((g.into(), s.clone()));
             }
         }
+        if let Some((guest, text)) = &vendor_manifest {
+            let path = dir.join("vendor-manifest.xml");
+            if boot || !path.exists() {
+                ctx(fs::write(&path, text), "write", &path)?;
+            }
+            bound.push((format!("/{guest}"), path));
+        }
         if dir.join("vendor-build.prop").exists() {
             bound.push(("/vendor/build.prop".into(), dir.join("vendor-build.prop")));
         }
@@ -1937,7 +1967,13 @@ done
         // shell would; never in place of Nestbox's own variables.
         let mut joined: Vec<(String, String)> = Vec::new();
         if !boot {
-            for rc in ["init.rc", "init.environ.rc"] {
+            // The last one is Android 12's and later: derive_classpath
+            // writes the class paths there at boot.
+            for rc in [
+                "init.rc",
+                "init.environ.rc",
+                "data/system/environ/classpath",
+            ] {
                 if let Ok(text) = fs::read_to_string(dir.join("root").join(rc)) {
                     for (k, v) in nb_supervisor::profile::init_exports(&text) {
                         joined.retain(|(o, _)| *o != k);

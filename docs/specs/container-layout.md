@@ -68,7 +68,8 @@ or out of range, it is 720 × 1280 at 320 dpi.
 
 Files the supervisor writes at boot, besides `log/` and `run/`:
 `init.pid`, `display` (the running mode, `WxH@DPI`), `cmdline`, `mounts`,
-`filesystems`, `fstab` and `default.prop`, which the shim shows the guest
+`filesystems`, `fstab`, `default.prop` and (section 2.2)
+`vendor-manifest.xml`, which the shim shows the guest
 in place of its own files.
 
 `root_path` is the absolute host path the container was last started at. If
@@ -170,8 +171,21 @@ kernel:
   to `/proc/config.gz` (zlib's `gzopen` reads a plain file as it is).
 
 An image without a matrix (Android 7.1) has neither: `uname` is the host's,
-and there is no `/proc/config.gz`. Unit tests: `vintf` (5), one of them on
+and there is no `/proc/config.gz`. Unit tests: `vintf` (6), one of them on
 Android 9's matrix (`fixtures/compatibility_matrix.3.xml`).
+
+The vendor manifest lists the HALs the image has, and a client of a listed
+one waits for it for ever. The 64-bit only ROMs (Android 12 and 13) list
+the OMX codec service, which AOSP builds for 32-bit only: mediaserver
+waited for it when it made the codec list, and every process that asked
+for a codec waited for mediaserver, MediaProvider at its start among them.
+For an image that lists `android.hardware.media.omx` with no such service
+in `/vendor/bin/hw`, the boot binds a copy of the manifest without that
+entry (`<container>/vendor-manifest.xml`) and sets
+`debug.stagefright.ccodec=4`, whatever the ROM says, so that the codecs
+are Codec2's, and `debug.stagefright.c2inputsurface=-1`, so that an
+encoder's input surface does not come from OMX either (`screenrecord`
+crashed on Android 12).
 
 ### 2.3 The guest's battery
 
