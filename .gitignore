@@ -35,3 +35,9 @@ __pycache__/
 rootfs/
 *.img
 *.tar.zst
+
+# The phone's ANGLE libraries the Mali GPU path loads from the app library dir.
+app/src/main/jniLibs/*
+!app/src/main/jniLibs/arm64-v8a/
+app/src/main/jniLibs/arm64-v8a/*
+!app/src/main/jniLibs/arm64-v8a/lib*_angle.so
