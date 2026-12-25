@@ -377,6 +377,57 @@ void ColorBuffer::subUpdate(int x,
     s_gles2.glFlush();
 }
 
+// Nestbox: where the planes of a YUV buffer are, as the guest's mapper lays
+// them out (lockYCbCr), and the size of the whole.
+static size_t yuvLayout(int format, int width, int height, size_t* y, size_t* c, size_t* u,
+                        size_t* v) {
+    if (format == ColorBuffer::kYv12) {
+        *y = (width + 15) & ~15;
+        *c = (*y / 2 + 15) & ~15;
+        *v = *y * height;
+        *u = *v + *c * (height / 2);
+        return *u + *c * (height / 2);
+    }
+    *y = width;
+    *c = width / 2;
+    *u = *y * height;
+    *v = *u + *c * (height / 2);
+    return *v + *c * (height / 2);
+}
+
+void ColorBuffer::updateRaw(GLenum p_format, GLenum p_type, const void* pixels, size_t size) {
+    if (!m_yuvFormat) {
+        size_t each = p_type == GL_UNSIGNED_SHORT_5_6_5 ? 2
+                    : p_type != GL_UNSIGNED_BYTE ? 0
+                    : p_format == GL_RGBA ? 4 : p_format == GL_RGB ? 3 : 0;
+        if (!each || size < each * m_width * m_height) {
+            fprintf(stderr, "ColorBuffer: no update from format %#x type %#x, %zu bytes for %ux%u\n",
+                    p_format, p_type, size, m_width, m_height);
+            return;
+        }
+        subUpdate(0, 0, m_width, m_height, each == 2 ? GL_RGB : p_format, p_type,
+                  const_cast<void*>(pixels));
+        return;
+    }
+    size_t y, c, u, v;
+    if (m_width < 2 || m_height < 2 || size < yuvLayout(m_yuvFormat, m_width, m_height, &y, &c, &u, &v)) {
+        return;
+    }
+    const unsigned char* p = (const unsigned char*)pixels;
+    ScopedHelperContext context(m_helper);
+    if (!context.isOk() || !bindFbo(&m_fbo, m_tex)) {
+        return;
+    }
+    GLint vport[4] = { 0, };
+    s_gles2.glGetIntegerv(GL_VIEWPORT, vport);
+    s_gles2.glViewport(0, 0, m_width, m_height);
+    const YuvPlanes planes = {p, p + u, p + v, (int)y, (int)c};
+    m_helper->getTextureDraw()->drawYuv(m_width, m_height, planes);
+    s_gles2.glFlush();
+    s_gles2.glViewport(vport[0], vport[1], vport[2], vport[3]);
+    unbindFbo();
+}
+
 bool ColorBuffer::blitFromCurrentReadBuffer()
 {
     RenderThreadInfo *tInfo = RenderThreadInfo::get();

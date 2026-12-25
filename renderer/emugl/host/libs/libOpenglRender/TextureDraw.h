@@ -29,6 +29,13 @@
 //      in the GL y-upwards coordinate space. This function fills the whole
 //      framebuffer with texture content.
 //
+// Nestbox: a planar YUV 4:2:0 picture in memory, its two chroma planes half
+// as wide and high as the picture. Strides are in bytes.
+struct YuvPlanes {
+    const unsigned char *y, *u, *v;
+    int yStride, cStride;
+};
+
 class TextureDraw {
 public:
     // Create a new instance.
@@ -44,6 +51,11 @@ public:
     // origin.
     bool draw(GLuint texture, float rotationDegrees, float dx, float dy);
 
+    // Nestbox: fills the current viewport with a |width| x |height| picture,
+    // converted to RGB, its first row at the bottom (as glTexSubImage2D
+    // puts it in a texture).
+    bool drawYuv(int width, int height, const YuvPlanes& planes);
+
 private:
     EGLDisplay mDisplay;
     GLuint mVertexShader;
@@ -56,6 +68,13 @@ private:
     GLint mTranslationSlot;
     GLuint mVertexBuffer;
     GLuint mIndexBuffer;
+
+    // Nestbox: drawYuv's program and planes, made at its first call.
+    bool initYuv();
+    GLuint mYuvProgram = 0;
+    bool mYuvFailed = false;
+    GLuint mYuvTextures[3] = {0, 0, 0};
+    GLint mYuvPosition = -1, mYuvCoord = -1, mYuvScale = -1, mYuvLimit = -1, mYuvMatrix = -1;
 };
 
 #endif  // TEXTURE_DRAW_H

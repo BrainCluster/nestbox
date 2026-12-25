@@ -96,6 +96,35 @@ const Vertex kVertices[] = {
     {{ -1, -1, +0 }, { +0, +1 }},
 };
 
+// Nestbox: planar YUV to RGB (drawYuv). |scale| cuts off the planes'
+// padding, |limit| keeps the chroma filter out of it; |k| are the
+// coefficients of V in red, of U and V in green and of U in blue.
+const char kYuvVertexShaderSource[] =
+    "attribute vec4 position;\n"
+    "attribute vec2 inCoord;\n"
+    "varying highp vec2 coord;\n"
+    "void main(void) {\n"
+    "  gl_Position = position;\n"
+    "  coord = vec2(inCoord.x, 1.0 - inCoord.y);\n"
+    "}\n";
+
+const char kYuvFragmentShaderSource[] =
+    "precision highp float;\n"
+    "varying highp vec2 coord;\n"
+    "uniform sampler2D planeY;\n"
+    "uniform sampler2D planeU;\n"
+    "uniform sampler2D planeV;\n"
+    "uniform vec2 scale;\n"
+    "uniform float limit;\n"
+    "uniform vec4 k;\n"
+    "void main(void) {\n"
+    "  vec2 c = vec2(min(coord.x * scale.y, limit), coord.y);\n"
+    "  float y = (texture2D(planeY, vec2(coord.x * scale.x, coord.y)).r - 0.0627451) * 1.1643836;\n"
+    "  float u = (texture2D(planeU, c).r - 0.5019608) * 1.1383929;\n"
+    "  float v = (texture2D(planeV, c).r - 0.5019608) * 1.1383929;\n"
+    "  gl_FragColor = vec4(y + k.x * v, y - k.y * u - k.z * v, y + k.w * u, 1.0);\n"
+    "}\n";
+
 const GLubyte kIndices[] = { 0, 1, 2, 2, 3, 0 };
 const GLint kIndicesLen = sizeof(kIndices) / sizeof(kIndices[0]);
 
@@ -257,7 +286,85 @@ bool TextureDraw::draw(GLuint texture, float rotation, float dx, float dy) {
     return true;
 }
 
+bool TextureDraw::initYuv() {
+    if (mYuvProgram) return true;
+    if (mYuvFailed) return false;
+    mYuvFailed = true;
+    const GLuint vertex = createShader(GL_VERTEX_SHADER, kYuvVertexShaderSource);
+    const GLuint fragment = createShader(GL_FRAGMENT_SHADER, kYuvFragmentShaderSource);
+    const GLuint program = s_gles2.glCreateProgram();
+    s_gles2.glAttachShader(program, vertex);
+    s_gles2.glAttachShader(program, fragment);
+    s_gles2.glLinkProgram(program);
+    GLint linked = GL_FALSE;
+    s_gles2.glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    s_gles2.glDeleteShader(vertex);
+    s_gles2.glDeleteShader(fragment);
+    if (!linked) {
+        ERR("%s: cannot link the YUV program\n", __FUNCTION__);
+        s_gles2.glDeleteProgram(program);
+        return false;
+    }
+    mYuvPosition = s_gles2.glGetAttribLocation(program, "position");
+    mYuvCoord = s_gles2.glGetAttribLocation(program, "inCoord");
+    mYuvScale = s_gles2.glGetUniformLocation(program, "scale");
+    mYuvLimit = s_gles2.glGetUniformLocation(program, "limit");
+    mYuvMatrix = s_gles2.glGetUniformLocation(program, "k");
+    s_gles2.glUseProgram(program);
+    s_gles2.glUniform1i(s_gles2.glGetUniformLocation(program, "planeY"), 0);
+    s_gles2.glUniform1i(s_gles2.glGetUniformLocation(program, "planeU"), 1);
+    s_gles2.glUniform1i(s_gles2.glGetUniformLocation(program, "planeV"), 2);
+    s_gles2.glGenTextures(3, mYuvTextures);
+    for (int i = 0; i < 3; i++) {
+        s_gles2.glBindTexture(GL_TEXTURE_2D, mYuvTextures[i]);
+        const GLint filter = i == 0 ? GL_NEAREST : GL_LINEAR;
+        s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        s_gles2.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    mYuvProgram = program;
+    mYuvFailed = false;
+    return true;
+}
+
+bool TextureDraw::drawYuv(int width, int height, const YuvPlanes& planes) {
+    if (!initYuv()) return false;
+    const unsigned char* const data[3] = {planes.y, planes.u, planes.v};
+    s_gles2.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (int i = 0; i < 3; i++) {
+        s_gles2.glActiveTexture(GL_TEXTURE0 + i);
+        s_gles2.glBindTexture(GL_TEXTURE_2D, mYuvTextures[i]);
+        s_gles2.glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, i ? planes.cStride : planes.yStride,
+                             i ? height / 2 : height, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, data[i]);
+    }
+    s_gles2.glUseProgram(mYuvProgram);
+    s_gles2.glUniform2f(mYuvScale, (float)width / planes.yStride, width * 0.5f / planes.cStride);
+    s_gles2.glUniform1f(mYuvLimit, (width / 2 - 0.5f) / planes.cStride);
+    // The guest does not say which matrix; Android takes BT.709 for HD
+    // video that does not say either, and BT.601 below.
+    if (width >= 1280 || height >= 1280) {
+        s_gles2.glUniform4f(mYuvMatrix, 1.5748f, 0.187324f, 0.468124f, 1.8556f);
+    } else {
+        s_gles2.glUniform4f(mYuvMatrix, 1.402f, 0.344136f, 0.714136f, 1.772f);
+    }
+    s_gles2.glBindBuffer(GL_ARRAY_BUFFER, mVertexBuffer);
+    s_gles2.glEnableVertexAttribArray(mYuvPosition);
+    s_gles2.glVertexAttribPointer(mYuvPosition, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), 0);
+    s_gles2.glEnableVertexAttribArray(mYuvCoord);
+    s_gles2.glVertexAttribPointer(mYuvCoord, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                                  (const GLvoid*)(sizeof(float) * 3));
+    s_gles2.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
+    s_gles2.glDrawElements(GL_TRIANGLES, kIndicesLen, GL_UNSIGNED_BYTE, 0);
+    s_gles2.glActiveTexture(GL_TEXTURE0);
+    return true;
+}
+
 TextureDraw::~TextureDraw() {
+    if (mYuvProgram) {
+        s_gles2.glDeleteProgram(mYuvProgram);
+        s_gles2.glDeleteTextures(3, mYuvTextures);
+    }
     s_gles2.glDeleteBuffers(1, &mIndexBuffer);
     s_gles2.glDeleteBuffers(1, &mVertexBuffer);
 

@@ -406,6 +406,7 @@ The image's gralloc looks for the software gralloc as
 returns a stream socket connected to the supervisor's `run/pipe`
 (`SOCK_CLOEXEC`/`SOCK_NONBLOCK` follow the open flags). The guest's first
 write names the service. Without a supervisor the open fails with `ENOENT`.
+The send buffer is set to 4 MiB, so that a whole video frame fits.
 
 `opengles` goes to the GPU renderer when the guest runs in GPU mode
 (display-input.md section 9). `clipboard`, `qemud:fingerprintlisten` and

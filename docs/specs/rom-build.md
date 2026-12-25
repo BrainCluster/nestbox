@@ -543,9 +543,21 @@ Since 2026-12-25 the emulated storage works on all three (syscalls.md
 section 16.2; the missing OMX service of 12 and 13: container-layout.md
 section 2.2), and `m4` checks the same facts in the newer versions'
 output: 22 of 22 on 11, 12 and 13, `installtest` 6 of 6, `keytest` 5 of
-5. Android 11's 32-bit graphics mapper gets the same patch as the 64-bit
-one. Open: video on a screen buffer (YUV, which the renderer lacks:
-Android 13's codec service crashes), and `screenrecord` on 11. Settings,
+5. Open: `screenrecord` on 11 does not finish. Settings,
 SystemUI and the launcher no longer crash on 11: the renderer reported
 more vertex arrays than the guest's library has room for
 (renderer/README.md, `GLESv2Decoder`).
+
+Video plays on 11, 12 and 13 since the same day (H.264, HEVC, VP9 and
+MPEG-4, in the gallery's player). Their graphics mapper keeps a video
+buffer as planar YUV in the guest's memory and hands it to the host by
+address, which the renderer cannot read. `nb-run` therefore patches the
+guest's renderControl encoder (`PATCHES` in `nb-run.rs`, one entry per build
+of the library; it replaces the patch of the mapper): the pixels go through
+the pipe, and two calls that would only wait for the host return at once.
+The renderer converts them (renderer/README.md, `ColorBuffer`). A ROM whose
+library is another build is not patched, and `nb-run` says so. On the F3,
+locked, 720p H.264 shows 30 fps on all three; 1080p shows 30 on 11 and
+about 5 on 12 and 13, whose codec service decodes and hands over frames on
+one thread and drops those that are late. Android 12's MPEG-4 decoder
+refuses 640x480 itself.

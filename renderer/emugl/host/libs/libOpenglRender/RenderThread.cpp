@@ -107,6 +107,15 @@ intptr_t RenderThread::main() {
             fflush(dumpFP);
         }
 
+        // Nestbox: a big command (a video frame, a texture) arrives in many
+        // pieces. The decoders can do nothing before the last one, so do not
+        // wait for the lock of all render threads at each. The three
+        // protocols have the same header: opcode, length of the command.
+        if (readBuf.validData() >= 8 &&
+            *(const uint32_t*)(readBuf.buf() + 4) > readBuf.validData()) {
+            continue;
+        }
+
         bool progress;
         do {
             progress = false;
@@ -142,7 +151,7 @@ intptr_t RenderThread::main() {
 
             m_lock->unlock();
 
-        } while( progress );
+        } while( progress && readBuf.validData() > 0 );
 
     }
 

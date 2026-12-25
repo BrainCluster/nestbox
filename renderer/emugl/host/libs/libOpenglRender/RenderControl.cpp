@@ -78,6 +78,11 @@ static EGLint rcQueryEGLString(EGLenum name, void* buffer, EGLint bufferSize)
     return len;
 }
 
+// Nestbox: the feature with which Android 11's guest and later read YUV
+// buffers with rcReadColorBufferYUV. Without it their mapper reads RGBA into
+// a buffer for RGB, and their codec service crashed.
+static const char kYuvCache[] = "ANDROID_EMU_YUV_Cache ";
+
 static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
 {
     RenderThreadInfo *tInfo = RenderThreadInfo::get();
@@ -147,7 +152,7 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
     if (name == GL_EXTENSIONS) {
         glProtocolStr = ChecksumCalculatorThreadInfo::getMaxVersionString();
         if (len==0) len = 1; // the last byte
-        len += strlen(glProtocolStr) + 1;
+        len += strlen(glProtocolStr) + 1 + strlen(kYuvCache);
     }
 
     if (!buffer || len > bufferSize) {
@@ -155,7 +160,7 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
     }
 
     if (name == GL_EXTENSIONS) {
-        snprintf((char *)buffer, bufferSize, "%s%s ", str ? str : "", glProtocolStr);
+        snprintf((char *)buffer, bufferSize, "%s%s %s", str ? str : "", glProtocolStr, kYuvCache);
     } else if (str) {
         strcpy((char *)buffer, str);
     } else {
@@ -428,6 +433,14 @@ static int rcUpdateColorBuffer(uint32_t colorBuffer,
         return -1;
     }
 
+    // Nestbox: a buffer as it is in the guest's memory, from Android 11 to
+    // 13's rcUpdateColorBufferDMA (see there): |width| bytes, with the
+    // pixels' format and type in |x| and |y|.
+    if (format == GL_LUMINANCE && type == GL_UNSIGNED_BYTE && height == 1 && y >= GL_BYTE) {
+        fb->updateColorBufferRaw(colorBuffer, (GLenum)x, (GLenum)y, pixels, (size_t)width);
+        return 0;
+    }
+
     fb->updateColorBuffer(colorBuffer, x, y, width, height, format, type, pixels);
     return 0;
 }
@@ -490,8 +503,8 @@ static void rcSetPuid(uint64_t puid)
 }
 
 // The guest sends a guest physical address instead of the pixels, which
-// this renderer cannot read. Android 11's mapper calls rcUpdateColorBuffer
-// instead (nb-run patches it).
+// this renderer cannot read. nb-run patches the guest's function to send
+// the same bytes with rcUpdateColorBuffer.
 static int rcUpdateColorBufferDMA(uint32_t colorbuffer, GLint x, GLint y,
                                   GLint width, GLint height, GLenum format,
                                   GLenum type, void* pixels, uint32_t pixels_size)
@@ -505,8 +518,8 @@ static int rcUpdateColorBufferDMA(uint32_t colorbuffer, GLint x, GLint y,
 }
 
 // Android 11's gralloc: GL_RGB is an RGBX_8888 buffer here (older guests
-// meant RGB565, which this one asks for as GL_RGB565); the YUV framework
-// formats are not converted.
+// meant RGB565, which this one asks for as GL_RGB565); |frameworkFormat|
+// tells the YUV ones, which are GL_RGBA too.
 static uint32_t rcCreateColorBufferDMA(uint32_t width, uint32_t height,
                                        GLenum internalFormat, int frameworkFormat)
 {
@@ -517,7 +530,10 @@ static uint32_t rcCreateColorBufferDMA(uint32_t width, uint32_t height,
     if (internalFormat == GL_RGB) {
         internalFormat = GL_RGBA;
     }
-    return fb->createColorBuffer(width, height, internalFormat);
+    if (frameworkFormat != ColorBuffer::kYv12 && frameworkFormat != ColorBuffer::kYuv420p) {
+        frameworkFormat = 0;
+    }
+    return fb->createColorBuffer(width, height, internalFormat, frameworkFormat);
 }
 
 // Nestbox: the calls of the newer protocol (opcodes 10036 to 10067), which
@@ -557,7 +573,12 @@ static int rcSetDisplayPose(uint32_t displayId, GLint, GLint, uint32_t, uint32_t
     return displayId == 0 ? 0 : -1;
 }
 static GLint rcSetColorBufferVulkanMode(uint32_t, uint32_t) { return 0; }
-static void rcReadColorBufferYUV(uint32_t, GLint, GLint, GLint, GLint, void*, uint32_t) {}
+// Not reached: nb-run patches the guest's function away. What the buffer
+// holds is in the guest's own memory.
+static void rcReadColorBufferYUV(uint32_t, GLint, GLint, GLint, GLint, void* pixels,
+                                 uint32_t pixels_size) {
+    memset(pixels, 0, pixels_size);
+}
 static int rcIsSyncSignaled(uint64_t) { return 1; }
 static void rcCreateColorBufferWithHandle(uint32_t, uint32_t, GLenum, uint32_t) {}
 static uint32_t rcCreateBuffer(uint32_t) { return 0; }

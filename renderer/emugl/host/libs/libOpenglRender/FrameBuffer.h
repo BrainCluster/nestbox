@@ -174,7 +174,12 @@ public:
     // counted. Use openColorBuffer / closeColorBuffer to operate on the
     // internal count.
     HandleType createColorBuffer(
-        int p_width, int p_height, GLenum p_internalFormat);
+        int p_width, int p_height, GLenum p_internalFormat,
+        int p_frameworkFormat = 0);  // Nestbox: ColorBuffer::setYuvFormat
+
+    // Nestbox: ColorBuffer::updateRaw.
+    void updateColorBufferRaw(HandleType p_colorbuffer, GLenum format, GLenum type,
+                              const void* pixels, size_t size);
 
     // Call this function when a render thread terminates to destroy all
     // the remaining contexts it created. Necessary to avoid leaking host

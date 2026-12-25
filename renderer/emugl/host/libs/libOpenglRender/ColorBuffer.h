@@ -109,6 +109,16 @@ public:
                    GLenum p_type,
                    void *pixels);
 
+    // Nestbox: the guest's framework formats that are planar YUV 4:2:0
+    // (EmulatorFrameworkFormat in its gralloc). The texture is RGBA.
+    enum { kYv12 = 1, kYuv420p = 2 };
+    void setYuvFormat(int frameworkFormat) { m_yuvFormat = frameworkFormat; }
+
+    // Nestbox: the whole buffer from |size| bytes as they are in the
+    // guest's memory; |p_format| and |p_type| describe them, unless it is a
+    // YUV buffer.
+    void updateRaw(GLenum p_format, GLenum p_type, const void* pixels, size_t size);
+
     // Draw a ColorBuffer instance, i.e. blit it to the current guest
     // framebuffer object / window surface. This doesn't display anything.
     bool draw();
@@ -156,6 +166,7 @@ private:
     // Nestbox: a unique id of m_blitEGLImage (RenderContext::imageTexture).
     uint64_t m_blitImageId = 0;
     bool setBlitFormat(uint32_t format);
+    int m_yuvFormat = 0;  // Nestbox: 0, kYv12 or kYuv420p
     GLuint m_width;
     GLuint m_height;
     GLuint m_fbo;

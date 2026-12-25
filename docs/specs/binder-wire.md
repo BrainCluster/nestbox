@@ -115,7 +115,8 @@ A process maps `/dev/binder` once, read-only (`libbinder`: 1 MiB minus two
 pages; `servicemanager`: 128 KiB). Incoming transaction data appears there
 and `BR_TRANSACTION` / `BR_REPLY` point into it. The process returns each
 buffer with `BC_FREE_BUFFER`. The size is clamped to 4 MiB, as in the kernel.
-A second mapping fails with `EBUSY`. Half of the buffer is the limit for data
+A second mapping (in the kernel `EBUSY`, but there each `open` has its own)
+succeeds and is not used: section 5.1. Half of the buffer is the limit for data
 of one-way calls that have not been freed yet.
 
 ## 4. Division of work
@@ -199,7 +200,10 @@ returns a duplicate of the eventfd (close-on-exec if `O_CLOEXEC` was given).
 
 A process has one binder context. A second `open` returns another duplicate
 of the same eventfd and shares the first context (the kernel would create an
-independent one; nothing in Android relies on that). After `fork` the child's
+independent one). Android 12's `media.swcodec` has `libhidlbase` in two
+linker namespaces, and each copy opens and maps `/dev/hwbinder`: the second
+gets a mapping of its own, which it only unmaps, while buffers keep pointing
+into the first. After `fork` the child's
 copy of the shim state is invalid; the child's first `open` discards it and
 opens a new context. Binder ioctls in a child that did not open the device
 itself are passed to the kernel and fail there.
@@ -211,7 +215,7 @@ exec'ed) gets a new one; the old one is released first.
 
 `a = [address, size]`, sent on the thread connection after the shim mapped
 the receive buffer at the address the kernel chose. Answer: `status`
-(`-EBUSY` if already mapped). The shim also maps the buffer read-write for
+(`-EBUSY` if already mapped; the shim sends it for the first mapping only). The shim also maps the buffer read-write for
 itself (section 5.3, descriptors).
 
 ### 5.3 `OP_WR` (3) — `BINDER_WRITE_READ`

@@ -645,7 +645,7 @@ HandleType FrameBuffer::genHandle()
 }
 
 HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
-                                          GLenum p_internalFormat)
+                                          GLenum p_internalFormat, int p_frameworkFormat)
 {
     emugl::Mutex::AutoLock mutex(m_lock);
     HandleType ret = 0;
@@ -658,6 +658,7 @@ HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
             getCaps().has_eglimage_texture_2d,
             m_colorBufferHelper));
     if (cb.Ptr() != NULL) {
+        cb->setYuvFormat(p_frameworkFormat);
         ret = genHandle();
         m_colorbuffers[ret].cb = cb;
         m_colorbuffers[ret].refcount = 1;
@@ -979,6 +980,16 @@ bool FrameBuffer::updateColorBuffer(HandleType p_colorbuffer,
     (*c).second.cb->subUpdate(x, y, width, height, format, type, pixels);
 
     return true;
+}
+
+void FrameBuffer::updateColorBufferRaw(HandleType p_colorbuffer, GLenum format, GLenum type,
+                                       const void* pixels, size_t size)
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    ColorBufferMap::iterator c( m_colorbuffers.find(p_colorbuffer) );
+    if (c != m_colorbuffers.end()) {
+        (*c).second.cb->updateRaw(format, type, pixels, size);
+    }
 }
 
 bool FrameBuffer::bindColorBufferToTexture(HandleType p_colorbuffer)

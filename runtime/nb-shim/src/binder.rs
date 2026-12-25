@@ -36,7 +36,6 @@ const SCM_RIGHTS: i32 = 1;
 const F_DUPFD: usize = 0;
 const F_DUPFD_CLOEXEC: usize = 1030;
 const MAP_SHARED: usize = 1;
-const EBUSY: i32 = 16;
 const MAX_MAP: usize = 4 << 20;
 /// The shim's own descriptors are moved up here, out of the way of guest
 /// code that assumes small numbers (`select`).
@@ -491,9 +490,6 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
         // SAFETY: the guest's own call, unchanged.
         return unsafe { raw(n as usize, a) };
     };
-    if SHADOW[c].load(Relaxed) != 0 {
-        return -(EBUSY as isize);
-    }
     let mut b = *a;
     b[1] = a[1].min(MAX_MAP);
     // Shared, whatever the guest asked for: libbinder and libhwbinder map
@@ -505,7 +501,11 @@ pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
     b[5] = 0;
     // SAFETY: the guest's own call, on the receive buffer, length clamped.
     let base = unsafe { raw(n as usize, &b) };
-    if is_err(base) {
+    // The process's second copy of libhidlbase (Android 12's media.swcodec
+    // has two linker namespaces with one each) opened the device again. It
+    // shares the first one's connection, and with it the buffers, whose
+    // addresses are in the first mapping; its own it only unmaps.
+    if is_err(base) || SHADOW[c].load(Relaxed) != 0 {
         return base;
     }
     // SAFETY: fresh shared mapping of our own memfd.
