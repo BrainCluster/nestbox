@@ -79,7 +79,7 @@ object VmClient {
             } catch (e: RemoteException) {
                 Log.w(Vm.TAG, "vm service $index: $e")
             }
-            if (connected) {
+            if (slot0Connected) {
                 val ready = synchronized(waiting) { ArrayList(waiting).also { waiting.clear() } }
                 for (r in ready) r()
             }
@@ -103,8 +103,13 @@ object VmClient {
         }
     }
 
-    /** Every slot answers. */
-    private val connected: Boolean get() = connections.all { it.service != null }
+    /**
+     * Slot 0 answers. Callers that need only its service (the display's) must
+     * not wait for slots 1 and 2: after this process was restarted they may
+     * take a while to bind, or be left dead by the system (seen on HyperOS),
+     * and [withService] would sit out its whole timeout.
+     */
+    private val slot0Connected: Boolean get() = connections[0].service != null
 
     /** Binds every slot if not yet bound. Main thread. */
     fun bind(context: Context) {
@@ -124,12 +129,12 @@ object VmClient {
     }
 
     /**
-     * Runs [block] on the main thread once every slot is connected, or after
-     * [timeoutMs] with those that are; with slot 0's service, or null.
+     * Runs [block] on the main thread once slot 0 is connected, or after
+     * [timeoutMs] with what there is; with slot 0's service, or null.
      */
     fun withService(context: Context, timeoutMs: Long = 3000, block: (IVmService?) -> Unit) {
         bind(context)
-        if (connected) {
+        if (slot0Connected) {
             main.post { block(connections[0].service) }
             return
         }
