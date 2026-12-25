@@ -107,8 +107,21 @@ object Renderer {
      * the phone's; a renderer already running keeps what it runs on.
      */
     @Synchronized
-    fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = ""): Boolean {
+    fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = "",
+              angle: Boolean = false): Boolean {
         if (started) return nativeStart(width, height)
+        if (!cpu && angle) {
+            // Mali's GLES driver draws SurfaceFlinger's layers wrong (striped or black
+            // layers, the wallpaper hidden at boot). ANGLE on Vulkan does not: give the
+            // renderer the phone's ANGLE instead of the vendor GLES driver.
+            val egl = "/system/lib64/libEGL_angle.so"
+            if (java.io.File(egl).exists()) {
+                Os.setenv("ANDROID_EGL_LIB", egl, true)
+                Os.setenv("ANDROID_GLESv2_LIB", "/system/lib64/libGLESv2_angle.so", true)
+                Os.setenv("ANDROID_GLESv1_LIB", "/system/lib64/libGLESv1_CM_angle.so", true)
+                Os.setenv("ANGLE_DEFAULT_PLATFORM", "vulkan", true)
+            }
+        }
         if (cpu) {
             // Read by the renderer's dispatch tables when they load
             // (libOpenGLESDispatch); SwiftShader's EGL finds its GLES

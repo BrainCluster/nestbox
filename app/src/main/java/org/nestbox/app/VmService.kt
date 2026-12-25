@@ -429,14 +429,21 @@ open class VmService : Service() {
         val api = Library.containerApi(dir)
         val wantCpu = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             File(dir, "renderer-cpu").exists()
-        val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
+        // MediaTek and Exynos phones run Mali, whose GLES driver composes SurfaceFlinger's
+        // layers wrongly (striped layers, wallpaper hidden). The phone's ANGLE (on Vulkan)
+        // draws them correctly, so the GPU renderer uses it there.
+        val soc = Build.SOC_MANUFACTURER ?: ""
+        val useAngle = soc.contains("MediaTek", ignoreCase = true) ||
+            soc.contains("Exynos", ignoreCase = true)
+        val onGpu = s.gpu && !wantCpu &&
+            Renderer.start(s.width, s.height, angle = useAngle) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         synchronized(lock) { machine.drawing(onGpu, rendered) }
         Log.i(
             Vm.TAG,
             "starting guest $id, rendering with " +
-                if (onGpu) "the GPU" else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
+                if (onGpu) "the GPU" + (if (useAngle) " (ANGLE)" else "") else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
         )
         val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
@@ -498,7 +505,8 @@ open class VmService : Service() {
         // Mali: SurfaceFlinger hides the wallpaper layer at boot ("invalid transformation")
         // and ImageWallpaper never draws again, so the home screen stays black. Restarting
         // SystemUI once the guest is up makes it add the wallpaper again.
-        val wallpaperFix = onGpu && (Renderer.vendor + " " + Renderer.gpuName).contains("Mali", ignoreCase = true)
+        val wallpaperFix = onGpu && !useAngle &&
+            (Renderer.vendor + " " + Renderer.gpuName).contains("Mali", ignoreCase = true)
         thread(name = "nb-vm-boot") { watchBoot(p, id, wallpaperFix) }
         thread(name = "nb-vm-wait") {
             val code = p.waitFor()
