@@ -111,8 +111,15 @@ object VmClient {
         if (bound) return
         bound = true
         val app = context.applicationContext
+        // Important: the slots count as much as this process does. While the
+        // app is on the screen they are in the phone's top-app group, and a
+        // guest started then stays in it (host-ipc.md section 2); without,
+        // they were in the foreground group, which many phones keep off the
+        // fastest cores or at lower clocks. And a phone short of memory
+        // does not end the guest before the app that shows it.
+        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         for (c in connections) {
-            app.bindService(Intent(app, VmSlots.serviceClass(c.index)), c, Context.BIND_AUTO_CREATE)
+            app.bindService(Intent(app, VmSlots.serviceClass(c.index)), c, flags)
         }
     }
 

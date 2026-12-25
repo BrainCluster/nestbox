@@ -1239,6 +1239,19 @@ mod android {
         } else {
             guest_args
         };
+        // The guest starts while its app is on the screen, whose memory
+        // Android protects most. A guest program that takes too much must
+        // not outlive the rest of the phone's apps, so the guest keeps the
+        // score of an app in the background with a notification, as it has
+        // when started from there. Lowering the protection is allowed.
+        const GUEST_OOM_SCORE: i32 = 200; // PERCEPTIBLE_APP_ADJ
+        let score = "/proc/self/oom_score_adj";
+        let now = fs::read_to_string(score).ok();
+        if now.is_some_and(|s| s.trim().parse::<i32>().is_ok_and(|n| n < GUEST_OOM_SCORE))
+            && let Err(e) = fs::write(score, GUEST_OOM_SCORE.to_string())
+        {
+            eprintln!("nb-run: {score}: {e}");
+        }
         if boot {
             // The ROM's precompiled code, which the phone's ART Service may
             // have deleted (repair_precompiled). The guest may still boot

@@ -47,6 +47,19 @@ slot is the whole of section 1's `:vm` for one guest, and the code that
 runs a guest did not change for it. Only slot 0 runs the jobs (section
 4.1); the others answer `false` to them.
 
+- **Priority:** the UI binds with `BIND_IMPORTANT` (2026-12-25): the slots
+  count as much as the UI's own process. While Nestbox is on the screen they
+  are in Android's `top-app` group; the guest's processes are children, which
+  Android does not move later, so they stay in the group their boot started
+  in. Before, that was `foreground`, which on the F3 has one fast core fewer
+  and lower clocks: 1080p H.264 on Android 13 showed 3 to 5 frames per second
+  there and shows all 30 in `top-app`. A guest keeps the group when Nestbox
+  goes to the background. A guest started from outside the UI (`nb.py` without
+  the app open) is in `foreground`; compare speeds only within one group
+  (`/proc/<pid>/cgroup`). Android also no longer ends `:vm` before the UI
+  that shows it when memory runs short; `nb-run` gives the guest's own
+  processes the score they had before (`oom_score_adj` 200), so that a
+  runaway guest program goes before the rest of the phone.
 - **Which slot:** the UI binds every slot (`BIND_AUTO_CREATE`; an idle slot
   is a small process with no guest and no renderer) and starts a phone in
   the lowest stopped slot whose renderer fits (`rendererFits`): a process

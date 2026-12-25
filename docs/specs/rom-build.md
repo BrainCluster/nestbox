@@ -556,10 +556,11 @@ guest's renderControl encoder (`PATCHES` in `nb-run.rs`, one entry per build
 of the library; it replaces the patch of the mapper): the pixels go through
 the pipe, and two calls that would only wait for the host return at once.
 The renderer converts them (renderer/README.md, `ColorBuffer`). A ROM whose
-library is another build is not patched, and `nb-run` says so. On the F3,
-locked, 720p H.264 shows 30 fps on all three; 1080p shows 30 on 11 and
-about 5 on 12 and 13, whose codec service decodes and hands over frames on
-one thread and drops those that are late. Android 12's MPEG-4 decoder
+library is another build is not patched, and `nb-run` says so. On the F3
+H.264 shows 30 fps in 720p and 1080p on all three. On 12 and 13, whose codec
+service decodes and hands over frames on one thread, 1080p takes about 30 ms
+of the 33 a frame has, and only when the guest was started from Nestbox's
+screen (host-ipc.md section 2). Android 12's MPEG-4 decoder
 refuses 640x480 itself.
 
 `screenrecord` works on all three. On 11 it recorded but did not return,
