@@ -1231,3 +1231,16 @@ code, stay as they are. The Unity quirk moves `buf = 0` after the lock
 lock. `a32.log` notes it once per process. F3, 4.4 ROM translated: 0
 failures in 33 starts (was about one in four); F6 main: 0 in 8 (was
 about four in ten).
+
+**Marmalade (Airplay SDK), 2026-12-25.** One of its games crashed in about
+one start in ten (4 of 35) on the F3, translated; never in 45 native starts.
+The games run on a stack of their own, and a call into the system moves to
+the thread's own stack first. The fast version of that takes the stack from
+three globals, which every thread overwrites with its own values, one after
+the other and without a lock. Two threads at once leave a mixed set, and one
+then runs on the other's stack. The engine's slow version looks the values up
+per thread, and the fast one falls back to it when `sp` is not within the
+globals' range. The quirk makes that branch unconditional (`poplo`, `blo` to
+`pop`, `b`), so nothing reads the globals. The function is found by its 13
+instructions, with any literal offsets and branch targets; four of about 900
+games looked at have it.

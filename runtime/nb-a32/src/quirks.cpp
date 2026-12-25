@@ -67,10 +67,57 @@ std::optional<uint32_t> unity_async(uint32_t a, uint32_t w) {
     }
 }
 
+// Marmalade (Airplay SDK), the engine of many games of 2009-2012. Its games
+// run on a stack of their own; a call into the system goes through
+// s3eStackSwitchCallS3EFuncR12_4Args_Fast_*, which moves to the thread's own
+// stack for the call:
+//
+//     push  {r4, lr}
+//     ldr   lr, =saved ; ldr r4, [lr]
+//     ldr   lr, =low   ; ldr lr, [lr] ; cmp sp, lr
+//     poplo {r4, lr}                   ; not this thread's: the slow way
+//     blo   s3eStackSwitchCallS3EFuncR12
+//     ldr   lr, =high  ; ldr lr, [lr] ; cmp sp, lr
+//     pophi {r4, lr}
+//     bhi   s3eStackSwitchCallS3EFuncR12
+//
+// saved, low and high are one set of globals for the thread that switched
+// last. Each thread writes its own there, one word after the other and
+// without a lock, so two threads can leave a mixed set, and one then runs on
+// the other's stack: a crash within seconds of the start in about one start
+// in ten, translated; in none of 45 natively.
+//
+// The slow way finds the same three per thread and works for every call.
+// Translated, the first check always takes it: "pop" and "b".
+constexpr uint32_t MARM_FAST[] = {0xe92d4010, 0xe59fe000, 0xe59e4000, 0xe59fe000, 0xe59ee000,
+                                  0xe15d000e, 0x38bd4010, 0x3a000000, 0xe59fe000, 0xe59ee000,
+                                  0xe15d000e, 0x88bd4010, 0x8a000000};
+constexpr uint32_t MARM_N = sizeof MARM_FAST / sizeof *MARM_FAST;
+constexpr uint32_t MARM_POP = 6, MARM_B = 7;
+std::atomic<bool> marmalade_logged{false};
+
+std::optional<uint32_t> marmalade_stack(uint32_t a, uint32_t w) {
+    const uint32_t k = w == MARM_FAST[MARM_POP] ? MARM_POP : MARM_B;
+    if ((k == MARM_B && (w >> 24) != 0x3a) || (a & 3)) return std::nullopt;
+    const uint32_t s = a - 4 * k, last = s + 4 * (MARM_N - 1);
+    // The function may lie on two pages; a's own is executable.
+    for (uint32_t p : {s, last})
+        if ((p & ~(PAGE - 1)) != (a & ~(PAGE - 1)) && !space.fetch(p)) return std::nullopt;
+    for (uint32_t i = 0; i < MARM_N; i++) {
+        const uint32_t kind = MARM_FAST[i];
+        // Any offset in the loads of a literal, any target in the branches.
+        const uint32_t mask = kind == 0xe59fe000 ? 0xfffff000 : (kind & 0xffffff) ? 0xffffffff : 0xff000000;
+        if ((rd<uint32_t>(s + 4 * i) & mask) != kind) return std::nullopt;
+    }
+    if (!marmalade_logged.exchange(true)) logf("quirk: Marmalade stack switch at %#x\n", s);
+    return (w & 0x0fffffff) | 0xe0000000;  // the same, always
+}
+
 }  // namespace
 
 std::optional<uint32_t> quirk_code(uint32_t a, uint32_t w) {
-    return unity_async(a, w);
+    if (auto q = unity_async(a, w)) return q;
+    return marmalade_stack(a, w);
 }
 
 }  // namespace a32
