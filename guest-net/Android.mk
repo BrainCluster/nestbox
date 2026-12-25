@@ -8,6 +8,10 @@ include $(CLEAR_VARS)
 LOCAL_PACKAGE_NAME := NestboxNet
 LOCAL_MODULE_TAGS := optional
 LOCAL_SRC_FILES := $(call all-java-files-under, src/main/java)
+# Android 11 and later only; NetApp loads them by name.
+ifneq ($(filter 1% 20 21 22 23 24 25 26 27 28 29,$(PLATFORM_SDK_VERSION)),)
+LOCAL_SRC_FILES := $(filter-out %/AgentR.java %/MediaWatch.java,$(LOCAL_SRC_FILES))
+endif
 LOCAL_MANIFEST_FILE := src/main/AndroidManifest.xml
 LOCAL_PRIVILEGED_MODULE := true
 LOCAL_CERTIFICATE := platform

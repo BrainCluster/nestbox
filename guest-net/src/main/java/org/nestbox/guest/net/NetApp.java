@@ -6,7 +6,6 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.NetworkAgent;
 import android.net.NetworkCapabilities;
-import android.net.NetworkAgentConfig;
 import android.net.NetworkInfo;
 import android.os.Build;
 import android.os.HandlerThread;
@@ -38,7 +37,7 @@ public class NetApp extends Application {
     // Wi-Fi, not Ethernet: apps and their libraries often look for Wi-Fi or
     // mobile data and treat anything else as offline (an ad library in Cut
     // the Rope: "WiFi Connectivity not available"). network.md section 6.
-    private static final int TYPE_WIFI = 1;       // ConnectivityManager.TYPE_WIFI
+    static final int TYPE_WIFI = 1;       // ConnectivityManager.TYPE_WIFI
     private static final int TRANSPORT_WIFI = 1;  // NetworkCapabilities
     private static final int CAP_NOT_METERED = 11;
     private static final int CAP_INTERNET = 12;
@@ -51,7 +50,7 @@ public class NetApp extends Application {
      */
     private static final int CAP_NOT_VCN_MANAGED = 28;
     /** The score of a wired Ethernet network (EthernetNetworkFactory). */
-    private static final int SCORE = 70;
+    static final int SCORE = 70;
 
     private Object agent;
 
@@ -65,7 +64,21 @@ public class NetApp extends Application {
         }
         // Older versions have no FUSE storage by MediaProvider: apps announce
         // their files themselves, on a phone as well.
-        if (Build.VERSION.SDK_INT >= 30) MediaWatch.start(this);
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                newer("MediaWatch").getDeclaredMethod("start", Context.class).invoke(null, this);
+            } catch (Exception e) {
+                Log.e(TAG, "cannot watch shared storage", e);
+            }
+        }
+    }
+
+    /**
+     * A class for Android 11 and later, by its name: older ROMs are built
+     * without them (Android.mk), as their framework lacks what they use.
+     */
+    private static Class<?> newer(String name) throws Exception {
+        return Class.forName("org.nestbox.guest.net." + name);
     }
 
     private void start(Context context) throws Exception {
@@ -77,10 +90,9 @@ public class NetApp extends Application {
             // one. Registering needs NETWORK_FACTORY from 11 on: the host
             // app gives these guests a build signed with the platform key
             // (network.md section 6).
-            AgentR a = new AgentR(context, thread, capabilities(), linkProperties(), configR());
-            agent = a;
-            a.register();
-            a.markConnected();
+            agent = newer("AgentR").getDeclaredMethod("start", Context.class, HandlerThread.class,
+                    NetworkCapabilities.class, LinkProperties.class)
+                    .invoke(null, context, thread, capabilities(), linkProperties());
             Log.i(TAG, "network registered on " + IFACE);
             return;
         }
@@ -107,42 +119,6 @@ public class NetApp extends Application {
             // The only network: stays.
             Log.w(TAG, "network reported unwanted; keeping it");
         }
-    }
-
-    /** The agent of Android 11 and later. */
-    static final class AgentR extends NetworkAgent {
-        AgentR(Context c, HandlerThread t, NetworkCapabilities nc, LinkProperties lp,
-                NetworkAgentConfig config) {
-            super(c, t.getLooper(), TAG, nc, lp, SCORE, config, null);
-        }
-
-        @Override
-        protected void unwanted() {
-            // Not called on Android 11 and later.
-        }
-
-        @Override
-        public void onNetworkUnwanted() {
-            // The only network: stays.
-            Log.w(TAG, "network reported unwanted; keeping it");
-        }
-    }
-
-    /**
-     * Wi-Fi as the network's legacy type, which apps read from
-     * getActiveNetworkInfo(). The setters are hidden on Android 11.
-     */
-    private static NetworkAgentConfig configR() throws Exception {
-        Class<?> builder = Class.forName("android.net.NetworkAgentConfig$Builder");
-        Object b = builder.getConstructor().newInstance();
-        try {
-            call(b, "setLegacyType", new Class<?>[] {int.class}, TYPE_WIFI);
-            call(b, "setLegacyTypeName", new Class<?>[] {String.class}, "WIFI");
-        } catch (Exception e) {
-            // A network without the legacy type is still a network.
-            Log.w(TAG, "no legacy type for the network", e);
-        }
-        return (NetworkAgentConfig) call(b, "build", new Class<?>[0]);
     }
 
     private static NetworkInfo newInfo() throws Exception {
@@ -191,7 +167,7 @@ public class NetApp extends Application {
         return lp;
     }
 
-    private static Object call(Object target, String name, Class<?>[] types, Object... args)
+    static Object call(Object target, String name, Class<?>[] types, Object... args)
             throws Exception {
         Method m = target.getClass().getMethod(name, types);
         return m.invoke(target, args);
