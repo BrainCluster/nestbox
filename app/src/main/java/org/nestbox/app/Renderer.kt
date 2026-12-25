@@ -112,13 +112,15 @@ object Renderer {
         if (started) return nativeStart(width, height)
         if (!cpu && angle) {
             // Mali's GLES driver draws SurfaceFlinger's layers wrong (striped or black
-            // layers, the wallpaper hidden at boot). ANGLE on Vulkan does not: give the
-            // renderer the phone's ANGLE instead of the vendor GLES driver.
-            val egl = "/system/lib64/libEGL_angle.so"
-            if (java.io.File(egl).exists()) {
-                Os.setenv("ANDROID_EGL_LIB", egl, true)
-                Os.setenv("ANDROID_GLESv2_LIB", "/system/lib64/libGLESv2_angle.so", true)
-                Os.setenv("ANDROID_GLESv1_LIB", "/system/lib64/libGLESv1_CM_angle.so", true)
+            // layers, the wallpaper hidden at boot). ANGLE on Vulkan does not. The app's
+            // own library directory carries the phone's ANGLE (its namespace can load
+            // only from there); fall back to /system/lib64 when it does not.
+            val own = "$libDir/libEGL_angle.so"
+            val base = if (java.io.File(own).exists()) libDir else "/system/lib64"
+            if (java.io.File("$base/libEGL_angle.so").exists()) {
+                Os.setenv("ANDROID_EGL_LIB", "$base/libEGL_angle.so", true)
+                Os.setenv("ANDROID_GLESv2_LIB", "$base/libGLESv2_angle.so", true)
+                Os.setenv("ANDROID_GLESv1_LIB", "$base/libGLESv1_CM_angle.so", true)
                 Os.setenv("ANGLE_DEFAULT_PLATFORM", "vulkan", true)
             }
         }

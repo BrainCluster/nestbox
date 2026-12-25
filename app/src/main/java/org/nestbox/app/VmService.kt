@@ -436,7 +436,8 @@ open class VmService : Service() {
         val useAngle = soc.contains("MediaTek", ignoreCase = true) ||
             soc.contains("Exynos", ignoreCase = true)
         val onGpu = s.gpu && !wantCpu &&
-            Renderer.start(s.width, s.height, angle = useAngle) && !Renderer.onCpu
+            Renderer.start(s.width, s.height, libDir = libDir, angle = useAngle) &&
+            !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         synchronized(lock) { machine.drawing(onGpu, rendered) }
@@ -526,6 +527,28 @@ open class VmService : Service() {
             if (r.exitCode == 0 && r.output.trim() == "1") {
                 val changed = synchronized(lock) { process === p && machine.booted() }
                 if (changed) publish()
+                if (changed) {
+                    // The guest's goldfish RIL and qemu-props spin at 100% each on a phone:
+                    // the host allows no vsock socket, so rild retries in a tight loop and
+                    // qemu-props never finishes. Stopping them saves ~2 cores of CPU; the
+                    // virtual phone has no real radio anyway.
+                    thread(name = "nb-vm-trim") {
+                        Log.i(Vm.TAG, "trim: stopping the guest radio and qemu-props")
+                        Thread.sleep(3_000)
+                        val r = GuestShell.run(
+                            this,
+                            listOf("/system/bin/sh", "-c",
+                                "for i in 1 2 3 4; do " +
+                                    "setprop ctl.stop vendor.ril-daemon; " +
+                                    "ps -A -o pid,args | " +
+                                    "grep -E '(libgoldfish-rild|qemu-props)$' | " +
+                                    "awk '{print $1}' | xargs -r kill -9; " +
+                                    "sleep 8; done"),
+                            90, id,
+                        )
+                        Log.i(Vm.TAG, "trim: stopped the guest radio and qemu-props (exit ${r.exitCode})")
+                    }
+                }
                 if (changed && wallpaperFix) {
                     thread(name = "nb-vm-wallpaper") {
                         // Let the launcher settle first: restarting too early races again.
