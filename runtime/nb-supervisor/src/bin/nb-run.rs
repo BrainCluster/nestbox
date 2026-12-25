@@ -858,6 +858,17 @@ mod android {
         ctx(fs::write(&path, text), "write", &path)
     }
 
+    /// Writes a file the guest is shown, at boot. A command that joins the
+    /// running guest comes the same way, and leaves the file as it is: a
+    /// rewrite empties it for a moment, for whoever reads it just then, and
+    /// undoes what the guest wrote.
+    fn put(boot: bool, path: &Path, contents: impl AsRef<[u8]>) -> Res<()> {
+        if !boot && path.exists() {
+            return Ok(());
+        }
+        ctx(fs::write(path, contents), "write", path)
+    }
+
     /// Changes to one build of one of the image's own binaries, the guest
     /// file `guest`. The changed copy is `<dir>/patched/<name>`.
     struct Patch {
@@ -1493,7 +1504,7 @@ mod android {
 ",
             ),
         ] {
-            ctx(fs::write(vm.join(name), value), "write", &vm.join(name))?;
+            put(boot, &vm.join(name), value)?;
         }
         // Android 9's init writes the highest value it can and reads it
         // back; one it cannot read is a security failure (it reboots).
@@ -1524,22 +1535,19 @@ mod android {
         // one harmless entry: an empty fstab counts as an error, and init only
         // continues to the later boot stages after a successful mount_all.
         let fstab = dir.join("fstab");
-        ctx(
-            fs::write(
-                &fstab,
-                "tmpfs /mnt/nbox tmpfs defaults defaults
-",
-            ),
-            "write",
+        put(
+            boot,
             &fstab,
+            "tmpfs /mnt/nbox tmpfs defaults defaults
+",
         )?;
         // The guest's view of mounts and filesystems (static until the
         // virtual mount table of card C4 exists).
         let mounts = dir.join("mounts");
-        ctx(
-            fs::write(
-                &mounts,
-                "rootfs / rootfs ro,seclabel 0 0\n\
+        put(
+            boot,
+            &mounts,
+            "rootfs / rootfs ro,seclabel 0 0\n\
                  tmpfs /dev tmpfs rw,seclabel,nosuid,relatime,mode=755 0 0\n\
                  devpts /dev/pts devpts rw,seclabel,relatime,mode=600 0 0\n\
                  proc /proc proc rw,relatime 0 0\n\
@@ -1547,36 +1555,27 @@ mod android {
                  /dev/block/vda /system ext4 ro,seclabel,relatime,data=ordered 0 0\n\
                  /dev/block/vdb /cache ext4 rw,seclabel,nosuid,nodev,noatime,data=ordered 0 0\n\
                  /dev/block/vdc /data ext4 rw,seclabel,nosuid,nodev,noatime,data=ordered 0 0\n",
-            ),
-            "write",
-            &mounts,
         )?;
         let filesystems = dir.join("filesystems");
-        ctx(
-            fs::write(
-                &filesystems,
-                "nodev\tsysfs\nnodev\trootfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n\
-                 \text4\n\tvfat\nnodev\tselinuxfs\nnodev\tfuse\nnodev\tsdcardfs\n",
-            ),
-            "write",
+        put(
+            boot,
             &filesystems,
+            "nodev\tsysfs\nnodev\trootfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n\
+                 \text4\n\tvfat\nnodev\tselinuxfs\nnodev\tfuse\nnodev\tsdcardfs\n",
         )?;
         // The kernel's wakeup sources, which BatteryStats reads: one with some
         // time. Without the file, or with only zero times, system_server
         // reports a "terrible failure", which kills it this early in its
         // start (Log.wtf before the activity manager is registered).
         let wakeup = dir.join("wakeup_sources");
-        ctx(
-            fs::write(
-                &wakeup,
-                concat!(
-                    "name\t\tactive_count\tevent_count\twakeup_count\texpire_count\t",
-                    "active_since\ttotal_time\tmax_time\tlast_change\tprevent_suspend_time\n",
-                    "nestbox\t\t1\t1\t0\t0\t0\t1\t1\t1\t0\n",
-                ),
-            ),
-            "write",
+        put(
+            boot,
             &wakeup,
+            concat!(
+                "name\t\tactive_count\tevent_count\twakeup_count\texpire_count\t",
+                "active_since\ttotal_time\tmax_time\tlast_change\tprevent_suspend_time\n",
+                "nestbox\t\t1\t1\t0\t0\t0\t1\t1\t1\t0\n",
+            ),
         )?;
         let disabled = dir.join("disabled");
         let devtree = dir.join("devicetree");
@@ -1641,21 +1640,14 @@ mod android {
                 ("operstate", "up".to_string()),
                 ("carrier", "1".to_string()),
             ] {
-                ctx(
-                    fs::write(d.join(file), format!("{value}\n")),
-                    "write",
-                    &d.join(file),
-                )?;
+                put(boot, &d.join(file), format!("{value}\n"))?;
             }
         }
         let if_inet6 = dir.join("if_inet6");
-        ctx(
-            fs::write(
-                &if_inet6,
-                "00000000000000000000000000000001 01 80 10 80       lo\n",
-            ),
-            "write",
+        put(
+            boot,
             &if_inet6,
+            "00000000000000000000000000000001 01 80 10 80       lo\n",
         )?;
         let hw = &prof.hardware;
         let mut bound: Vec<(String, PathBuf)> = vec![
@@ -1691,10 +1683,14 @@ mod android {
                 // What bpfloader would have pinned, for the shim's stand-in
                 // maps: Android 13's users check each map's sizes.
                 let maps = dir.join("run/bpf");
-                match nb_supervisor::bpfmaps::write_all(&dir.join("root"), &maps) {
-                    Ok(n) if trace => eprintln!("nb-run: {n} BPF map records"),
-                    Ok(_) => {}
-                    Err(e) => eprintln!("nb-run: BPF map records: {e}"),
+                // At boot only (`put`): Android 13's system_server aborted
+                // when it opened a map while a command joined the guest.
+                if boot || !maps.exists() {
+                    match nb_supervisor::bpfmaps::write_all(&dir.join("root"), &maps) {
+                        Ok(n) if trace => eprintln!("nb-run: {n} BPF map records"),
+                        Ok(_) => {}
+                        Err(e) => eprintln!("nb-run: BPF map records: {e}"),
+                    }
                 }
                 // netd attaches its programs (the shim's stand-in, ebpf.rs)
                 // to the cgroup v2 root, which it looks up in init's
@@ -1717,7 +1713,7 @@ mod android {
                 rc.extend_from_slice(&name);
                 rc.extend_from_slice(&path);
                 let rc_path = dir.join("cgroup.rc");
-                ctx(fs::write(&rc_path, rc), "write", &rc_path)?;
+                put(boot, &rc_path, rc)?;
                 bound.push(("/dev/cgroup_info/cgroup.rc".into(), rc_path));
                 // Android 12's emulator image has a real Bluetooth HAL
                 // (btlinux), which needs an HCI device an app cannot open:
@@ -1727,16 +1723,13 @@ mod android {
                 // handheld_core_hardware.xml; unavailable-feature removes
                 // them wherever they come from.
                 let no_bt = dir.join("no-bluetooth.xml");
-                ctx(
-                    fs::write(
-                        &no_bt,
-                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<permissions>\n    \
+                put(
+                    boot,
+                    &no_bt,
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<permissions>\n    \
                          <unavailable-feature name=\"android.hardware.bluetooth\" />\n    \
                          <unavailable-feature name=\"android.hardware.bluetooth_le\" />\n\
                          </permissions>\n",
-                    ),
-                    "write",
-                    &no_bt,
                 )?;
                 for f in [
                     "android.hardware.bluetooth.xml",
@@ -1757,10 +1750,10 @@ mod android {
                     // of an empty chain: system_server fails to start when
                     // netd cannot parse them.
                     let ipt = dir.join("iptables-restore");
-                    ctx(
-                        fs::write(
-                            &ipt,
-                            r##"#!/system/bin/sh
+                    put(
+                        boot,
+                        &ipt,
+                        r##"#!/system/bin/sh
 # Nestbox: accepts every rule batch, applies none.
 while IFS= read -r line; do
     case "$line" in
@@ -1774,9 +1767,6 @@ while IFS= read -r line; do
     esac
 done
 "##,
-                        ),
-                        "write",
-                        &ipt,
                     )?;
                     ctx(
                         fs::set_permissions(&ipt, fs::Permissions::from_mode(0o755)),
@@ -1838,7 +1828,7 @@ done
             // converts.
             if rom.android_api < 21 {
                 let conf = dir.join("audio_policy.conf");
-                ctx(fs::write(&conf, crate::AUDIO_POLICY_4), "write", &conf)?;
+                put(boot, &conf, crate::AUDIO_POLICY_4)?;
                 bound.push(("/system/etc/audio_policy.conf".into(), conf));
             }
         }

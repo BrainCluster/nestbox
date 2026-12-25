@@ -189,6 +189,14 @@ are Codec2's, and `debug.stagefright.c2inputsurface=-1`, so that an
 encoder's input surface does not come from OMX either (`screenrecord`
 crashed on Android 12).
 
+The files bound into the guest (this section's and the others') are written
+at boot. A command that joins the running guest (`nb-run run` without
+`--boot`: the app's `GuestShell`, `nb.py guest`) leaves those that exist as
+they are. Until 2026-12-25 it wrote most of them again, and a guest process
+that read one at that moment found it empty or missing: Android 13's
+system_server aborted when it opened a BPF map (`run/bpf`), and the guest's
+system restarted.
+
 ### 2.3 The guest's battery
 
 Card E9 (2026-11-29). The guest's healthd finds its battery and chargers
