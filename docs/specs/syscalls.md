@@ -418,6 +418,13 @@ retries its read forever on end of file, and surfaceflinger never came up;
 card E11). Every other service gets end of file.
 `--trace-binder` logs each service asked for.
 
+From Android 12 on, guest programs reach the same services over vsock,
+port 5000 of the host. A phone refuses an app `AF_VSOCK`, so with the
+goldfish profile `socket(AF_VSOCK, …)` gives a unix socket of the same
+type; `connect` to that port and context 2 connects it to `run/pipe`, any
+other vsock address gets `ECONNRESET`, and `bind` `EADDRNOTAVAIL`. The
+first bytes name the service, as on the pipe.
+
 ### 15.3 Other new traps and rules
 
 | Call | Behaviour | Why |

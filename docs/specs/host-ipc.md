@@ -49,7 +49,10 @@ runs a guest did not change for it. Only slot 0 runs the jobs (section
 
 - **Which slot:** the UI binds every slot (`BIND_AUTO_CREATE`; an idle slot
   is a small process with no guest and no renderer) and starts a phone in
-  the lowest stopped slot. With all three in use, `VmClient.start` answers
+  the lowest stopped slot whose renderer fits (`rendererFits`): a process
+  keeps the first renderer it loads, the phone's GPU or SwiftShader, so a
+  phone started again after its GPU setting changed kept drawing with the
+  other one. If none fits, the lowest stopped slot. With all three in use, `VmClient.start` answers
   `NO_SLOT` and the home screen says to stop one first.
 - **Never twice:** a slot holds its container's lock (`ContainerLock`, an
   `fcntl` lock on `files/locks/<id>.lock`) from `start` until the
@@ -114,6 +117,7 @@ interface IVmService {
     // False (and nothing changes) if a container runs or `containerId`
     // does not exist.
     boolean start(String containerId, boolean gpu);
+    boolean rendererFits(String containerId, boolean gpu); // section 2
     void stop();
     // Called at once with the current status, then on every change.
     void addCallback(IVmCallback callback);

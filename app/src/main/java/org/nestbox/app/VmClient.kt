@@ -185,12 +185,14 @@ object VmClient {
     fun start(containerId: String, gpu: Boolean = true): Start {
         val now = refresh()
         if (now.any { it.containerId == containerId && it.state != VmState.STOPPED }) return Start.ALREADY_RUNNING
-        // Any stopped slot will do, the lowest first.
+        // Any stopped slot will do, the lowest first; but one whose process
+        // has loaded the other renderer would keep drawing with that.
         val free = connections.filter { it.service != null && now[it.index].state == VmState.STOPPED }
         if (free.isEmpty()) {
             return if (now.count { it.state != VmState.STOPPED } >= VmSlots.COUNT) Start.NO_SLOT else Start.FAILED
         }
-        return if (call(free.first().index, false) { it.start(containerId, gpu) }) Start.STARTED else Start.FAILED
+        val slot = free.firstOrNull { call(it.index, true) { s -> s.rendererFits(containerId, gpu) } } ?: free.first()
+        return if (call(slot.index, false) { it.start(containerId, gpu) }) Start.STARTED else Start.FAILED
     }
 
     fun stop(containerId: String) = call(slotOf(containerId), Unit) { it.stop() }

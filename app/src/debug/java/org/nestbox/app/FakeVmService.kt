@@ -42,6 +42,8 @@ class FakeVmService : Service() {
 
         override fun status() = synchronized(machine) { parcel() }
 
+        override fun rendererFits(containerId: String, gpu: Boolean) = true
+
         override fun start(containerId: String, gpu: Boolean): Boolean = synchronized(machine) {
             if (containerId == "missing") return false
             machine.start(containerId, gpu, 720, 1280).also { if (it) publish() }

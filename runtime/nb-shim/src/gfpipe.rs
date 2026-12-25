@@ -5,6 +5,10 @@
 //! socket. As on the emulator, the guest's first write names the service
 //! (`pipe:<name>\0`); what happens then is the supervisor's business
 //! (`nb_supervisor::gfpipe`). The descriptor needs no further emulation.
+//!
+//! From Android 12 on, the guest's programs first try the same services over
+//! `AF_VSOCK`, port 5000 of the host (`net::vsock_socket`), and the
+//! clipboard and the radio have no other way.
 
 use crate::sys;
 use crate::sys::*;
@@ -35,6 +39,26 @@ struct SockaddrUn {
 /// `open` of the device. Without a supervisor (a command run outside a
 /// booted guest) the device does not exist.
 pub fn open(flags: u32) -> isize {
+    // SOCK_CLOEXEC and SOCK_NONBLOCK have the values of the open flags.
+    let kind = SOCK_STREAM | (flags & (O_CLOEXEC | O_NONBLOCK)) as usize;
+    // SAFETY: plain syscalls on local data.
+    unsafe {
+        let fd = sys!(nr::SOCKET, AF_UNIX, kind, 0);
+        if fd < 0 {
+            return fd;
+        }
+        let r = connect(fd);
+        if r < 0 {
+            sys!(nr::CLOSE, fd);
+            return r;
+        }
+        fd
+    }
+}
+
+/// Connects the unix stream socket `fd` to the supervisor's pipe service;
+/// `-ENOENT` without one.
+pub fn connect(fd: isize) -> isize {
     let dir = st().sock_dir.as_bytes();
     let mut addr = SockaddrUn {
         family: AF_UNIX as u16,
@@ -47,19 +71,7 @@ pub fn open(flags: u32) -> isize {
     addr.path[..dir.len()].copy_from_slice(dir);
     addr.path[dir.len()] = b'/';
     addr.path[dir.len() + 1..n].copy_from_slice(SOCK_NAME);
-    // SOCK_CLOEXEC and SOCK_NONBLOCK have the values of the open flags.
-    let kind = SOCK_STREAM | (flags & (O_CLOEXEC | O_NONBLOCK)) as usize;
-    // SAFETY: plain syscalls on local data.
-    unsafe {
-        let fd = sys!(nr::SOCKET, AF_UNIX, kind, 0);
-        if fd < 0 {
-            return fd;
-        }
-        let r = sys!(nr::CONNECT, fd, &addr as *const SockaddrUn, 2 + n + 1);
-        if r < 0 {
-            sys!(nr::CLOSE, fd);
-            return -(ENOENT as isize);
-        }
-        fd
-    }
+    // SAFETY: a plain syscall on local data.
+    let r = unsafe { sys!(nr::CONNECT, fd, &addr as *const SockaddrUn, 2 + n + 1) };
+    if r < 0 { -(ENOENT as isize) } else { 0 }
 }

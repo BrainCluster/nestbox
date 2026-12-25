@@ -166,6 +166,13 @@ open class VmService : Service() {
             return true
         }
 
+        override fun rendererFits(containerId: String, gpu: Boolean): Boolean {
+            val dir = Vm.containerDir(this@VmService, containerId)
+            // Before Android 8 a guest without the GPU draws by itself.
+            if (!gpu && Library.containerApi(dir) < 26) return true
+            return Renderer.fits(cpu = !gpu || wantsCpu(dir))
+        }
+
         override fun stop() {
             main.post { stopGuest() }
         }
@@ -426,8 +433,7 @@ open class VmService : Service() {
         // guests without the GPU draw into the framebuffer themselves.
         val libDir = applicationInfo.nativeLibraryDir
         val api = Library.containerApi(dir)
-        val wantCpu = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-            File(dir, "renderer-cpu").exists()
+        val wantCpu = wantsCpu(dir)
         val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
@@ -579,6 +585,10 @@ open class VmService : Service() {
             }
         }, STOP_GRACE_MS)
     }
+
+    /** Debuggable builds: SwiftShader even with the GPU on (`nb.py guest boot --cpu-renderer`). */
+    private fun wantsCpu(dir: File) = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+        File(dir, "renderer-cpu").exists()
 
     /** Nothing runs: leave the foreground; stay bound for the UI. */
     private fun finish() {

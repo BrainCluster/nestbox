@@ -89,6 +89,17 @@ object Renderer {
     var onCpu = false
         private set
 
+    /** The phone's GPU was tried in this process and cannot run the renderer. */
+    @Volatile
+    private var gpuFailed = false
+
+    /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
+    fun fits(cpu: Boolean): Boolean = fits(cpu, started, onCpu, gpuFailed)
+
+    /** [fits]'s rule: a renderer that runs stays; where the GPU has failed, no other process does better. */
+    internal fun fits(cpu: Boolean, started: Boolean, onCpu: Boolean, gpuFailed: Boolean): Boolean =
+        !started || onCpu == cpu || (!cpu && gpuFailed)
+
     /**
      * Loads and starts the renderer, for a guest screen of [width] x
      * [height]. Called before each guest starts: the renderer outlives a
@@ -116,7 +127,7 @@ object Renderer {
             Log.e(TAG, "renderer library missing", e)
             false
         }
-        if (started) onCpu = cpu
+        if (started) onCpu = cpu else if (!cpu) gpuFailed = true
         return started
     }
 

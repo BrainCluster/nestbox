@@ -20,6 +20,13 @@ interface IVmService {
      */
     boolean start(String containerId, boolean gpu);
 
+    /**
+     * False if this slot's process has loaded the other renderer (the
+     * phone's GPU, SwiftShader) than such a start wants: a process keeps
+     * the first one it loads.
+     */
+    boolean rendererFits(String containerId, boolean gpu);
+
     void stop();
 
     /** Called at once with the current status, then on every change. */

@@ -30,6 +30,11 @@
 //!   Every connection is answered and held open, even without sensors
 //!   (card E9: on end of file Android 9's sensors HAL reports a count of
 //!   -1, which aborts it and then system_server).
+//! - `qemud:boot-properties` and `QemuMiscPipe`: `qemu-props`, which the
+//!   emulator tells its boot properties. It gets the end of the list at
+//!   once, then reports its heartbeat on the second pipe and waits for an
+//!   answer. On end of file Android 11 to 13's library reads again for
+//!   ever, a whole core.
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
@@ -77,8 +82,16 @@ pub struct Hub {
 
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
-    matches!(service, b"qemud:fingerprintlisten" | b"qemud:gps")
+    matches!(
+        service,
+        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe"
+    )
 }
+
+const BOOT_PROPERTIES: &[u8] = b"qemud:boot-properties";
+
+/// The end of `qemu-props`' list: a qemud frame with a single NUL.
+const NO_MORE_PROPERTIES: &[u8] = b"0001\0";
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
 fn send_fd(sock: RawFd, fd: RawFd) -> bool {
@@ -364,6 +377,11 @@ impl Hub {
                     self.conns.remove(&fd);
                     self.sensors.attach_guest(fd);
                     break;
+                }
+                if service == BOOT_PROPERTIES {
+                    let end = NO_MORE_PROPERTIES;
+                    // SAFETY: valid buffer; a new connection has room for it.
+                    unsafe { libc::send(fd, end.as_ptr().cast(), end.len(), libc::MSG_NOSIGNAL) };
                 }
                 if !hold {
                     // SAFETY: half-close of our own socket.

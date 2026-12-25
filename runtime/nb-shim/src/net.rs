@@ -329,6 +329,7 @@ pub unsafe fn sockname(n: u32, a: &[usize; 6]) -> isize {
 const AF_NETLINK: u16 = 16;
 const AF_PACKET: u16 = 17;
 const AF_KEY: u16 = 15;
+const AF_VSOCK: u16 = 40;
 const SOCK_DGRAM: usize = 2;
 const SOL_SOCKET: usize = 1;
 const SO_DOMAIN: usize = 39;
@@ -337,6 +338,53 @@ const SOCK_SEQPACKET: usize = 5;
 const NETLINK_SELINUX: usize = 7;
 const NETLINK_AUDIT: usize = 9;
 const NETLINK_KOBJECT_UEVENT: usize = 15;
+
+/// The emulator's pipe services over vsock (gfpipe.rs): the host's context
+/// and port.
+const VMADDR_CID_HOST: u32 = 2;
+const PIPE_PORT: u32 = 5000;
+
+/// `struct sockaddr_vm` up to the context.
+const SOCKADDR_VM_MIN: usize = 12;
+
+/// `bind` or `connect` of an `AF_VSOCK` address; `None` if it is not one.
+/// The guest's vsock sockets are unix sockets (`socket_netlink`); the only
+/// peer is the emulator's pipe service. A phone refuses an app vsock, and
+/// where it does not, the peer would be the phone's own.
+///
+/// # Safety
+/// None for `a`: the address is checked before it is read.
+pub unsafe fn vsock_addr(connect: bool, a: &[usize; 6]) -> Option<isize> {
+    let addr = a[1] as *const u8;
+    if st().profile & nb_abi::PROFILE_GOLDFISH == 0
+        || a[2] < 2
+        || addr.is_null()
+        || !readable(addr, 2)
+        // SAFETY: 2 readable bytes.
+        || unsafe { addr.cast::<u16>().read_unaligned() } != AF_VSOCK
+    {
+        return None;
+    }
+    if !connect {
+        return Some(-(EADDRNOTAVAIL as isize));
+    }
+    if a[2] < SOCKADDR_VM_MIN || !readable(addr, SOCKADDR_VM_MIN) {
+        return Some(-(EINVAL as isize));
+    }
+    // SAFETY: 12 readable bytes: family, reserved, port, context.
+    let (port, cid) = unsafe {
+        (
+            addr.add(4).cast::<u32>().read_unaligned(),
+            addr.add(8).cast::<u32>().read_unaligned(),
+        )
+    };
+    if (cid, port) == (VMADDR_CID_HOST, PIPE_PORT) && crate::gfpipe::connect(a[0] as isize) == 0 {
+        Some(0)
+    } else {
+        // What vsock says of a port nobody listens on.
+        Some(-(ECONNRESET as isize))
+    }
+}
 
 /// `socket(AF_NETLINK, ...)`. Kernel-event protocols an app may not open are
 /// replaced by an unconnected unix datagram socket, which never becomes
@@ -358,6 +406,13 @@ pub unsafe fn socket_netlink(a: &[usize; 6]) -> isize {
                 sys!(nr::SOCKET, AF_UNIX, SOCK_DGRAM | (a[1] & !0xf), 0)
             } else {
                 r
+            };
+        }
+        if a[0] as u16 == AF_VSOCK {
+            return if st().profile & nb_abi::PROFILE_GOLDFISH != 0 {
+                sys!(nr::SOCKET, AF_UNIX, a[1], 0)
+            } else {
+                raw(nr::SOCKET as usize, a)
             };
         }
         if a[0] as u16 == AF_PACKET {

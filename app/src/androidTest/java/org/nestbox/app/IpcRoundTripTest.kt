@@ -59,6 +59,7 @@ class IpcRoundTripTest {
         assertEquals(VmState.STOPPED, next().state) // the current status at once
 
         assertFalse(s.start("missing", true))
+        assertTrue(s.rendererFits("main", true))
         assertTrue(s.start("main", true))
         val starting = next()
         assertEquals(VmState.STARTING, starting.state)

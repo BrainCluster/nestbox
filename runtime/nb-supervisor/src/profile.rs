@@ -294,6 +294,15 @@ impl Rom {
         // The guest's SELinux is the shim's permissive fake.
         words.push("androidboot.selinux=permissive".into());
         words.extend(kernel_words);
+        // Android 12 and later ask ro.boot.qemu whether this is the
+        // emulator (ro.kernel.qemu before): the framework's clipboard link
+        // to the host (clipboard-keyboard.md section 2).
+        if self.android_api >= 31
+            && bits & GOLDFISH != 0
+            && !self.boot_props.contains_key("ro.boot.qemu")
+        {
+            words.push("androidboot.qemu=1".into());
+        }
         // Becomes ro.kernel.qemu.gles, which the emulator image's EGL
         // loader and gralloc read.
         if o.gpu && bits & GOLDFISH != 0 {
@@ -585,6 +594,27 @@ mod tests {
             rom.env.insert(k.into(), "x".into());
             assert!(rom.check().is_err(), "{k}");
         }
+    }
+
+    #[test]
+    fn android_12_is_told_it_is_the_emulator() {
+        let word = |rom: &Rom| {
+            rom.boot(Options::default())
+                .unwrap()
+                .cmdline
+                .split_whitespace()
+                .filter(|w| w.starts_with("androidboot.qemu="))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let mut rom = Rom::legacy();
+        rom.android_api = 30;
+        assert!(word(&rom).is_empty());
+        rom.android_api = 31;
+        assert_eq!(word(&rom), ["androidboot.qemu=1"]);
+        // The ROM's own value stays.
+        rom.boot_props.insert("ro.boot.qemu".into(), "0".into());
+        assert_eq!(word(&rom), ["androidboot.qemu=0"]);
     }
 
     #[test]

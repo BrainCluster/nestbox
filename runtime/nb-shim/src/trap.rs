@@ -246,8 +246,8 @@ const PRCTL_TRAPPED: &[u32] = &[
 ];
 // kill(-1, sig) would hit every process of the host app, not only the guest.
 const KILL_EVERYONE: &[u32] = &[u32::MAX];
-// AF_KEY, AF_NETLINK, AF_PACKET (sorted).
-const SOCKET_NETLINK: &[u32] = &[15, 16, 17];
+// AF_KEY, AF_NETLINK, AF_PACKET, AF_VSOCK (sorted).
+const SOCKET_NETLINK: &[u32] = &[15, 16, 17, 40];
 const SO_PEERCRED: &[u32] = &[17];
 // SO_SNDBUFFORCE, SO_RCVBUFFORCE: need CAP_NET_ADMIN.
 const SO_BUFFORCE: &[u32] = &[32, 33];
@@ -1508,11 +1508,17 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::PSELECT6 => pselect6(a),
 
             nr::BIND if net::is_fake_netlink_bind(fd(0), p(1), a[2]) => 0,
-            nr::BIND => flat(net::bind(a)),
+            nr::BIND => match net::vsock_addr(false, a) {
+                Some(r) => r,
+                None => flat(net::bind(a)),
+            },
             // A stand-in netlink socket connected to the kernel (Android
             // 12's netd, its sock_diag listener) stays as it is.
             nr::CONNECT if net::is_fake_netlink_bind(fd(0), p(1), a[2]) => 0,
-            nr::CONNECT => flat(net::with_addr(n, a, 1)),
+            nr::CONNECT => match net::vsock_addr(true, a) {
+                Some(r) => r,
+                None => flat(net::with_addr(n, a, 1)),
+            },
             nr::GETSOCKNAME | nr::GETPEERNAME => net::sockname(n, a),
             nr::SOCKET => net::socket_netlink(a),
             nr::GETSOCKOPT => net::getsockopt(a),

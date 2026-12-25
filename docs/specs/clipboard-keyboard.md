@@ -53,7 +53,11 @@ and Nestbox's own ROM carries it patched into 7.1.2 (rom-build.md
 section 7). It holds the pipe service `clipboard` open (the
 emulator pipe, `gfpipe.rs`). Both ways, a message is a 32-bit
 little-endian length followed by that many bytes of UTF-8 text
-(`clipproto.rs`):
+(`clipproto.rs`). From Android 12 on the class is
+`EmulatorClipboardMonitor`: it runs when `ro.boot.qemu` is 1
+(`androidboot.qemu=1`, which `profile.rs` adds from API 31 on) and
+connects over vsock to port 5000 of the host instead, where it names the
+same service (syscalls.md section 15.2); the messages are the same:
 
 - an app in the guest copies text → the guest sends it;
 - the host sends text → it becomes the guest's clipboard for every user,

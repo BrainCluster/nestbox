@@ -107,6 +107,8 @@ pub mod errno {
     pub const ENOMEM: i32 = 12;
     pub const EACCES: i32 = 13;
     pub const EPROTONOSUPPORT: i32 = 93;
+    pub const EADDRNOTAVAIL: i32 = 99;
+    pub const ECONNRESET: i32 = 104;
     pub const EFAULT: i32 = 14;
     pub const EEXIST: i32 = 17;
     pub const ENOTDIR: i32 = 20;

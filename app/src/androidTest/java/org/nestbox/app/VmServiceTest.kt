@@ -66,6 +66,39 @@ class VmServiceTest {
         }
     }
 
+    /**
+     * The GPU setting counts at every start, although a slot's process keeps
+     * the first renderer it loads (host-ipc.md section 2). The phone is the
+     * argument `phone`: Android 8 or later, stopped.
+     */
+    @Test
+    fun gpuSettingCountsAtEveryStart() {
+        val id = InstrumentationRegistry.getArguments().getString("phone")
+        assumeTrue("argument phone", id != null && Vm.isInstalled(app, id))
+        id!!
+        assumeTrue("Android 8 or later", Library.containerApi(Vm.containerDir(app, id)) >= 26)
+        val ready = CountDownLatch(1)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            VmClient.withService(app, 10_000) { ready.countDown() }
+        }
+        assertTrue(ready.await(15, TimeUnit.SECONDS))
+        assumeTrue("$id stopped", VmClient.refresh(id).state == VmState.STOPPED)
+        try {
+            for (gpu in listOf(false, true, false, true)) {
+                assertEquals(VmClient.Start.STARTED, VmClient.start(id, gpu))
+                awaitState(id, VmState.RUNNING, 120)
+                assertEquals("on the phone's GPU", gpu, VmClient.refresh(id).gpu)
+                VmClient.stop(id)
+                awaitState(id, VmState.STOPPED, 30)
+            }
+        } finally {
+            if (VmClient.refresh(id).state != VmState.STOPPED) {
+                VmClient.stop(id)
+                awaitState(id, VmState.STOPPED, 30)
+            }
+        }
+    }
+
     @Test
     fun startsAndStops() {
         assumeTrue("no guest system installed (nb.py guest setup)", Vm.isInstalled(app))
