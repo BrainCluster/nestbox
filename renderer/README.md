@@ -94,7 +94,10 @@ draw at all without the GPU.
 - The patches: the NDK build draws into an `ANativeWindow` with
   `ANativeWindow_lock` and needs no platform headers (0001), and maps its
   JIT code as plain anonymous memory, since an app may not execute a memfd
-  (0002; it crashed on the first draw).
+  (0002; it crashed on the first draw). Its window code never posted a frame
+  in an NDK build and left the window locked, so the display stayed black
+  (0003). `guest uitest` had not shown it: it reads the renderer's frame, not
+  the phone's screen.
 - The choice: `VmService` starts the renderer on the phone's GPU when the
   setting allows it; if that fails, or the setting is off and the guest is
   Android 8 or later, it starts it with `ANDROID_EGL_LIB`,

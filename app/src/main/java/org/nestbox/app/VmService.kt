@@ -195,7 +195,13 @@ open class VmService : Service() {
             val s = synchronized(lock) { machine.status }
             if (!s.rendered || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return 0
             synchronized(surfaceLock) {
-                if (!Renderer.setSurface(surface, width, height, s.width, s.height, rotation)) return 0
+                val taken = Renderer.setSurface(surface, width, height, s.width, s.height, rotation)
+                // The renderer has its own reference. This one, a copy the
+                // call brought, would keep the window connected after the
+                // renderer lets go of it, until the garbage collector ran:
+                // SwiftShader's next attach could then draw nothing.
+                surface.release()
+                if (!taken) return 0
                 surfaceToken += 1
                 return surfaceToken
             }

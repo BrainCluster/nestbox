@@ -1,0 +1,28 @@
+NDK builds, frames on the screen: unlock() did nothing unless `buffer` was
+set, which only the platform's build does. The first frame was never posted
+and the window stayed locked, so the display was black.
+
+diff --git a/src/Main/FrameBufferAndroid.cpp b/src/Main/FrameBufferAndroid.cpp
+index 5ff1b414..4b6ab11b 100644
+--- a/src/Main/FrameBufferAndroid.cpp
++++ b/src/Main/FrameBufferAndroid.cpp
+@@ -97,6 +97,7 @@ namespace sw
+ 		{
+ 			TRACE("lock failed: buffer of %dx%d too small for window of %dx%d",
+ 						surfaceBuffer.width, surfaceBuffer.height, width, height);
++			unlock();
+ 			return nullptr;
+ 		}
+ 
+@@ -168,7 +169,11 @@ namespace sw
+ 
+ 	void FrameBufferAndroid::unlock()
+ 	{
++#ifdef ANDROID_NDK_BUILD
++		if(!framebuffer)   // buffer is only set by the platform's build
++#else
+ 		if(!buffer)
++#endif
+ 		{
+ 			TRACE("%s: badness unlock with no active buffer", __FUNCTION__);
+ 			return;
