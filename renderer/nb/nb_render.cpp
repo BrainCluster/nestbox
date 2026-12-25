@@ -63,6 +63,8 @@ public:
 };
 
 RenderWindow* s_window = nullptr;
+std::string s_vendor;
+std::string s_renderer;
 // The trailer page of the guest's framebuffer memfd (struct FbTrailer in
 // runtime/nb-abi/src/devipc.rs): { u32 yoffset; u32 frames; }. Counting
 // frames there gives one counter for both rendering modes.
@@ -259,6 +261,8 @@ Java_org_nestbox_app_Renderer_nativeStart(JNIEnv*, jobject, jint width, jint hei
     }
     const char *vendor = "", *renderer = "", *version = "";
     w->getHardwareStrings(&vendor, &renderer, &version);
+    s_vendor = vendor ? vendor : "";
+    s_renderer = renderer ? renderer : "";
     LOGI("renderer started %dx%d on %s / %s / %s", width, height, vendor, renderer, version);
     s_window = w;
     return JNI_TRUE;
@@ -367,6 +371,16 @@ Java_org_nestbox_app_Renderer_nativeSetSurface(JNIEnv* env, jobject, jobject sur
     s_surface = win;
     s_window->repaint();
     return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_nestbox_app_Renderer_nativeVendor(JNIEnv* env, jobject) {
+    return env->NewStringUTF(s_vendor.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_nestbox_app_Renderer_nativeGpuName(JNIEnv* env, jobject) {
+    return env->NewStringUTF(s_renderer.c_str());
 }
 
 JNIEXPORT void JNICALL

@@ -495,7 +495,11 @@ open class VmService : Service() {
         AudioIn.connect(File(dir, "run/mic"), useMic = useMic, toneHz = tone, logLevels = debuggable)
         // Off (card K7): the guest and the phone keep separate clipboards.
         if (Library.settings(dir).clipboard) ClipSync.connect(this, File(dir, "run/clip"))
-        thread(name = "nb-vm-boot") { watchBoot(p, id) }
+        // Mali: SurfaceFlinger hides the wallpaper layer at boot ("invalid transformation")
+        // and ImageWallpaper never draws again, so the home screen stays black. Restarting
+        // SystemUI once the guest is up makes it add the wallpaper again.
+        val wallpaperFix = onGpu && (Renderer.vendor + " " + Renderer.gpuName).contains("Mali", ignoreCase = true)
+        thread(name = "nb-vm-boot") { watchBoot(p, id, wallpaperFix) }
         thread(name = "nb-vm-wait") {
             val code = p.waitFor()
             Log.i(Vm.TAG, "supervisor (slot $slot) exited with $code")
@@ -504,7 +508,7 @@ open class VmService : Service() {
     }
 
     /** Polls the guest's `sys.boot_completed` while it starts. */
-    private fun watchBoot(p: Process, id: String) {
+    private fun watchBoot(p: Process, id: String, wallpaperFix: Boolean = false) {
         while (true) {
             Thread.sleep(BOOT_POLL_MS)
             synchronized(lock) {
@@ -514,6 +518,16 @@ open class VmService : Service() {
             if (r.exitCode == 0 && r.output.trim() == "1") {
                 val changed = synchronized(lock) { process === p && machine.booted() }
                 if (changed) publish()
+                if (changed && wallpaperFix) {
+                    thread(name = "nb-vm-wallpaper") {
+                        // Let the launcher settle first: restarting too early races again.
+                        Thread.sleep(20_000)
+                        val r = GuestShell.run(
+                            this, listOf("/system/bin/pkill", "-f", "com.android.systemui"), 30, id,
+                        )
+                        Log.i(Vm.TAG, "wallpaper fix: restarted SystemUI (exit ${r.exitCode})")
+                    }
+                }
                 if (changed) {
                     // Tells the user when an app they installed closes because it
                     // does not fit this Android, not because of Nestbox.

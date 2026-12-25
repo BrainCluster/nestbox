@@ -41,6 +41,8 @@ object Renderer {
         surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int,
     ): Boolean
     private external fun nativeRepaint()
+    private external fun nativeVendor(): String
+    private external fun nativeGpuName(): String
     private external fun nativeShot(path: String): Boolean
 
     /**
@@ -88,6 +90,12 @@ object Renderer {
     @Volatile
     var onCpu = false
         private set
+
+    /** The phone GPU's vendor string, once the renderer runs ("ARM" on Mali). */
+    val vendor: String get() = if (started) nativeVendor() else ""
+
+    /** The phone GPU's name, once the renderer runs ("Mali-G720-…"). */
+    val gpuName: String get() = if (started) nativeGpuName() else ""
 
     /**
      * Loads and starts the renderer, for a guest screen of [width] x
