@@ -151,7 +151,84 @@ pub unsafe fn xlate(
     }
     hp.buf[n] = 0;
     hp.len = n;
+    if path::on_card(g.bytes()) {
+        card_names(hp, g.len);
+    }
     Ok(())
+}
+
+/// A phone's SD card takes no notice of upper and lower case in names; the
+/// container's is a directory of the app, where the kernel does. A path on
+/// the card that does not exist as it is written gets the names that do
+/// (paths.md section 5a). `guest_len` limits the work to the guest's part.
+#[inline(never)]
+fn card_names(hp: &mut HostPath, guest_len: usize) {
+    // SAFETY: valid NUL-terminated path.
+    let there = |p: &[u8]| unsafe { sys!(nr::FACCESSAT, AT_FDCWD, p.as_ptr(), 0) } != err(ENOENT);
+    if there(&hp.buf) {
+        return;
+    }
+    // The first name of the path that is not there. Whatever precedes the
+    // guest's part (the container's directory) is.
+    let mut start = hp.len.saturating_sub(guest_len + 1);
+    while start > 0 && hp.buf[start] != b'/' {
+        start -= 1;
+    }
+    while start < hp.len {
+        while start < hp.len && hp.buf[start] == b'/' {
+            start += 1;
+        }
+        let len = hp.buf[start..hp.len].iter().position(|&b| b == b'/');
+        let end = len.map_or(hp.len, |l| start + l);
+        if start == 0 || start == end {
+            return;
+        }
+        let next = hp.buf[end];
+        hp.buf[end] = 0;
+        let ok = there(&hp.buf) || other_case(hp, start, end);
+        hp.buf[end] = next;
+        if !ok {
+            return;
+        }
+        start = end;
+    }
+}
+
+/// Replaces the last name of the path, `buf[start..end]`, with one that
+/// differs in case only. False if there is none.
+fn other_case(hp: &mut HostPath, start: usize, end: usize) -> bool {
+    const DIR: u32 = O_DIRECTORY | O_CLOEXEC;
+    let first = core::mem::replace(&mut hp.buf[start], 0);
+    // SAFETY: valid NUL-terminated path: the directory, with its slash.
+    let fd = unsafe { sys!(nr::OPENAT, AT_FDCWD, hp.ptr(), DIR, 0) };
+    hp.buf[start] = first;
+    if fd < 0 {
+        return false;
+    }
+    let mut name = [0u8; 256];
+    let want = end - start;
+    let mut found = false;
+    if want < name.len() {
+        name[..want].copy_from_slice(&hp.buf[start..end]);
+        #[repr(align(8))]
+        struct Entries([u8; 2048]);
+        let mut e = Entries([0; 2048]);
+        loop {
+            // SAFETY: valid fd and buffer.
+            let n = unsafe { sys!(nr::GETDENTS64, fd, e.0.as_mut_ptr(), e.0.len()) };
+            if n <= 0 {
+                break;
+            }
+            if path::find_ignoring_case(&e.0[..n as usize], &name[..want], &mut hp.buf[start..end])
+            {
+                found = true;
+                break;
+            }
+        }
+    }
+    // SAFETY: closes the descriptor opened above.
+    unsafe { sys!(nr::CLOSE, fd) };
+    found
 }
 
 /// Rewrites `/proc/1[/...]` to the host pid of the container's init.
@@ -1458,6 +1535,10 @@ pub unsafe fn renameat2(od: i32, op: *const u8, nd: i32, np: *const u8, flags: u
     unsafe {
         xlate(od, op, &mut h1, &mut g)?;
         xlate(nd, np, &mut h2, &mut g)?;
+        // On the SD card, "a" to "A": the new name is the file's own.
+        if path::on_card(g.bytes()) && h1.bytes() == h2.bytes() {
+            xlate_abs(g.bytes(), &mut h2)?;
+        }
         // A hard-link name that gets overwritten loses one reference.
         let mut store = HostPath::new();
         let replaced = flags == 0 && link_store(&h2, &mut store);

@@ -69,6 +69,21 @@ check "its x axis covers the display" 'echo "$inp" | grep -q "X: min=0, max=$((d
 echo e5 > /sdcard/nb-e5.txt
 check "root can write to /sdcard" '[ "$(cat /sdcard/nb-e5.txt)" = e5 ]'
 rm /sdcard/nb-e5.txt
+# A phone's card takes no notice of upper and lower case (paths.md 5a).
+rm -r /sdcard/Nb-Case 2>/dev/null
+mkdir /sdcard/Nb-Case
+echo one > /sdcard/Nb-Case/File.txt
+check "/sdcard ignores the case of names" '[ "$(cat /sdcard/nb-CASE/file.TXT)" = one ]'
+echo two > /sdcard/nb-case/FILE.txt
+check "and keeps one file, under its first name" '[ "$(ls /sdcard/Nb-Case)" = File.txt ] && [ "$(cat /sdcard/Nb-Case/File.txt)" = two ]'
+mv /sdcard/Nb-Case/File.txt /sdcard/Nb-Case/file.txt
+check "a file can be renamed to another case" '[ "$(ls /sdcard/Nb-Case)" = file.txt ]'
+check "a name that is not there is not found" '! ls /sdcard/Nb-Case/other.txt || ls /sdcard/Nb-Case/other.txt 2>&1 | grep -q "No such file"'
+rm -r /sdcard/Nb-Case
+echo one > /data/local/tmp/Nb-Case
+check "other directories tell them apart" '[ "$(cat /data/local/tmp/nb-case 2>/dev/null)" != one ]'
+rm /data/local/tmp/Nb-Case
+
 check "the framework sees external storage mounted" 'dumpsys mount | grep -q "mState=mounted"'
 
 log=$(logcat -d)

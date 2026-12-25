@@ -59,7 +59,8 @@ input keyevent 3; sleep 1
 mark "servers-before: $(servers | while read u p r; do echo -n "$p "; done)"
 mark "start"
 # In the background: it waits for ever for an app that shows no window.
-am start -W -n "$P/$A" > am.txt 2>&1 &
+# With a launcher's action: some apps crash without one.
+am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$P/$A" > am.txt 2>&1 &
 sleep 6; shot 0;
 mark "am: $(grep -E 'Status|TotalTime|Error|Exception' am.txt | while read l; do echo -n "$l; "; done)"; mark "focus-5s: $(focus)"
 sleep 8; shot 1

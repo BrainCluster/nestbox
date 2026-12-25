@@ -72,6 +72,21 @@ check "the touch screen is found" 'echo "$inp" | grep -q "nestbox-input"'
 
 # The /dev/log logger (Nestbox emulates it): logcat reads what the
 # framework wrote, with the writer's pid on each entry.
+# A phone's card takes no notice of upper and lower case (paths.md 5a).
+rm -r /sdcard/Nb-Case 2>/dev/null
+mkdir /sdcard/Nb-Case
+echo one > /sdcard/Nb-Case/File.txt
+check "/sdcard ignores the case of names" '[ "$(cat /sdcard/nb-CASE/file.TXT)" = one ]'
+echo two > /sdcard/nb-case/FILE.txt
+check "and keeps one file, under its first name" '[ "$(ls /sdcard/Nb-Case)" = File.txt ] && [ "$(cat /sdcard/Nb-Case/File.txt)" = two ]'
+mv /sdcard/Nb-Case/File.txt /sdcard/Nb-Case/file.txt
+check "a file can be renamed to another case" '[ "$(ls /sdcard/Nb-Case)" = file.txt ]'
+check "a name that is not there is not found" '! ls /sdcard/Nb-Case/other.txt || ls /sdcard/Nb-Case/other.txt 2>&1 | grep -q "No such file"'
+rm -r /sdcard/Nb-Case
+echo one > /data/local/tmp/Nb-Case
+check "other directories tell them apart" '[ "$(cat /data/local/tmp/nb-case 2>/dev/null)" != one ]'
+rm /data/local/tmp/Nb-Case
+
 log=$(logcat -d -v process)
 check "logcat reads the boot's log" 'echo "$log" | grep -q "Entered the Android system server"'
 sspid=$(ps | grep -E " system_server\$" | while read u p rest; do echo $p; done)

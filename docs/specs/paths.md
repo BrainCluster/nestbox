@@ -102,6 +102,26 @@ fix-up pass that rewrites absolute symlink targets. The supervisor records
 
 Rootfs extraction applies the same rule to symlinks in the archive.
 
+## 5a. The SD card ignores case
+
+A phone's shared storage takes no notice of upper and lower case in names;
+a container's is a directory in the app's data, where the kernel does (and
+an app cannot switch that off there). Games count on it: they look for
+`games/example` where their data are in `games/Example`.
+
+For a guest path below `/sdcard`, `/storage`, `/data/media`, `/mnt/sdcard`,
+`/mnt/media_rw` or `/mnt/runtime`, `xlate` checks that the host path exists.
+If not, it walks the guest's part of it and replaces each name that is
+missing with one from that directory that differs in ASCII case only; it
+stops at the first name without one. So:
+
+- a name as it is written always comes first;
+- creating `a` where `A` exists opens (or, for `mkdir`, refuses) `A`;
+- renaming `a` to `A` changes the name.
+
+The cost is one `faccessat` for a path on the card, and reading the
+directory when the file is not there. Paths elsewhere are unaffected.
+
 ## 6. Reverse translation (host → guest)
 
 Used by `getcwd`, `readlink`, `/proc/self/fd/N` lookups, `/proc/*/exe`.

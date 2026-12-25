@@ -108,6 +108,43 @@ pub fn to_host(st: &ProcState, guest: &[u8], out: &mut [u8]) -> Result<usize, i3
     }
 }
 
+/// Where the guest sees its SD card (paths.md section 5a).
+const CARDS: [&[u8]; 6] = [
+    b"/sdcard",
+    b"/storage",
+    b"/data/media",
+    b"/mnt/sdcard",
+    b"/mnt/media_rw",
+    b"/mnt/runtime",
+];
+
+/// True for a path below one of the SD card's places.
+pub fn on_card(guest: &[u8]) -> bool {
+    CARDS
+        .iter()
+        .any(|c| guest.len() > c.len() + 1 && has_prefix(guest, c))
+}
+
+/// Finds `name` without regard to ASCII case among the `linux_dirent64`
+/// records in `buf`, and copies the name as it is written into `out`.
+pub fn find_ignoring_case(buf: &[u8], name: &[u8], out: &mut [u8]) -> bool {
+    let mut at = 0;
+    while at + 19 < buf.len() {
+        let len = u16::from_ne_bytes([buf[at + 16], buf[at + 17]]) as usize;
+        if len < 20 || at + len > buf.len() {
+            return false;
+        }
+        let rec = &buf[at + 19..at + len];
+        let n = rec.iter().position(|&b| b == 0).unwrap_or(rec.len());
+        if rec[..n].eq_ignore_ascii_case(name) && out.len() == n {
+            out.copy_from_slice(&rec[..n]);
+            return true;
+        }
+        at += len;
+    }
+    false
+}
+
 /// Maps a host path back to the guest namespace (SP3 section 6). Paths that
 /// belong to neither the root nor a binding are returned unchanged.
 pub fn to_guest(st: &ProcState, host: &[u8], out: &mut [u8]) -> Result<usize, i32> {
@@ -233,6 +270,36 @@ mod tests {
         assert_eq!(host(&st, "/dev/null"), "/dev/null");
         assert_eq!(host(&st, "/dev/nullx"), "/data/c/root/dev/nullx");
         assert_eq!(host(&st, "/sdcard/a"), "/data/c/shared/a");
+    }
+
+    #[test]
+    fn card_paths() {
+        assert!(on_card(b"/sdcard/a"));
+        assert!(on_card(b"/storage/emulated/0/A/b"));
+        assert!(on_card(b"/data/media/0"));
+        assert!(!on_card(b"/sdcard"));
+        assert!(!on_card(b"/sdcard2/a"));
+        assert!(!on_card(b"/data/data/x"));
+    }
+
+    #[test]
+    fn names_ignoring_case() {
+        let mut buf = Vec::new();
+        for name in [&b"."[..], b"..", b"Folder", b"data.bin"] {
+            let len = (19 + name.len() + 1).next_multiple_of(8);
+            let start = buf.len();
+            buf.resize(start + len, 0);
+            buf[start + 16..start + 18].copy_from_slice(&(len as u16).to_ne_bytes());
+            buf[start + 19..start + 19 + name.len()].copy_from_slice(name);
+        }
+        let mut out = *b"fOLDER";
+        assert!(find_ignoring_case(&buf, b"fOLDER", &mut out));
+        assert_eq!(&out, b"Folder");
+        let mut out = [0u8; 8];
+        assert!(find_ignoring_case(&buf, b"DATA.BIN", &mut out));
+        assert_eq!(&out, b"data.bin");
+        assert!(!find_ignoring_case(&buf, b"DATA.BIX", &mut out));
+        assert!(!find_ignoring_case(&buf[..20], b"folder", &mut [0; 6]));
     }
 
     #[test]

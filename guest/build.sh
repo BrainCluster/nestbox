@@ -144,6 +144,7 @@ patches() {
     git -C "$AOSP/system/extras" checkout -q -- su/su.c
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.c
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
+    device_id
     # eglSwapBuffers after the window is gone.
     git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp \
         system/GLESv1_enc/GLEncoder.cpp system/GLESv2_enc/GL2Encoder.cpp
@@ -333,6 +334,7 @@ patches4() {
     python3.8 "$HERE/patches/packages_apps_Settings/status44.py" "$AOSP/packages/apps/Settings"
     git -C "$AOSP/frameworks/base" checkout -q -- core/jni/com_google_android_gles_jni_GLImpl.cpp
     python3.8 "$HERE/patches/frameworks_base/indirect44.py" "$AOSP/frameworks/base"
+    device_id
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/shared/OpenglCodecCommon/GLClientState.cpp \
         opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
     python3.8 "$HERE/patches/device_goldfish/arrays44.py" "$AOSP/device/generic/goldfish"
@@ -341,7 +343,14 @@ patches4() {
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
 }
 
-# glDrawArrays with a negative count, glDeleteBuffers of a bound buffer:
+# A device number for apps, without a phone.
+device_id() {
+    git -C "$AOSP/frameworks/base" checkout -q -- telephony/java/android/telephony/TelephonyManager.java
+    python3.8 "$HERE/patches/frameworks_base/deviceid.py" "$AOSP/frameworks/base"
+}
+
+# glDrawArrays with a negative count, glDrawElements without indices,
+# glDeleteBuffers of a bound buffer:
 # the encoders under $1, on files the caller checked out.
 encoders() {
     python3.8 "$HERE/patches/device_goldfish/encoders.py" "$1/GLESv1_enc/GLEncoder.cpp" "$1/GLESv2_enc/GL2Encoder.cpp"
@@ -361,6 +370,7 @@ patches5() {
     git -C "$AOSP/system/extras" checkout -q -- su/su.c
     git -C "$AOSP/system/core" checkout -q -- include/private/android_filesystem_config.h
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
+    device_id
     # eglSwapBuffers after the window is gone.
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp \
         opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
