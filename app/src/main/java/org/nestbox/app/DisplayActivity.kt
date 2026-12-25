@@ -387,7 +387,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         val holder = surface.holder
         val frame = holder.surfaceFrame
         if (!holder.surface.isValid || frame.width() <= 0 || frame.height() <= 0) return
-        if (s.gpu) {
+        if (s.rendered) {
             if (!gpuAttached) {
                 // The renderer turns the frame clockwise; the guest's
                 // rotation turns it counterclockwise.

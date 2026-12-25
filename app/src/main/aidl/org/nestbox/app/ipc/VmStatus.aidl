@@ -8,6 +8,8 @@ parcelable VmStatus {
     @nullable String containerId;
     /** The guest renders with the phone's GPU. */
     boolean gpu;
+    /** The host renderer draws the guest's frames (the phone's GPU or SwiftShader's CPU). */
+    boolean rendered;
     /** STOPPED after a failure: what happened. */
     @nullable String error;
     /** The guest's display mode in pixels; 0 while stopped. */

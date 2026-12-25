@@ -30,6 +30,13 @@ class VmStateMachine {
         val error: String? = null,
         val width: Int = 0,
         val height: Int = 0,
+        /**
+         * The host renderer draws this guest's frames, on the phone's GPU or
+         * on SwiftShader's CPU. The display hands it its Surface then; a
+         * guest below Android 8 with GPU rendering off draws into the
+         * framebuffer itself instead.
+         */
+        val rendered: Boolean = false,
     )
 
     var status = Status()
@@ -61,10 +68,14 @@ class VmStateMachine {
         return true
     }
 
-    /** The phone cannot run the GPU renderer: this start renders in software. */
-    fun renderInSoftware(): Boolean {
-        if (status.state != VmState.STARTING || !status.gpu) return false
-        status = status.copy(gpu = false)
+    /**
+     * How this start draws: [onGpu] the phone's GPU, else SwiftShader's CPU
+     * when [rendered], else the guest's own software renderer. The display
+     * attaches its Surface to the renderer in both of the first two cases.
+     */
+    fun drawing(onGpu: Boolean, rendered: Boolean): Boolean {
+        if (status.state != VmState.STARTING) return false
+        status = status.copy(gpu = onGpu, rendered = rendered)
         return true
     }
 
