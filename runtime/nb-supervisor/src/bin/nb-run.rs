@@ -787,6 +787,12 @@ mod android {
     /// the image's `on boot` action, which races surfaceflinger's start: in
     /// one boot of seven surfaceflinger found it unset, loaded ANGLE and
     /// crashed (card E11).
+    ///
+    /// Nestbox's Android 11 ROM sets `vendor.rild.libpath`, but its radio
+    /// daemon is built to read `rild.libpath`. It gets that one too:
+    /// without a library the daemon registers no `IRadio`, com.android.phone
+    /// waits for it in its `onCreate` until it is killed, again and again,
+    /// and the broadcasts for it (`BOOT_COMPLETED`) hold up everyone's.
     fn write_vendor_build_prop(
         dir: &Path,
         d: &Display,
@@ -821,8 +827,21 @@ mod android {
             .iter()
             .filter(|(k, _)| (all || !k.starts_with("ro.")) && !seen.contains(k))
             .collect();
-        if !changed && late.is_empty() && !all {
+        let image_value = |k: &str| {
+            let of = |l: &'_ str| l.strip_prefix(k)?.strip_prefix('=').map(str::to_string);
+            image.lines().find_map(of)
+        };
+        let ril = match image_value("rild.libpath") {
+            None => image_value("vendor.rild.libpath"),
+            Some(_) => None,
+        };
+        if !changed && late.is_empty() && ril.is_none() && !all {
             return Ok(());
+        }
+        if let Some(lib) = ril {
+            text.push_str(&format!(
+                "# Nestbox: for a radio daemon built without the vendor prefix\nrild.libpath={lib}\n"
+            ));
         }
         if !late.is_empty() {
             text.push_str("# Nestbox: the ROM's boot properties\n");
@@ -1229,8 +1248,8 @@ mod android {
         // An image without the OMX codecs it lists (vintf.rs): Codec2 has
         // them all, which the ROM's boot properties turn off, and an
         // encoder's input surface is made in its own process (-1).
-        let vendor_manifest = nb_supervisor::vintf::without_missing_omx(&dir.join("root"));
-        if vendor_manifest.is_some() {
+        let vintf_files = nb_supervisor::vintf::without_missing_omx(&dir.join("root"));
+        if !vintf_files.is_empty() {
             for (k, v) in [
                 ("debug.stagefright.ccodec", "4"),
                 ("debug.stagefright.c2inputsurface", "-1"),
@@ -1865,8 +1884,10 @@ done
                 bound.push((g.into(), s.clone()));
             }
         }
-        if let Some((guest, text)) = &vendor_manifest {
-            let path = dir.join("vendor-manifest.xml");
+        for (guest, text) in &vintf_files {
+            // vendor-manifest.xml and compatibility_matrix.N.xml.
+            let name = guest.rsplit('/').next().unwrap_or(guest);
+            let path = dir.join(name.replace("manifest", "vendor-manifest"));
             if boot || !path.exists() {
                 ctx(fs::write(&path, text), "write", &path)?;
             }

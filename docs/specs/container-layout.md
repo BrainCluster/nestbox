@@ -181,7 +181,9 @@ waited for it when it made the codec list, and every process that asked
 for a codec waited for mediaserver, MediaProvider at its start among them.
 For an image that lists `android.hardware.media.omx` with no such service
 in `/vendor/bin/hw`, the boot binds a copy of the manifest without that
-entry (`<container>/vendor-manifest.xml`) and sets
+entry (`<container>/vendor-manifest.xml`), and one of the framework matrix
+for the manifest's `target-level`, which requires OMX (without that,
+"There's an internal problem with your device" at every boot), and sets
 `debug.stagefright.ccodec=4`, whatever the ROM says, so that the codecs
 are Codec2's, and `debug.stagefright.c2inputsurface=-1`, so that an
 encoder's input surface does not come from OMX either (`screenrecord`

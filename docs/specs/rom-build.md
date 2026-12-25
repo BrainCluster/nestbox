@@ -543,7 +543,7 @@ Since 2026-12-25 the emulated storage works on all three (syscalls.md
 section 16.2; the missing OMX service of 12 and 13: container-layout.md
 section 2.2), and `m4` checks the same facts in the newer versions'
 output: 22 of 22 on 11, 12 and 13, `installtest` 6 of 6, `keytest` 5 of
-5. Open: `screenrecord` on 11 does not finish. Settings,
+5. Settings,
 SystemUI and the launcher no longer crash on 11: the renderer reported
 more vertex arrays than the guest's library has room for
 (renderer/README.md, `GLESv2Decoder`).
@@ -561,3 +561,11 @@ locked, 720p H.264 shows 30 fps on all three; 1080p shows 30 on 11 and
 about 5 on 12 and 13, whose codec service decodes and hands over frames on
 one thread and drops those that are late. Android 12's MPEG-4 decoder
 refuses 640x480 itself.
+
+`screenrecord` works on all three. On 11 it recorded but did not return,
+since the broadcast it sends at the end waited for all those before it, and
+`BOOT_COMPLETED` waited for com.android.phone, which was stuck in its
+`onCreate`: no app got a background broadcast for minutes after a boot. The
+ROM's radio daemon reads `rild.libpath`, the ROM sets
+`vendor.rild.libpath`, and without a library it registered no `IRadio`.
+`nb-run` sets both (`write_vendor_build_prop`).

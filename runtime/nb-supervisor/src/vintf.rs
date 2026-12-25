@@ -56,23 +56,41 @@ const MANIFESTS: [&str; 2] = ["vendor/etc/vintf/manifest.xml", "vendor/manifest.
 
 const OMX: &str = "android.hardware.media.omx";
 
-/// The vendor manifest (its path under the root and its new text) of an
-/// image that lists the OMX codec service without having it: AOSP builds
+/// The changed files (path under the root, new text) of an image that lists the OMX codec service without having it: AOSP builds
 /// the service for 32-bit only, so a 64-bit only emulator image (Android 12
 /// and 13) has none. A client waits for a listed HAL for ever: mediaserver
 /// did when it made the codec list, and then every process that asked for a
 /// codec, MediaProvider with the shared storage among them. Not listed, OMX
 /// is skipped and the codecs are Codec2's.
-pub fn without_missing_omx(root: &Path) -> Option<(&'static str, String)> {
+///
+/// The files are the vendor manifest and the framework matrix it is checked
+/// against (`target-level`; for the emulator's level 3 vendor, Android 10's),
+/// where OMX is not optional: without the entry there too, system_server
+/// shows its "internal problem" dialog at every boot.
+pub fn without_missing_omx(root: &Path) -> Vec<(String, String)> {
     // An unreadable directory says nothing about the service.
-    let mut hals = std::fs::read_dir(root.join("vendor/bin/hw")).ok()?;
+    let Ok(mut hals) = std::fs::read_dir(root.join("vendor/bin/hw")) else {
+        return Vec::new();
+    };
     if hals.any(|e| e.map_or(true, |e| e.file_name().to_string_lossy().starts_with(OMX))) {
-        return None;
+        return Vec::new();
     }
-    MANIFESTS.iter().find_map(|p| {
-        let xml = std::fs::read_to_string(root.join(p)).ok()?;
-        Some((*p, without_hal(&xml, OMX)?))
-    })
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).ok();
+    let Some((path, xml)) = MANIFESTS.iter().find_map(|p| Some((*p, read(p)?))) else {
+        return Vec::new();
+    };
+    let Some(manifest) = without_hal(&xml, OMX) else {
+        return Vec::new();
+    };
+    let mut out = vec![(path.to_string(), manifest)];
+    let matrix = attr(&xml, "<manifest", "target-level")
+        .map(|l| format!("system/etc/vintf/compatibility_matrix.{l}.xml"));
+    if let Some(p) = matrix
+        && let Some(m) = read(&p).and_then(|m| without_hal(&m, OMX))
+    {
+        out.push((p, m));
+    }
+    out
 }
 
 /// `xml` without the `<hal>` entries named `name`; `None` if it has none.
@@ -414,7 +432,42 @@ mod tests {
         let want = format!("<manifest>{}{}</manifest>", hal("a"), hal("b"));
         assert_eq!(without_hal(&m, OMX), Some(want.clone()));
         assert_eq!(without_hal(&want, OMX), None);
-        assert_eq!(without_missing_omx(Path::new("/nonexistent")), None);
+        assert_eq!(without_missing_omx(Path::new("/nonexistent")), []);
+    }
+
+    #[test]
+    fn missing_omx_leaves_the_manifest_and_its_matrix() {
+        let root = std::env::temp_dir().join(format!("nb-vintf-{}", std::process::id()));
+        for d in ["vendor/bin/hw", "vendor/etc/vintf", "system/etc/vintf"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let omx = format!("<hal format=\"hidl\"><name>{OMX}</name></hal>");
+        let m = |s: &str| {
+            format!(
+                "<manifest type=\"device\" target-level=\"3\">{s}<kernel target-level=\"5\"/></manifest>"
+            )
+        };
+        let c = |s: &str| format!("<compatibility-matrix level=\"3\">{s}</compatibility-matrix>");
+        let matrix = "system/etc/vintf/compatibility_matrix.3.xml";
+        std::fs::write(root.join(MANIFESTS[0]), m(&omx)).unwrap();
+        std::fs::write(root.join(matrix), c(&omx)).unwrap();
+        let got = without_missing_omx(&root);
+        std::fs::write(
+            root.join("vendor/bin/hw")
+                .join(format!("{OMX}@1.0-service")),
+            "",
+        )
+        .unwrap();
+        let with_service = without_missing_omx(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            got,
+            [
+                (MANIFESTS[0].to_string(), m("")),
+                (matrix.to_string(), c(""))
+            ]
+        );
+        assert_eq!(with_service, []);
     }
 
     #[test]
