@@ -47,17 +47,6 @@ class VmStateMachineTest {
     }
 
     @Test
-    fun softwareFallback() {
-        val m = VmStateMachine()
-        m.start("a", true, 1, 1)
-        assertTrue(m.renderInSoftware())
-        assertFalse(m.status.gpu)
-        assertFalse(m.renderInSoftware())
-        m.booted()
-        assertFalse(m.renderInSoftware())
-    }
-
-    @Test
     fun drawing() {
         val m = VmStateMachine()
         m.start("a", true, 1, 1)

@@ -68,13 +68,6 @@ class VmStateMachine {
         return true
     }
 
-    /** The phone cannot run the GPU renderer: this start renders in software. */
-    fun renderInSoftware(rendered: Boolean = false): Boolean {
-        if (status.state != VmState.STARTING || !status.gpu) return false
-        status = status.copy(gpu = false, rendered = rendered)
-        return true
-    }
-
     /**
      * How this start draws: [onGpu] the phone's GPU, else SwiftShader's CPU
      * when [rendered], else the guest's own software renderer. The display
