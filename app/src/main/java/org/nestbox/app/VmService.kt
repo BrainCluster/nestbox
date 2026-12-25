@@ -513,6 +513,31 @@ open class VmService : Service() {
             if (r.exitCode == 0 && r.output.trim() == "1") {
                 val changed = synchronized(lock) { process === p && machine.booted() }
                 if (changed) publish()
+                // The goldfish RIL and qemu-props spin at ~100% CPU each in our Android 13
+                // image: the host offers no vsock, so rild retries in a tight loop and
+                // qemu-props never gets its properties. Measured on a 2407FRK8EC (MT6989):
+                // top showed 100% for each, the rest of the 8 cores idle. Only images that
+                // carry these binaries are touched; the virtual phone has no real radio.
+                if (changed && File(Vm.containerDir(this, id), "root/vendor/bin/hw/libgoldfish-rild").exists()) {
+                    thread(name = "nb-vm-trim") {
+                        Log.i(Vm.TAG, "trim: stopping the guest radio and qemu-props")
+                        Thread.sleep(3_000)
+                        val r = GuestShell.run(
+                            this,
+                            listOf(
+                                "/system/bin/sh", "-c",
+                                "for i in 1 2 3 4; do " +
+                                    "setprop ctl.stop vendor.ril-daemon; " +
+                                    "ps -A -o pid,args | " +
+                                    "grep -E '(libgoldfish-rild|qemu-props)$' | " +
+                                    "awk '{print $1}' | xargs -r kill -9; " +
+                                    "sleep 8; done",
+                            ),
+                            90, id,
+                        )
+                        Log.i(Vm.TAG, "trim: stopped the guest radio and qemu-props (exit ${r.exitCode})")
+                    }
+                }
                 if (changed) {
                     // Tells the user when an app they installed closes because it
                     // does not fit this Android, not because of Nestbox.
