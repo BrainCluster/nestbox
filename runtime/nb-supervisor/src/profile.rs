@@ -38,9 +38,11 @@ pub const VOLD_STUB: u32 = nb_abi::PROFILE_VOLD_STUB;
 pub const BINDER7: u32 = nb_abi::PROFILE_BINDER7;
 /// The guest runs on one CPU: card E4.
 pub const UNIPROCESSOR: u32 = nb_abi::PROFILE_UNIPROCESSOR;
+/// Android 12+ on Mali: the GLES render engine and no background blur.
+pub const GLES_ENGINE: u32 = nb_abi::PROFILE_GLES_ENGINE;
 
 /// Profile names, their bits, and whether this runtime implements them.
-const NAMES: [(&str, u32, bool); 7] = [
+const NAMES: [(&str, u32, bool); 8] = [
     ("goldfish", GOLDFISH, true),
     ("legacy-alarm", LEGACY_ALARM, false),
     ("legacy-logger", LEGACY_LOGGER, true),
@@ -48,6 +50,7 @@ const NAMES: [(&str, u32, bool); 7] = [
     ("anon-copy", ANON_COPY, false),
     ("trace", TRACE, false),
     ("uniprocessor", UNIPROCESSOR, true),
+    ("gles-engine", GLES_ENGINE, true),
 ];
 
 /// The part of `rom.json` the boot uses.
@@ -71,6 +74,8 @@ pub struct Options {
     pub su: bool,
     /// Log traps (`--trace`).
     pub trace: bool,
+    /// Android 12+ on Mali: GLES render engine, no background blur (`--gles-engine`).
+    pub gles_engine: bool,
 }
 
 /// What the boot gives the guest.
@@ -256,6 +261,9 @@ impl Rom {
         if o.trace {
             bits |= TRACE;
         }
+        if o.gles_engine {
+            bits |= GLES_ENGINE;
+        }
         // Android 5's SD card is vold's to mount, from a block device the
         // container does not have (container-layout.md section 2.5).
         if self.android_api < 23 {
@@ -288,6 +296,32 @@ impl Rom {
                 kernel_words.push(format!("{n}={v}"));
             } else {
                 props.push((k.clone(), v.clone()));
+            }
+        }
+        // Android 12 and later on a Mali GPU: SurfaceFlinger's Skia renderer
+        // (the default backend of 13) wraps each layer's gralloc buffer as an
+        // SkImage through the emulator's EGL layer. On Mali that wrap fails and
+        // AutoBackendTexture::makeImage aborts the process ("Unable to generate
+        // SkImage. isTextureValid:1 dataspace:513"); SurfaceFlinger restarts
+        // every few seconds and the virtual phone never shows. The older GLES
+        // renderer makes an EGLImage from those buffers directly and draws.
+        // The GL vendor string is checked by the app, which passes
+        // --gles-engine; only then are these properties set.
+        if o.gles_engine && self.android_api >= 31 {
+            if !props.iter().any(|(k, _)| k == "debug.renderengine.backend") {
+                props.push(("debug.renderengine.backend".into(), "gles".into()));
+            }
+            // The GLES renderer aborts when blurs are on and the guest's GL is
+            // ES 2: "Blurs require OpenGL ES 3.0. Please unset
+            // ro.surface_flinger.supports_background_blur".
+            if !props
+                .iter()
+                .any(|(k, _)| k == "ro.surface_flinger.supports_background_blur")
+            {
+                props.push((
+                    "ro.surface_flinger.supports_background_blur".into(),
+                    "0".into(),
+                ));
             }
         }
         let mut words = boot_words;
@@ -424,6 +458,7 @@ mod tests {
             gpu: false,
             su: false,
             trace: false,
+            gles_engine: false,
         };
         assert_eq!(rom.boot(o()).unwrap().bits & VOLD_STUB, 0);
         rom.android_api = 22;
@@ -481,7 +516,7 @@ mod tests {
             for gpu in [false, true] {
                 for su in [false, true] {
                     for trace in [false, true] {
-                        let b = rom.boot(Options { gpu, su, trace }).unwrap();
+                        let b = rom.boot(Options { gpu, su, trace, gles_engine: false }).unwrap();
                         assert_eq!(b.cmdline, before_e0(gpu, su));
                         assert_eq!(b.bits, GOLDFISH | if trace { TRACE } else { 0 });
                         assert_eq!(b.hardware, "ranchu");
@@ -614,5 +649,40 @@ mod tests {
                 "{to}"
             );
         }
+    }
+
+    #[test]
+    fn gles_engine_only_when_asked_and_on_android_12() {
+        let mut rom = Rom::legacy();
+        let on = || Options {
+            gles_engine: true,
+            ..Options::default()
+        };
+        rom.android_api = 30;
+        assert_eq!(rom.boot(on()).unwrap().bits & GLES_ENGINE, 0);
+        assert!(!rom
+            .boot(on())
+            .unwrap()
+            .props
+            .iter()
+            .any(|(k, _)| k == "debug.renderengine.backend"));
+        rom.android_api = 31;
+        let b = rom.boot(on()).unwrap();
+        assert_ne!(b.bits & GLES_ENGINE, 0);
+        assert!(b
+            .props
+            .iter()
+            .any(|(k, v)| k == "debug.renderengine.backend" && v == "gles"));
+        assert!(b
+            .props
+            .iter()
+            .any(|(k, v)| k == "ro.surface_flinger.supports_background_blur" && v == "0"));
+        // Without --gles-engine (a non-Mali GPU) nothing changes.
+        let off = rom.boot(Options::default()).unwrap();
+        assert_eq!(off.bits & GLES_ENGINE, 0);
+        assert!(!off
+            .props
+            .iter()
+            .any(|(k, _)| k == "debug.renderengine.backend"));
     }
 }

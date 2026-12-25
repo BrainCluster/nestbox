@@ -432,14 +432,19 @@ open class VmService : Service() {
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         if (!onGpu) synchronized(lock) { machine.renderInSoftware() }
+        // Android 12+ on Mali: SurfaceFlinger's default Skia renderer cannot use
+        // this GPU's gralloc buffers and the guest never shows (the GPU's GL
+        // vendor/renderer string is "Mali"; checked in a throw-away EGL context).
+        val glesEngine = onGpu && Renderer.isMali()
         Log.i(
             Vm.TAG,
             "starting guest $id, rendering with " +
-                if (onGpu) "the GPU" else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
+                if (onGpu) "the GPU" + (if (glesEngine) " (GLES engine)" else "") else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
         )
         val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
+        if (glesEngine) command += "--gles-engine"
         if (Library.settings(dir).rootForApps) command += "--su"
         if (Library.settings(dir).blockAds) command += "--block-ads"
         // The phone's motion sensors (sensors.md): the guest lists them;

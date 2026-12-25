@@ -231,6 +231,13 @@ pub const PROFILE_UNIPROCESSOR: u32 = 1 << 8;
 /// sets it back ([`LEGACY_STACK_LIMIT`]). Set from the ROM's Android
 /// version.
 pub const PROFILE_LEGACY_MMAP: u32 = 1 << 9;
+/// Android 12 and later on a Mali GPU: SurfaceFlinger's default Skia
+/// renderer cannot wrap the GPU's gralloc buffers (its EGL image stays
+/// invalid: "Unable to generate SkImage"), so the guest never shows. The
+/// older GLES render engine can, and needs background blur off.
+/// `nb-run run --gles-engine` sets this from the phone's GL vendor/renderer.
+pub const PROFILE_GLES_ENGINE: u32 = 1 << 10;
+
 /// The soft stack limit the loader restores after a legacy-layout exec:
 /// Android's.
 pub const LEGACY_STACK_LIMIT: u64 = 8 << 20;

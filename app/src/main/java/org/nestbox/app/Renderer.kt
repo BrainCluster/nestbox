@@ -98,6 +98,66 @@ object Renderer {
      * With [cpu] it loads SwiftShader's libraries from [libDir] instead of
      * the phone's; a renderer already running keeps what it runs on.
      */
+    private var identity: String? = null
+
+    /**
+     * "vendor renderer" of the phone's GL, asked in a throw-away EGL context
+     * before the renderer loads its libraries. Lets us tell a Mali GPU (which
+     * needs the GLES render engine on Android 12+) from the rest.
+     */
+    @Synchronized
+    fun gpuIdentity(): String {
+        identity?.let { return it }
+        var d: android.opengl.EGLDisplay? = null
+        var c: android.opengl.EGLContext? = null
+        var surf: android.opengl.EGLSurface? = null
+        try {
+            d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+            val maj = IntArray(1)
+            val min = IntArray(1)
+            if (!android.opengl.EGL14.eglInitialize(d, maj, 0, min, 0)) {
+                identity = ""
+                return ""
+            }
+            val cfg = arrayOfNulls<android.opengl.EGLConfig>(1)
+            val n = IntArray(1)
+            val attrs = intArrayOf(
+                android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                android.opengl.EGL14.EGL_NONE,
+            )
+            android.opengl.EGL14.eglChooseConfig(d, attrs, 0, cfg, 0, 1, n, 0)
+            android.opengl.EGL14.eglBindAPI(android.opengl.EGL14.EGL_OPENGL_ES_API)
+            c = android.opengl.EGL14.eglCreateContext(
+                d, cfg[0], android.opengl.EGL14.EGL_NO_CONTEXT,
+                intArrayOf(android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE), 0,
+            )
+            surf = android.opengl.EGL14.eglCreatePbufferSurface(
+                d, cfg[0],
+                intArrayOf(
+                    android.opengl.EGL14.EGL_WIDTH, 1,
+                    android.opengl.EGL14.EGL_HEIGHT, 1,
+                    android.opengl.EGL14.EGL_NONE,
+                ), 0,
+            )
+            android.opengl.EGL14.eglMakeCurrent(d, surf, surf, c)
+            identity = (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_VENDOR) ?: "") + " " +
+                (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER) ?: "")
+            android.opengl.EGL14.eglMakeCurrent(
+                d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE,
+                android.opengl.EGL14.EGL_NO_CONTEXT,
+            )
+            android.opengl.EGL14.eglDestroySurface(d, surf)
+            android.opengl.EGL14.eglDestroyContext(d, c)
+            android.opengl.EGL14.eglTerminate(d)
+        } catch (_: Throwable) {
+            if (identity == null) identity = ""
+        }
+        return identity ?: ""
+    }
+
+    /** A Mali GPU (Arm, Exynos, Tensor): Android 12+ needs the GLES render engine there. */
+    fun isMali(): Boolean = gpuIdentity().contains("Mali", ignoreCase = true)
+
     @Synchronized
     fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = ""): Boolean {
         if (started) return nativeStart(width, height)

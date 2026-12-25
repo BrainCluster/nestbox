@@ -943,6 +943,7 @@ mod android {
             .ok_or("missing -- before the guest program")?;
         let (mut uid, mut trace, mut boot, mut trace_binder) = (0u32, false, false, false);
         let mut gpu = false;
+        let mut gles_engine = false;
         let mut su = false;
         let mut translate32 = false;
         let mut block_ads = false;
@@ -964,6 +965,10 @@ mod android {
                 // to the renderer in the app. Without it the guest renders
                 // in software into the framebuffer device.
                 "--gpu" => gpu = true,
+                // Android 12+ on Mali: the guest's SurfaceFlinger cannot use its
+                // default Skia renderer with this GPU; GLES engine and no blur
+                // (the app checks GL vendor/renderer and passes this).
+                "--gles-engine" => gles_engine = true,
                 // Apps in the guest may use su (card R7): the ROM's su
                 // reads ro.boot.nestbox.su.
                 "--su" => su = true,
@@ -1038,7 +1043,7 @@ mod android {
                 .split_whitespace()
                 .any(|w| w == "androidboot.nestbox.su=1");
         }
-        let prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace })?;
+        let prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace, gles_engine })?;
         let goldfish = prof.bits & PROFILE_GOLDFISH != 0;
         // The running guest's mode is kept next to init.pid, for commands
         // that join it.
