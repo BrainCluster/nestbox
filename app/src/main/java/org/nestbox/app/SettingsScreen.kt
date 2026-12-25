@@ -62,11 +62,13 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
     var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
     var translate32 by remember(c.id) { mutableStateOf(c.settings.translate32) }
+    var angle by remember(c.id) { mutableStateOf(c.settings.angle) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
         gpu = gpu, clipboard = clipboard, microphone = microphone, sensors = sensors, rootForApps = rootForApps,
         blockAds = blockAds,
         translate32 = translate32,
+        angle = angle,
     )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
@@ -107,6 +109,13 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 "Faster. Turn it off if the screen stays black or apps draw wrongly; the guest then draws in software.",
                 gpu, "settings-gpu",
             ) { gpu = it }
+            SwitchRow(
+                "Use ANGLE on a Mali GPU",
+                "Android 12 and later on a Mali GPU: draw through ANGLE on Vulkan instead of the phone's " +
+                    "OpenGL ES driver, which draws the guest's screen wrongly there. Off: the phone's own " +
+                    "driver. Other GPUs, and phones without ANGLE, use their own driver either way.",
+                angle, "settings-angle",
+            ) { angle = it }
             // Android lays its apps out again for a new size; nothing is lost.
             ScreenChoice(screen, state.hostScreen) { screen = it }
 

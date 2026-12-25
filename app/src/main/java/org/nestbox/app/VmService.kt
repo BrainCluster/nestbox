@@ -171,7 +171,7 @@ open class VmService : Service() {
             val dir = Vm.containerDir(this@VmService, containerId)
             // Before Android 8 a guest without the GPU draws by itself.
             if (!gpu && Library.containerApi(dir) < 26) return true
-            return Renderer.fits(cpu = !gpu || wantsCpu(dir))
+            return Renderer.fits(cpu = !gpu || wantsCpu(dir), angle = angleFor(dir, gpu))
         }
 
         override fun stop() {
@@ -441,7 +441,13 @@ open class VmService : Service() {
         val libDir = applicationInfo.nativeLibraryDir
         val api = Library.containerApi(dir)
         val wantCpu = wantsCpu(dir)
-        val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
+        // ANGLE, where the phone has it and the setting allows it: Mali's own
+        // GLES driver draws SurfaceFlinger's layers wrong on Android 12 and
+        // later (striped or black layers, the wallpaper hidden at boot); ANGLE
+        // on Vulkan does not. Renderer.start falls back to the phone's driver
+        // when ANGLE cannot be loaded, and to SwiftShader below if that fails.
+        val angle = angleFor(dir, s.gpu)
+        val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height, libDir = libDir, angle = angle) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         synchronized(lock) { machine.drawing(onGpu, rendered) }
@@ -449,7 +455,7 @@ open class VmService : Service() {
         Log.i(
             Vm.TAG,
             "starting guest $id, rendering with " +
-                if (onGpu) "the GPU" else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
+                if (onGpu) "the GPU" + (if (Renderer.onAngle) " (ANGLE)" else "") else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
         )
         val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
@@ -597,6 +603,15 @@ open class VmService : Service() {
     /** Debuggable builds: SwiftShader even with the GPU on (`nb.py guest boot --cpu-renderer`). */
     private fun wantsCpu(dir: File) = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
         File(dir, "renderer-cpu").exists()
+
+    /**
+     * ANGLE for this start: only with the GPU, only when the setting allows it
+     * (on by default), and only for a Mali GPU (GL vendor/renderer string, not
+     * the SoC vendor: Mali is Arm's GPU in many SoCs) on Android 12 and later.
+     * Other phones keep their own driver.
+     */
+    private fun angleFor(dir: File, gpu: Boolean): Boolean =
+        gpu && !wantsCpu(dir) && Library.settings(dir).angle && Library.containerApi(dir) >= 31 && Renderer.isMali()
 
     /** Nothing runs: leave the foreground; stay bound for the UI. */
     private fun finish() {

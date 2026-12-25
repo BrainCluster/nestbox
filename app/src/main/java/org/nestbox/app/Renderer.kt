@@ -89,16 +89,111 @@ object Renderer {
     var onCpu = false
         private set
 
+    /** True once started with ANGLE instead of the phone's own GL driver. */
+    @Volatile
+    var onAngle = false
+        private set
+
     /** The phone's GPU was tried in this process and cannot run the renderer. */
     @Volatile
     private var gpuFailed = false
 
-    /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
-    fun fits(cpu: Boolean): Boolean = fits(cpu, started, onCpu, gpuFailed)
+    private var identity: String? = null
 
-    /** [fits]'s rule: a renderer that runs stays; where the GPU has failed, no other process does better. */
-    internal fun fits(cpu: Boolean, started: Boolean, onCpu: Boolean, gpuFailed: Boolean): Boolean =
-        !started || onCpu == cpu || (!cpu && gpuFailed)
+    /**
+     * "vendor renderer" of the phone's GL, asked in a throw-away EGL context
+     * (EGL14, a 1x1 pbuffer). Lets us tell a Mali GPU from the rest: Mali's
+     * GLES driver draws SurfaceFlinger's layers wrong on Android 12 and
+     * later, where ANGLE (on Vulkan) does not.
+     */
+    @Synchronized
+    fun gpuIdentity(): String {
+        identity?.let { return it }
+        var d: android.opengl.EGLDisplay? = null
+        var c: android.opengl.EGLContext? = null
+        var surf: android.opengl.EGLSurface? = null
+        try {
+            d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+            val maj = IntArray(1)
+            val min = IntArray(1)
+            if (!android.opengl.EGL14.eglInitialize(d, maj, 0, min, 0)) {
+                identity = ""
+                return ""
+            }
+            val cfg = arrayOfNulls<android.opengl.EGLConfig>(1)
+            val n = IntArray(1)
+            val attrs = intArrayOf(
+                android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                android.opengl.EGL14.EGL_NONE,
+            )
+            android.opengl.EGL14.eglChooseConfig(d, attrs, 0, cfg, 0, 1, n, 0)
+            android.opengl.EGL14.eglBindAPI(android.opengl.EGL14.EGL_OPENGL_ES_API)
+            c = android.opengl.EGL14.eglCreateContext(
+                d, cfg[0], android.opengl.EGL14.EGL_NO_CONTEXT,
+                intArrayOf(android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE), 0,
+            )
+            surf = android.opengl.EGL14.eglCreatePbufferSurface(
+                d, cfg[0],
+                intArrayOf(
+                    android.opengl.EGL14.EGL_WIDTH, 1,
+                    android.opengl.EGL14.EGL_HEIGHT, 1,
+                    android.opengl.EGL14.EGL_NONE,
+                ), 0,
+            )
+            android.opengl.EGL14.eglMakeCurrent(d, surf, surf, c)
+            identity = (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_VENDOR) ?: "") + " " +
+                (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER) ?: "")
+        } catch (_: Throwable) {
+            if (identity == null) identity = ""
+        } finally {
+            if (d != null) {
+                android.opengl.EGL14.eglMakeCurrent(
+                    d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE,
+                    android.opengl.EGL14.EGL_NO_CONTEXT,
+                )
+                if (surf != null) android.opengl.EGL14.eglDestroySurface(d, surf)
+                if (c != null) android.opengl.EGL14.eglDestroyContext(d, c)
+                android.opengl.EGL14.eglTerminate(d)
+            }
+        }
+        return identity ?: ""
+    }
+
+    /** A Mali GPU (Arm, Exynos, Tensor): Android 12 and later draw better with ANGLE. */
+    fun isMali(): Boolean = gpuIdentity().contains("Mali", ignoreCase = true)
+
+    /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
+    fun fits(cpu: Boolean, angle: Boolean = false): Boolean =
+        fits(cpu, angle, started, onCpu, onAngle, gpuFailed)
+
+    /**
+     * [fits]'s rule: a renderer that runs stays, and its driver too; where the
+     * GPU has failed, no other process does better.
+     */
+    internal fun fits(
+        cpu: Boolean, angle: Boolean, started: Boolean, onCpu: Boolean, onAngle: Boolean, gpuFailed: Boolean,
+    ): Boolean =
+        !started || if (cpu) onCpu else if (gpuFailed) true else !onCpu && onAngle == angle
+
+    /** The directories searched for ANGLE's libraries, in order. */
+    internal fun angleDirs(libDir: String): List<String> =
+        listOf(libDir, "/system/lib64", "/system_ext/lib64", "/product/lib64", "/vendor/lib64", "/odm/lib64")
+            .filter { it.isNotEmpty() }
+
+    /** The first of [angleDirs] that holds all three of ANGLE's libraries. */
+    private fun angleDir(libDir: String): String? = angleDirs(libDir).firstOrNull { d ->
+        File(d, "libEGL_angle.so").isFile && File(d, "libGLESv2_angle.so").isFile &&
+            File(d, "libGLESv1_CM_angle.so").isFile
+    }
+
+    /** Loads the renderer library and starts it with the driver its environment names. */
+    private fun load(width: Int, height: Int): Boolean = try {
+        System.loadLibrary("nbrender")
+        nativeStart(width, height)
+    } catch (e: UnsatisfiedLinkError) {
+        Log.e(TAG, "renderer library missing", e)
+        false
+    }
 
     /**
      * Loads and starts the renderer, for a guest screen of [width] x
@@ -108,9 +203,15 @@ object Renderer {
      *
      * With [cpu] it loads SwiftShader's libraries from [libDir] instead of
      * the phone's; a renderer already running keeps what it runs on.
+     *
+     * With [angle] (and not [cpu]) it loads ANGLE's EGL and GLES from the
+     * first of [angleDirs] that has all three, on Vulkan. The phone may not
+     * ship them or let the app load them; if ANGLE cannot be loaded or
+     * started, the phone's own GL driver is tried before this fails. A
+     * renderer already running keeps its driver.
      */
     @Synchronized
-    fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = ""): Boolean {
+    fun start(width: Int, height: Int, cpu: Boolean = false, libDir: String = "", angle: Boolean = false): Boolean {
         if (started) return nativeStart(width, height)
         if (cpu) {
             // Read by the renderer's dispatch tables when they load
@@ -119,16 +220,45 @@ object Renderer {
             Os.setenv("ANDROID_EGL_LIB", "$libDir/libEGL_swiftshader.so", true)
             Os.setenv("ANDROID_GLESv2_LIB", "$libDir/libGLESv2_swiftshader.so", true)
             Os.setenv("ANDROID_GLESv1_LIB", "$libDir/libGLESv1_CM_swiftshader.so", true)
+            val ok = load(width, height)
+            if (ok) {
+                onCpu = true
+                onAngle = false
+            }
+            return ok
         }
-        started = try {
-            System.loadLibrary("nbrender")
-            nativeStart(width, height)
-        } catch (e: UnsatisfiedLinkError) {
-            Log.e(TAG, "renderer library missing", e)
-            false
+        if (angle) {
+            val dir = angleDir(libDir)
+            if (dir != null) {
+                Os.setenv("ANDROID_EGL_LIB", "$dir/libEGL_angle.so", true)
+                Os.setenv("ANDROID_GLESv2_LIB", "$dir/libGLESv2_angle.so", true)
+                Os.setenv("ANDROID_GLESv1_LIB", "$dir/libGLESv1_CM_angle.so", true)
+                Os.setenv("ANGLE_DEFAULT_PLATFORM", "vulkan", true)
+                if (load(width, height)) {
+                    started = true
+                    onCpu = false
+                    onAngle = true
+                    return true
+                }
+                Log.w(TAG, "ANGLE did not start from $dir; using the phone's GL driver")
+                Os.unsetenv("ANDROID_EGL_LIB")
+                Os.unsetenv("ANDROID_GLESv2_LIB")
+                Os.unsetenv("ANDROID_GLESv1_LIB")
+                Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
+            } else {
+                Log.w(TAG, "no ANGLE libraries found; using the phone's GL driver")
+            }
         }
-        if (started) onCpu = cpu else if (!cpu) gpuFailed = true
-        return started
+        // The phone's own GL driver: libEGL.so, libGLESv1_CM.so, libGLESv2.so.
+        val ok = load(width, height)
+        if (ok) {
+            started = true
+            onCpu = false
+            onAngle = false
+        } else {
+            gpuFailed = true
+        }
+        return ok
     }
 
     /**
