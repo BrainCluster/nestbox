@@ -1,0 +1,70 @@
+Make SWP and SWPB atomic.
+
+They were a load and a store: two threads swapping at the same time could
+both read the old value. Engines with ARMv5 code build their locks on SWP;
+a lost wake-up froze such games for ever. Now an exclusive load and store,
+started over when it fails, between full barriers, as in the kernel's
+emulation of SWP.
+
+diff --git a/src/dynarmic/frontend/A32/translate/impl/synchronization.cpp b/src/dynarmic/frontend/A32/translate/impl/synchronization.cpp
+--- a/src/dynarmic/frontend/A32/translate/impl/synchronization.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/synchronization.cpp
+@@ -13,6 +13,22 @@
+     return true;
+ }
+ 
++// Nestbox: one atomic exchange, as on the CPU. An exclusive load and store that
++// starts over when another thread got in between. A full barrier on both sides,
++// as in the kernel's emulation of SWP: ARMv5 code takes and releases its locks
++// with it and has no barriers of its own.
++static bool FinishSwap(A32::IREmitter& ir, Reg t, const IR::U32& data, const IR::U32& failed) {
++    // Rt may be Rt2, which a second try reads again: keep Rt unless it is done.
++    const auto done = ir.Sub(failed, ir.Imm32(1));
++    ir.DataMemoryBarrier();
++    ir.SetRegister(t, ir.Or(ir.And(data, done), ir.And(ir.GetRegister(t), ir.Not(done))));
++    ir.SetCheckBit(ir.IsZero(failed));
++    ir.SetTerm(IR::Term::CheckBit{
++        IR::Term::LinkBlock{ir.current_location.AdvancePC(4)},
++        IR::Term::LinkBlock{ir.current_location}});
++    return false;
++}
++
+ // SWP<c> <Rt>, <Rt2>, [<Rn>]
+ // TODO: UNDEFINED if current mode is Hypervisor
+ bool TranslatorVisitor::arm_SWP(Cond cond, Reg n, Reg t, Reg t2) {
+@@ -24,12 +40,11 @@
+         return true;
+     }
+ 
+-    // TODO (HACK): Implement bus locking here
+-    const auto data = ir.ReadMemory32(ir.GetRegister(n), IR::AccType::SWAP);
+-    ir.WriteMemory32(ir.GetRegister(n), ir.GetRegister(t2), IR::AccType::SWAP);
+-    // TODO: Alignment check
+-    ir.SetRegister(t, data);
+-    return true;
++    ir.DataMemoryBarrier();
++    const auto address = ir.GetRegister(n);
++    const auto data = ir.ExclusiveReadMemory32(address, IR::AccType::ORDERED);
++    const auto failed = ir.ExclusiveWriteMemory32(address, ir.GetRegister(t2), IR::AccType::ORDERED);
++    return FinishSwap(ir, t, data, failed);
+ }
+ 
+ // SWPB<c> <Rt>, <Rt2>, [<Rn>]
+@@ -43,12 +58,11 @@
+         return true;
+     }
+ 
+-    // TODO (HACK): Implement bus locking here
+-    const auto data = ir.ReadMemory8(ir.GetRegister(n), IR::AccType::SWAP);
+-    ir.WriteMemory8(ir.GetRegister(n), ir.LeastSignificantByte(ir.GetRegister(t2)), IR::AccType::SWAP);
+-    // TODO: Alignment check
+-    ir.SetRegister(t, ir.ZeroExtendByteToWord(data));
+-    return true;
++    ir.DataMemoryBarrier();
++    const auto address = ir.GetRegister(n);
++    const auto data = ir.ExclusiveReadMemory8(address, IR::AccType::ORDERED);
++    const auto failed = ir.ExclusiveWriteMemory8(address, ir.LeastSignificantByte(ir.GetRegister(t2)), IR::AccType::ORDERED);
++    return FinishSwap(ir, t, ir.ZeroExtendByteToWord(data), failed);
+ }
+ 
+ // LDA<c> <Rt>, [<Rn>]

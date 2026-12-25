@@ -1,0 +1,430 @@
+Keep less about each translated block: a third of the bookkeeping memory.
+
+- One 32-byte record per block, in a deque in code order, replaces a
+  node-based map of EmittedBlockInfo and a std::map from code to location.
+  A block's links and fastmem accesses are three words each in a single
+  allocation (they were 24 and 40 bytes each, in two vectors).
+- A block's referrers: one offset inline, a vector only from the second on.
+- The hash tables fill up to 80% before they grow, not 50%, with a hash that
+  spreads the descriptors.
+
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -28,6 +28,10 @@ AddressSpace::AddressSpace(size_t code_cache_size)
+         , fastmem_manager(exception_handler) {
+     ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
+ 
++    // Nestbox: fuller tables than the default's half (spec 9.9).
++    block_entries.max_load_factor(0.8f);
++    block_references.max_load_factor(0.8f);
++
+     exception_handler.Register(mem, code_cache_size);
+     exception_handler.SetFastmemCallback([this](u64 host_pc) {
+         return FastmemCallback(host_pc);
+@@ -43,22 +47,62 @@ CodePtr AddressSpace::Get(IR::LocationDescriptor descriptor) {
+     return nullptr;
+ }
+ 
++AddressSpace::BlockRecord* AddressSpace::FindBlock(CodePtr host_pc) {
++    const std::ptrdiff_t offset = host_pc - reinterpret_cast<CodePtr>(mem.ptr());
++    auto iter = std::upper_bound(blocks.begin(), blocks.end(), offset,
++                                 [](std::ptrdiff_t o, const BlockRecord& b) { return o < static_cast<std::ptrdiff_t>(b.offset); });
++    if (iter == blocks.begin()) {
++        return nullptr;
++    }
++    // upper_bound locates the first value greater than host_pc, so we need to decrement
++    --iter;
++    return iter->size ? &*iter : nullptr;
++}
++
+ std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr host_pc) {
+-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
+-        // upper_bound locates the first value greater than host_pc, so we need to decrement
+-        --iter;
+-        return iter->second;
++    if (const BlockRecord* b = FindBlock(host_pc)) {
++        return b->location;
+     }
+     return std::nullopt;
+ }
+ 
+ CodePtr AddressSpace::ReverseGetEntryPoint(CodePtr host_pc) {
+-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
+-        // upper_bound locates the first value greater than host_pc, so we need to decrement
+-        --iter;
+-        return iter->first;
++    const BlockRecord* b = FindBlock(host_pc);
++    return b ? EntryPoint(*b) : nullptr;
++}
++
++void AddressSpace::Referrers::Add(u32 offset) {
++    if (v == 0) {
++        v = static_cast<uintptr_t>(offset) << 1;
++        return;
++    }
++    if (!(v & 1)) {
++        const u32 first = static_cast<u32>(v >> 1);
++        if (first == offset) {
++            return;
++        }
++        v = reinterpret_cast<uintptr_t>(new std::vector<u32>{first, offset}) | 1;
++        return;
++    }
++    auto& list = *List();
++    if (std::find(list.begin(), list.end(), offset) == list.end()) {
++        list.push_back(offset);
++    }
++}
++
++void AddressSpace::Referrers::Remove(u32 offset) {
++    if (!(v & 1)) {
++        if (v == static_cast<uintptr_t>(offset) << 1) {
++            v = 0;
++        }
++        return;
++    }
++    auto* list = List();
++    list->erase(std::remove(list->begin(), list->end(), offset), list->end());
++    if (list->empty()) {
++        delete list;
++        v = 0;
+     }
+-    return nullptr;
+ }
+ 
+ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
+@@ -120,31 +164,39 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+         }
+     }
+ 
++    if (dead_blocks > 1024 && dead_blocks > blocks.size() / 2) {
++        blocks.erase(std::remove_if(blocks.begin(), blocks.end(), [](const BlockRecord& b) { return b.size == 0; }), blocks.end());
++        dead_blocks = 0;
++    }
++
+     ProtectCodeMemory();
+ }
+ 
+ void AddressSpace::FreeBlockInfo(CodePtr entry_point) {
+-    if (const auto info = block_infos.find(entry_point); info != block_infos.end()) {
+-        for (const auto& [target, relocations] : info->second.block_relocations) {
+-            if (auto refs = block_references.find(target); refs != block_references.end()) {
+-                auto& v = refs.value();
+-                v.erase(std::remove(v.begin(), v.end(), entry_point), v.end());
+-                if (refs->second.empty()) {
+-                    block_references.erase(refs);
+-                }
++    BlockRecord* b = FindBlock(entry_point);
++    if (!b || EntryPoint(*b) != entry_point) {
++        return;
++    }
++    for (size_t i = 0; i < b->n_links; i++) {
++        if (auto refs = block_references.find(b->LinkTargetOf(i)); refs != block_references.end()) {
++            refs.value().Remove(b->offset);
++            if (refs->second.Empty()) {
++                block_references.erase(refs);
+             }
+         }
+-        block_infos.erase(info);
+     }
+-    reverse_block_entries.erase(entry_point);
++    b->words.reset();
++    b->n_links = b->n_patches = 0;
++    b->size = 0;
++    dead_blocks++;
+ }
+ 
+ void AddressSpace::ClearCache() {
+     FastDispatchClear();
+     block_entries.clear();
+-    reverse_block_entries.clear();
+-    block_infos.clear();
+     block_references.clear();
++    blocks.clear();
++    dead_blocks = 0;
+     deferred_free.clear();
+     code.set_offset(prelude_info.end_of_prelude);
+ }
+@@ -171,27 +223,45 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+     const size_t size = block_info.size;
+ 
+     ASSERT(block_entries.insert({block.Location(), entry_point}).second);
+-    ASSERT(reverse_block_entries.insert({entry_point, block.Location()}).second);
+ 
+     Link(block_info);
+ 
+-    // Nestbox: what is kept per block (spec 9.5). The relocations to the
+-    // prelude are applied once, by Link; the maps get buckets for what
+-    // they hold, not their default minimum.
+-    block_info.relocations = {};
+-    block_info.block_relocations.shrink_to_fit();
+-    std::sort(block_info.fastmem_patch_info.begin(), block_info.fastmem_patch_info.end(),
+-              [](const auto& a, const auto& b) { return a.first < b.first; });
+-    block_info.fastmem_patch_info.shrink_to_fit();
+-    const auto stored = block_infos.emplace(entry_point, std::move(block_info));
+-    ASSERT(stored.second);
++    // Nestbox: what is kept per block (spec 9.9). The relocations to the
++    // prelude are applied once, by Link.
++    auto& patches = block_info.fastmem_patch_info;
++    std::sort(patches.begin(), patches.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
++    BlockRecord record{
++        .location = block.Location(),
++        .offset = static_cast<u32>(entry_point - reinterpret_cast<CodePtr>(mem.ptr())),
++        .size = static_cast<u32>(size),
++        .n_links = static_cast<u32>(block_info.block_relocations.size()),
++        .n_patches = static_cast<u32>(patches.size()),
++        .words = nullptr,
++    };
++    ASSERT(size != 0 && (blocks.empty() || blocks.back().offset < record.offset));
++    if (record.n_links + record.n_patches != 0) {
++        record.words.reset(new u32[3 * (record.n_links + record.n_patches)]);
++        u32* w = record.words.get();
++        for (const auto& [target, relocation] : block_info.block_relocations) {
++            *w++ = static_cast<u32>(target.Value());
++            *w++ = static_cast<u32>(target.Value() >> 32);
++            *w++ = static_cast<u32>(relocation.code_offset) << 1 | static_cast<u32>(relocation.type);
++        }
++        for (const auto& [offset, patch] : patches) {
++            ASSERT(std::get<0>(patch.marker) == record.location);
++            *w++ = static_cast<u32>(offset);
++            *w++ = static_cast<u32>(patch.fc.call_pc - mcl::bit_cast<u64>(entry_point));
++            *w++ = static_cast<u32>(std::get<1>(patch.marker)) << 1 | static_cast<u32>(patch.recompile);
++        }
++    }
++    blocks.push_back(std::move(record));
+ 
+     RelinkForDescriptor(block.Location(), entry_point);
+ 
+     mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
+     ProtectCodeMemory();
+ 
+-    RegisterNewBasicBlock(block, stored.first->second);
++    RegisterNewBasicBlock(block, block_info);
+ 
+     EmittedBlockInfo result;
+     result.entry_point = entry_point;
+@@ -346,20 +416,11 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     }
+ 
+     for (const auto& [target_descriptor, relocation] : block_info.block_relocations) {
+-        auto& refs = block_references[target_descriptor];
+-        if (std::find(refs.begin(), refs.end(), block_info.entry_point) == refs.end()) {
+-            refs.push_back(block_info.entry_point);
+-        }
++        block_references[target_descriptor].Add(static_cast<u32>(block_info.entry_point - reinterpret_cast<CodePtr>(mem.ptr())));
+         LinkBlockLink(block_info.entry_point, Get(target_descriptor), relocation);
+     }
+ }
+ 
+-void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list) {
+-    for (const auto& relocation : block_relocations_list) {
+-        LinkBlockLink(entry_point, target_ptr, relocation);
+-    }
+-}
+-
+ void AddressSpace::LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const BlockRelocation relocation) {
+     using namespace oaknut;
+     using namespace oaknut::util;
+@@ -395,49 +456,51 @@ void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor,
+     if (refs == block_references.end()) {
+         return;
+     }
+-    for (auto code_ptr : refs->second) {
+-        if (auto block_iter = block_infos.find(code_ptr); block_iter != block_infos.end()) {
+-            const EmittedBlockInfo& block_info = block_iter->second;
+-
+-            for (const auto& [target, relocation] : block_info.block_relocations) {
+-                if (target == target_descriptor) {
+-                    LinkBlockLink(block_info.entry_point, target_ptr, relocation);
+-                }
++    refs->second.ForEach([&](u32 offset) {
++        const CodePtr entry_point = reinterpret_cast<CodePtr>(mem.ptr()) + offset;
++        const BlockRecord* b = FindBlock(entry_point);
++        if (!b || b->offset != offset) {
++            return;
++        }
++        for (size_t i = 0; i < b->n_links; i++) {
++            if (b->LinkTargetOf(i) == target_descriptor) {
++                LinkBlockLink(entry_point, target_ptr, b->LinkOf(i));
+             }
+-
+-            mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
+         }
+-    }
++        mem.invalidate(reinterpret_cast<u32*>(entry_point), b->size);
++    });
+ }
+ 
+ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+     {
+         const auto host_ptr = mcl::bit_cast<CodePtr>(host_pc);
+ 
+-        const auto entry_point = ReverseGetEntryPoint(host_ptr);
+-        if (!entry_point) {
++        const BlockRecord* b = FindBlock(host_ptr);
++        if (!b) {
+             goto fail;
+         }
+ 
+-        const auto block_info = block_infos.find(entry_point);
+-        if (block_info == block_infos.end()) {
+-            goto fail;
++        const u32 offset = static_cast<u32>(host_ptr - EntryPoint(*b));
++        size_t lo = 0, hi = b->n_patches;
++        while (lo < hi) {
++            const size_t mid = (lo + hi) / 2;
++            if (b->Patch(mid)[0] < offset) {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
+         }
+-
+-        const auto& patches = block_info->second.fastmem_patch_info;
+-        const std::ptrdiff_t offset = host_ptr - entry_point;
+-        const auto patch_entry = std::lower_bound(patches.begin(), patches.end(), offset,
+-                                                  [](const auto& p, std::ptrdiff_t o) { return p.first < o; });
+-        if (patch_entry == patches.end() || patch_entry->first != offset) {
++        if (lo == b->n_patches || b->Patch(lo)[0] != offset) {
+             goto fail;
+         }
+ 
+-        const auto fc = patch_entry->second.fc;
++        const u32* patch = b->Patch(lo);
++        const FakeCall fc{.call_pc = mcl::bit_cast<u64>(EntryPoint(*b)) + patch[1]};
+ 
+-        if (patch_entry->second.recompile) {
+-            const auto marker = patch_entry->second.marker;
+-            fastmem_manager.MarkDoNotFastmem(marker);
+-            InvalidateBasicBlocks({std::get<0>(marker)}, false);
++        if (patch[2] & 1) {
++            const IR::LocationDescriptor location = b->location;
++            fastmem_manager.MarkDoNotFastmem(DoNotFastmemMarker{location, patch[2] >> 1});
++            InvalidateBasicBlocks({location}, false);
+         }
+ 
+         return fc;
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -5,13 +5,13 @@
+ 
+ #pragma once
+ 
+-#include <map>
++#include <deque>
+ #include <optional>
+ 
+ #include <mcl/stdint.hpp>
+ #include <oaknut/code_block.hpp>
+ #include <oaknut/oaknut.hpp>
+-#include <unordered_map>
++#include <utility>
+ 
+ #include <tsl/robin_map.h>
+ #include <tsl/robin_set.h>
+@@ -65,6 +65,71 @@ public:
+     void DumpDisassembly() const;
+ 
+ protected:
++    // Nestbox (spec 9.9). A descriptor's own hash is its value, whose low
++    // bits (the PC's) are mostly zero: too many collisions in a full table.
++    struct LocationHash {
++        size_t operator()(IR::LocationDescriptor l) const { return static_cast<size_t>((l.Value() * 0x9E37'79B9'7F4A'7C15ull) >> 24); }
++    };
++
++    // What is kept of a block: its links to other blocks and its fastmem
++    // accesses (by code offset, ascending), three words each, in one
++    // allocation. Offsets in the words are from the block's entry point.
++    struct BlockRecord {
++        IR::LocationDescriptor location;
++        u32 offset;  // of the entry point in the code cache
++        u32 size;    // 0: invalidated and freed
++        u32 n_links;
++        u32 n_patches;
++        std::unique_ptr<u32[]> words;
++
++        IR::LocationDescriptor LinkTargetOf(size_t i) const {
++            return IR::LocationDescriptor{words[3 * i] | (static_cast<u64>(words[3 * i + 1]) << 32)};
++        }
++        BlockRelocation LinkOf(size_t i) const {
++            const u32 w = words[3 * i + 2];
++            return {static_cast<std::ptrdiff_t>(w >> 1), static_cast<BlockRelocationType>(w & 1)};
++        }
++        // { offset, offset of the fallback, instruction << 1 | recompile }
++        const u32* Patch(size_t i) const { return &words[3 * (n_links + i)]; }
++    };
++
++    // The entry points (offsets in the code cache) of the blocks that link
++    // to one block. Mostly one, which needs no memory of its own.
++    class Referrers {
++    public:
++        Referrers() = default;
++        Referrers(Referrers&& o) noexcept
++                : v(std::exchange(o.v, 0)) {}
++        Referrers& operator=(Referrers&& o) noexcept {
++            std::swap(v, o.v);
++            return *this;
++        }
++        ~Referrers() {
++            if (v & 1) {
++                delete List();
++            }
++        }
++        bool Empty() const { return v == 0; }
++        void Add(u32 offset);
++        void Remove(u32 offset);
++        template<typename F>
++        void ForEach(F f) const {
++            if (v & 1) {
++                for (const u32 offset : *List()) {
++                    f(offset);
++                }
++            } else if (v) {
++                f(static_cast<u32>(v >> 1));
++            }
++        }
++
++    private:
++        std::vector<u32>* List() const { return reinterpret_cast<std::vector<u32>*>(v & ~uintptr_t{1}); }
++        // 0: none; even: one offset, shifted left; odd: a vector's address.
++        // No block has offset 0: the prelude comes first.
++        uintptr_t v = 0;
++    };
++
+     virtual EmitConfig GetEmitConfig() = 0;
+     virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
+ 
+@@ -83,7 +148,6 @@ protected:
+     size_t GetRemainingSize();
+     EmittedBlockInfo Emit(IR::Block ir_block);
+     void Link(EmittedBlockInfo& block);
+-    void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
+     void LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const BlockRelocation relocation);
+     void FreeBlockInfo(CodePtr entry_point);
+     std::vector<CodePtr> deferred_free;  // Nestbox, see InvalidateBasicBlocks
+@@ -98,14 +162,15 @@ protected:
+ 
+     // A IR::LocationDescriptor will have one current CodePtr.
+     // However, there can be multiple other CodePtrs which are older, previously invalidated blocks.
+-    tsl::robin_map<IR::LocationDescriptor, CodePtr> block_entries;
+-    std::map<CodePtr, IR::LocationDescriptor> reverse_block_entries;
+-    // Nestbox: memory per block (spec 9.5). Node-based: an open-addressing
+-    // map holds the large EmittedBlockInfo inline in twice as many slots.
+-    std::unordered_map<CodePtr, EmittedBlockInfo> block_infos;
+-    // The blocks that link to a block: a few, so a vector, not a hash set
+-    // with its own bucket array.
+-    tsl::robin_map<IR::LocationDescriptor, std::vector<CodePtr>> block_references;
++    tsl::robin_map<IR::LocationDescriptor, CodePtr, LocationHash> block_entries;
++    // Nestbox (spec 9.9): everything kept of the emitted blocks, in the order
++    // of their code, which is also the order they are emitted in.
++    std::deque<BlockRecord> blocks;
++    size_t dead_blocks = 0;
++    BlockRecord* FindBlock(CodePtr host_pc);  // the live block with this code, or nullptr
++    CodePtr EntryPoint(const BlockRecord& b) const { return reinterpret_cast<CodePtr>(mem.ptr()) + b.offset; }
++    // The blocks that link to a block.
++    tsl::robin_map<IR::LocationDescriptor, Referrers, LocationHash> block_references;
+     std::unique_ptr<FastDispatchEntry[]> fast_dispatch_table = std::make_unique<FastDispatchEntry[]>(fast_dispatch_table_size);
+ 
+     ExceptionHandler exception_handler;

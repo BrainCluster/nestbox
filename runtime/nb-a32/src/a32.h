@@ -222,6 +222,9 @@ void take_sample(Thread* t);
 struct Thread;
 extern std::atomic<bool> ahead_recording;
 void ahead_record(Thread* t, uint64_t location);
+// Zygote's main thread is in Jit::Precompile; the blocks it translated so.
+extern thread_local bool ahead_translating;
+extern size_t ahead_blocks;
 
 struct Env final : Dynarmic::A32::UserCallbacks {
     Thread* t = nullptr;
@@ -249,6 +252,7 @@ struct Env final : Dynarmic::A32::UserCallbacks {
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) override;
     void BlockTranslated(uint64_t location) override {
         if (ahead_recording.load(std::memory_order_relaxed)) ahead_record(t, location);
+        if (ahead_translating) ahead_blocks++;
     }
     void AddTicks(uint64_t) override {}
     uint64_t GetTicksRemaining() override { return UINT64_MAX / 2; }

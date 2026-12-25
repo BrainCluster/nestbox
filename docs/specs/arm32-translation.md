@@ -1063,6 +1063,44 @@ translated `app32test`, `uitest` and `m4` (7.1) and `e4` (4.4). On the F6:
 `app32test`, `uitest`, `installtest` and `m4` (7.1). Not with other Android
 versions.
 
+### 9.9 Memory of a translated guest (2026-12-25)
+
+A test of 443 games on Android 4.4, all of it translated (F3, 6 GB), lost
+about 50 MB of the phone's free memory with every game started, and got it
+back only when the guest was restarted; 47 games ran out of it. The guest's
+processes held 1380 MB after the boot, `system_server` 434 MB of them. It
+has about 60 threads, each with its own Jit (9.2), so each translates the
+same framework code again, and learns more of it with each new app. Its
+code caches were 74 MB; most of the rest was Dynarmic's bookkeeping,
+some 0.7 KB a block.
+
+**Bookkeeping (Dynarmic patch 0012).** One record of 32 bytes for each
+block, in a deque in the order of their code, replaces a node-based map of
+`EmittedBlockInfo` and a `std::map` from code to location. A block's links
+and fastmem accesses take three words each, in one allocation. The list of
+the blocks that link to a block needs an allocation only from the second one
+on. The hash tables fill to 80% before they grow (50% before), with a hash
+that spreads the descriptors.
+
+**Translating ahead has a total.** The budget (9.4, 9.8) held for one pass;
+each app's first start changes the records and so begins another, whose new
+blocks came on top. Zygote now stops at 160 000 blocks until it restarts.
+
+Eight games, each started once for 13 s and stopped again (MB, the sum of
+the guest processes' and the `:vm` process's PSS):
+
+| | before | after |
+|---|---|---|
+| all processes, after the boot | 1380 | 731 |
+| all processes, after eight games | 1690 | 871 |
+| `system_server`, after the boot | 434 | 183 |
+| `system_server`, after eight games | 523 | 232 |
+| the phone's free memory, after eight games | 1413 | 2307 |
+
+`test a32` passes, and `test a32bench` gives the times of 9.7. What is left
+of the growth is `system_server` translating the same code in more of its
+threads: 4 MB a game. Only one code cache per process (9.2) would end that.
+
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
 Old JITs (Unity's Mono before 2017) write code into writable and
@@ -1140,6 +1178,16 @@ code in read-only executable pages, nearly all code, costs nothing.
   stopped on them. Now translated as the Thumb exclusives with ordered
   accesses; `tests/t_acqrel.c` (built for ARMv8) checks each form and a
   four-thread counter against a native run.
+- **SWP is atomic** (patch 0013, 2026-12-25). Dynarmic translated ARMv5's
+  `SWP` and `SWPB` as a load and a store ("TODO (HACK): Implement bus locking
+  here"). Game engines of that time build their locks on it (0 free, 1 taken,
+  2 taken with waiters), and two threads swapping at once could lose the
+  mark or the wake-up: every thread then slept for ever, seconds or
+  minutes after the start. Now an exclusive load and store between
+  full barriers, as in the kernel's emulation; when the store fails, the
+  block runs the instruction again.
+  `tests/t_swp.c` (locks and tokens passed between threads and processes,
+  the results of a real CPU, faults) hung before and passes now.
 - **Fault reports.** A fatal guest fault's report in `a32.log` gives the
   instruction words at pc and the mapping it is in, with the file offset.
 - **Temple Run on the Poco F6** (fixed 2026-12-12). Its title screen data

@@ -463,6 +463,8 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
             for p in mine:
                 nb.sh(f"run-as {nb.pkg_name(None)} pkill -9 -f {shlex.quote(' ' + re.escape(p))}", check=False)
     if dog.low:
+        # It did not close itself: the watchdog stopped it.
+        res["found"] = [f for f in res["found"] if f[0] != "closed itself"]
         res["found"].append(("phone memory low", f"{dog.min_free >> 10} MB free: the app was stopped"))
     dog.pkg = ""
     res["min_free_mb"] = dog.min_free >> 10

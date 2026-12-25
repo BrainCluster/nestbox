@@ -25,6 +25,8 @@ namespace a32 {
 
 bool is_zygote = false;
 std::atomic<bool> ahead_recording{false};
+thread_local bool ahead_translating = false;
+size_t ahead_blocks = 0;
 
 namespace {
 
@@ -298,6 +300,11 @@ constexpr size_t SPARES = 6;         // thread roles with a spare
 // Zygote's memory: a translated block costs it about 1 KB (spec 9.5), so
 // what it translates ahead has a budget (about 140 MB), the main threads' first.
 constexpr size_t AHEAD_MAX = 130'000;  // blocks in all
+// Each pass (after an app's start changed the records) chooses anew within
+// AHEAD_MAX, and what earlier passes translated stays. This bounds the sum
+// over zygote's life: without it zygote, and every app forked from it, grew
+// with each new app started.
+constexpr size_t AHEAD_TOTAL = 160'000;
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
 constexpr size_t SPARE_MAX = 15'000;  // per spare
 // Start spares: a zygote child's first new threads start in one, with the
@@ -694,7 +701,7 @@ void ahead_for_each_spare(void (*f)(Thread*, void*), void* arg) {
 }
 
 bool ahead_wanted(Thread* t) {
-    if (!is_zygote || !is_zygote_idle_poll(t)) return false;
+    if (!is_zygote || ahead_blocks >= AHEAD_TOTAL || !is_zygote_idle_poll(t)) return false;
     if (loader.active || todo.next < todo.locs.size()) return true;
     if (off_switch()) return false;
     int64_t m = dir_mtime();
@@ -737,14 +744,23 @@ void ahead_idle(Thread* t) {
             }
             todo.next++;
             todo.done++;
-            if (!target->jit->Precompile(loc)) {
+            ahead_translating = true;
+            bool room = target->jit->Precompile(loc);
+            ahead_translating = false;
+            if (ahead_blocks >= AHEAD_TOTAL) {
+                logf("ahead: zygote %s: %zu blocks translated ahead, no more until it restarts\n", wall().c_str(), ahead_blocks);
+                todo.locs = {};
+                todo.next = 0;
+                return;
+            }
+            if (!room) {
                 logf("ahead: zygote: a code cache is nearly full after %zu blocks\n", todo.done);
                 while (todo.next < todo.locs.size() && todo.locs[todo.next].first == target) todo.next++;
             }
         } while (todo.next < todo.locs.size() && now_ns() < stop);
         todo.spent_ns += now_ns() - start;
         if (todo.next == todo.locs.size() && measure_log())
-            logf("ahead: zygote %s: translated ahead, %zu blocks looked at in all, %lld ms\n", wall().c_str(), todo.done,
+            logf("ahead: zygote %s: translated ahead, %zu blocks looked at and %zu translated in all, %lld ms\n", wall().c_str(), todo.done, ahead_blocks,
                  static_cast<long long>(todo.spent_ns / 1'000'000));
     }
 }
