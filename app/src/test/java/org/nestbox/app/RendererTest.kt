@@ -8,8 +8,8 @@ import org.junit.Test
 class RendererTest {
     private fun fits(
         cpu: Boolean, angle: Boolean = false, started: Boolean = true,
-        onCpu: Boolean = false, onAngle: Boolean = false, gpuFailed: Boolean = false,
-    ) = Renderer.fits(cpu, angle, started, onCpu, onAngle, gpuFailed)
+        onCpu: Boolean = false, onAngle: Boolean = false, gpuFailed: Boolean = false, angleFailed: Boolean = false,
+    ) = Renderer.fits(cpu, angle, started, onCpu, onAngle, gpuFailed, angleFailed)
 
     @Test
     fun aProcessKeepsItsRenderer() {
@@ -39,6 +39,10 @@ class RendererTest {
         assertTrue(fits(cpu = false, angle = false, onCpu = true, gpuFailed = true))
         // A renderer on the CPU, asked for the CPU: stays, whatever the ANGLE setting.
         assertTrue(fits(cpu = true, angle = true, onCpu = true, onAngle = false))
+        // ANGLE was asked for but could not be used: the phone's driver runs
+        // instead, and the next start must accept that instead of waiting for
+        // another slot (no process can use ANGLE here).
+        assertTrue(fits(cpu = false, angle = true, onAngle = false, angleFailed = true))
     }
 
     @Test

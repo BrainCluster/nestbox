@@ -98,6 +98,10 @@ object Renderer {
     @Volatile
     private var gpuFailed = false
 
+    /** ANGLE was asked for in this process and could not be used; the phone's driver runs instead. */
+    @Volatile
+    private var angleFailed = false
+
     private var identity: String? = null
 
     /**
@@ -164,16 +168,18 @@ object Renderer {
 
     /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
     fun fits(cpu: Boolean, angle: Boolean = false): Boolean =
-        fits(cpu, angle, started, onCpu, onAngle, gpuFailed)
+        fits(cpu, angle, started, onCpu, onAngle, gpuFailed, angleFailed)
 
     /**
      * [fits]'s rule: a renderer that runs stays, and its driver too; where the
-     * GPU has failed, no other process does better.
+     * GPU has failed, or ANGLE was asked for and could not be used, no other
+     * process does better.
      */
     internal fun fits(
         cpu: Boolean, angle: Boolean, started: Boolean, onCpu: Boolean, onAngle: Boolean, gpuFailed: Boolean,
+        angleFailed: Boolean = false,
     ): Boolean =
-        !started || if (cpu) onCpu else if (gpuFailed) true else !onCpu && onAngle == angle
+        !started || if (cpu) onCpu else if (gpuFailed) true else !onCpu && (onAngle == angle || angleFailed)
 
     /** The directories searched for ANGLE's libraries, in order. */
     internal fun angleDirs(libDir: String): List<String> =
@@ -222,6 +228,7 @@ object Renderer {
             Os.setenv("ANDROID_GLESv1_LIB", "$libDir/libGLESv1_CM_swiftshader.so", true)
             val ok = load(width, height)
             if (ok) {
+                started = true
                 onCpu = true
                 onAngle = false
             }
@@ -241,12 +248,14 @@ object Renderer {
                     return true
                 }
                 Log.w(TAG, "ANGLE did not start from $dir; using the phone's GL driver")
+                angleFailed = true
                 Os.unsetenv("ANDROID_EGL_LIB")
                 Os.unsetenv("ANDROID_GLESv2_LIB")
                 Os.unsetenv("ANDROID_GLESv1_LIB")
                 Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
             } else {
                 Log.w(TAG, "no ANGLE libraries found; using the phone's GL driver")
+                angleFailed = true
             }
         }
         // The phone's own GL driver: libEGL.so, libGLESv1_CM.so, libGLESv2.so.

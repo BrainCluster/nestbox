@@ -239,6 +239,27 @@ the flag the guest renders in software as in sections 2 to 6.
 says which mode a running guest uses. The display's Surface reaches the
 renderer in the `:vm` process through `IVmService.attachSurface`.
 
+On a Mali GPU (the GL vendor/renderer string of the phone's GL, read in a
+throw-away EGL context, contains "Mali") with a guest of Android 12 and
+later, the renderer can draw through ANGLE on Vulkan instead of the phone's
+OpenGL ES driver, which draws the guest's layers wrongly there: striped or
+black layers and a hidden wallpaper at boot (Redmi K70 Ultra, Android 13).
+The per-phone setting `angle` (default on; settings-logs.md) allows it.
+`Renderer.start(angle=true)` points `ANDROID_EGL_LIB`,
+`ANDROID_GLESv2_LIB` and `ANDROID_GLESv1_LIB` at ANGLE's libraries
+(`libEGL_angle.so`, `libGLESv2_angle.so`, `libGLESv1_CM_angle.so`) and
+`ANGLE_DEFAULT_PLATFORM` at `vulkan`. The phone may not ship them or let
+the app load them: the first directory with all three among the app's own
+library directory, `/system/lib64`, `/system_ext/lib64`,
+`/product/lib64`, `/vendor/lib64` and `/odm/lib64` is used, and when
+ANGLE cannot be loaded or started the phone's own GL driver is tried before
+the start fails (then SwiftShader, as above). Other GPUs, guests before
+Android 12, the GPU setting off, and the setting off use the phone's driver
+as before. The choice of driver is per `:vm` process, like the GPU/CPU
+choice: `Renderer.fits` lets a start take a slot whose renderer already
+runs on the driver it asks for, or where ANGLE was asked for and failed.
+The log says `rendering with the GPU (ANGLE)` or `the GPU`.
+
 ### 9.2 `run/gl`
 
 `SOCK_SEQPACKET`, one client: the renderer (a new connection replaces the
