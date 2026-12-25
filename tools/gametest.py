@@ -388,6 +388,22 @@ def fps(marks: dict) -> float:
     return round((v[1][1] - v[0][1]) / max(0.1, v[1][0] - v[0][0]), 1)
 
 
+def guest_log(since: str) -> str:
+    """The guest's log since a time (guest_time), in the form of Nestbox's
+    logcat.txt, which only Android 4.4 has: later versions keep their log
+    in logd, whose `logcat -c` the guest's shell may not use."""
+    out = []
+    for ln in nb.guest_sh("logcat -d -v threadtime", 60).replace("\r", "").splitlines():
+        m = re.match(r"(\d\d-\d\d \d\d:\d\d:([\d.]+))\s+(\d+)\s+\d+ ([VDIWEF]) (.*?)\s*: ?(.*)", ln)
+        if m and m[1] >= since:
+            out.append(f"{m[2]} {m[3]} {m[4]}/{m[5]}: {m[6]}")
+    return "\n".join(out)
+
+
+def guest_time() -> str:
+    return nb.guest_sh("date '+%m-%d %H:%M:%S'").strip()[-14:]
+
+
 def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -398,6 +414,7 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
     kmsg0, a320 = size("log/kmsg.log"), size("log/a32.log")
     procs0 = guest_processes()
     nb.adb("logcat", "-c", check=False)
+    since = guest_time() if api >= 21 else ""
     dog.pkg, dog.low, dog.min_free = pkg, False, 1 << 30
 
     nb.push_guest_file(nb.pkg_name(None), apk, GAME_APK)
@@ -430,7 +447,7 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
             shots.append(shot)
             if shot:
                 png(out / f"{i}-{name}.png", *shot)
-        log = tail("log/logcat.txt", log0)
+        log = guest_log(since) if api >= 21 else tail("log/logcat.txt", log0)
         host = nb.adb("logcat", "-d", "-v", "brief", check=False)
         gl = [ln.split("): ", 1)[-1] for ln in host.splitlines() if re.match(r"[EWF]/NestboxGL", ln)]
         tombs = ""
