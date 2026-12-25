@@ -63,6 +63,9 @@ public class NetApp extends Application {
         } catch (Exception e) {
             Log.e(TAG, "cannot register the network", e);
         }
+        // Older versions have no FUSE storage by MediaProvider: apps announce
+        // their files themselves, on a phone as well.
+        if (Build.VERSION.SDK_INT >= 30) MediaWatch.start(this);
     }
 
     private void start(Context context) throws Exception {

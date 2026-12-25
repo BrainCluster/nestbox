@@ -148,6 +148,19 @@ it registers a `NetworkAgent`:
 The addresses are placeholders (the emulator's): nothing routes by them,
 and the DNS server is never contacted.
 
+On Android 11 and later NestboxNet also keeps the media library up to date
+(`MediaWatch`, 2026-12-25). A phone of those versions serves
+`/storage/emulated` through FUSE, by MediaProvider itself, which so sees
+every file an app creates; apps no longer announce theirs. In Nestbox apps
+reach the files directly, and a picture saved by path never showed up in the
+gallery. MediaWatch puts an inotify watch on each directory of the shared
+storage (not on hidden ones, `Android/data` and `Android/obb`; at most 2000)
+and has files that were written, moved or deleted scanned a second later.
+Files the host app puts there are seen too. Watching starts once the volume
+is mounted; MediaProvider scans what is there by then itself. Up to Android
+10 apps announce their files, on a phone as well, so nothing watches there.
+`guest test m4` checks it.
+
 The framework then has a default network. Its connectivity check
 (`connectivitycheck.gstatic.com`) runs through the same sockets as any app,
 so the network is "validated" exactly when the phone has internet.

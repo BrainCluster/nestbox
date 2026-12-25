@@ -69,6 +69,33 @@ rm /data/local/tmp/Nb-Case
 check "a mount point is a directory on its own device" \
     '[ -d $top/emulated ] && [ "$(stat -c %d $top/emulated)" != "$(stat -c %d $top)" ]'
 check "the volume is mounted for the framework" 'sm list-volumes | grep -q "emulated.*mounted"'
+# Android 11 and later: the media library hears of files written by path
+# (NestboxNet's MediaWatch, network.md section 6).
+if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
+    listed() { content query --uri content://media/external/file --projection _data | grep -q "/$1\$"; }
+    # settles FILE yes|no: waits until the library has it, or no longer.
+    settles() {
+        tries=0
+        while [ $tries -lt 15 ]; do
+            if listed "$1"; then [ $2 = yes ] && return 0; else [ $2 = no ] && return 0; fi
+            sleep 1
+            tries=$((tries + 1))
+        done
+        return 1
+    }
+    waited=0
+    while ! logcat -d | grep -q "NestboxNet.*watching shared storage" && [ $waited -lt 30 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    mkdir -p /sdcard/Nb-Media/in
+    echo m4 > /sdcard/Nb-Media/in/nb-one.txt
+    check "the media library lists a file written by path" 'settles nb-one.txt yes'
+    mv /sdcard/Nb-Media/in/nb-one.txt /sdcard/Nb-Media/nb-two.txt
+    check "and follows it when it is renamed" 'settles nb-two.txt yes && settles nb-one.txt no'
+    rm -r /sdcard/Nb-Media
+    check "and drops it when it is deleted" 'settles nb-two.txt no'
+fi
 
 # The virtual touch screen.
 # The display's size, as the virtual phone sets it (720x1280 for
