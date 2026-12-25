@@ -345,7 +345,12 @@ Linux 4.14 closes an `FDA` object's descriptors in the receiver when it
 frees the buffer, and libhwbinder relies on it. The broker marks their
 fix-up offsets with `FIX_CLOSE_ON_FREE` (bit 31); the shim notes them
 against the transaction's buffer and closes them when the guest's
-`BC_FREE_BUFFER` for that buffer has been consumed. The broker's
+`BC_FREE_BUFFER` for that buffer has been consumed. It picks them out
+before it sends the command: once the broker has freed the buffer, another
+thread can receive a transaction at the same offset, and until 2026-12-25
+that one's descriptors were closed too (Android 12's system_server died in
+a third of its boots, with "mmap failed: 9" from its message queues). The
+broker's
 `scan_fds` finds the descriptors of `_SG` transactions by reading the
 whole data, then each `FDA` object's array in the sender's parent buffer.
 

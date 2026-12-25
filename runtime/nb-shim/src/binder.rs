@@ -719,6 +719,22 @@ unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64, gfd: usiz
         OP_WR
     };
     req.a = [f(2), f(0), f(1), rsize, rconsumed];
+    // The buffers the guest frees: the driver closes the descriptors of
+    // their FDA objects (Linux 4.14). They are picked out before the broker
+    // frees the buffers, which it may give to another thread's transaction
+    // at once, and closed after it, since the same write can send them on.
+    let mut freed = false;
+    if FDA_USED[c].load(Relaxed) != 0 && wconsumed < wsize && wbuf != 0 {
+        // SAFETY: caller contract: the guest's write buffer holds
+        // `write_size` bytes.
+        let w = unsafe {
+            core::slice::from_raw_parts(
+                (wbuf + wconsumed) as usize as *const u8,
+                (wsize - wconsumed) as usize,
+            )
+        };
+        freed = claim_freed(c, w, req.tid);
+    }
     let r = send(sock, &req);
     if r < 0 {
         return -(EBADF as isize);
@@ -770,18 +786,8 @@ unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64, gfd: usiz
         bwr.add(1).write_unaligned(resp.write_consumed);
         bwr.add(4).write_unaligned(rconsumed + len as u64);
     }
-    // The buffers the guest freed: the driver closes the descriptors of
-    // their FDA objects (Linux 4.14).
-    if wconsumed < resp.write_consumed && resp.write_consumed <= wsize {
-        // SAFETY: caller contract: the guest's write buffer holds
-        // `write_size` bytes, of which the broker consumed these.
-        let w = unsafe {
-            core::slice::from_raw_parts(
-                (wbuf + wconsumed) as usize as *const u8,
-                (resp.write_consumed - wconsumed) as usize,
-            )
-        };
-        close_freed(c, w);
+    if freed {
+        close_claimed(c, req.tid);
     }
     // Descriptors that came with a transaction: tell the guest their numbers.
     let (shadow, shadow_len) = (SHADOW[c].load(Relaxed), SHADOW_LEN[c].load(Relaxed));
@@ -843,14 +849,19 @@ fn remember_fda(c: usize, read: &[u8], fd: i32) {
     }
 }
 
-/// Closes the FDA descriptors of the buffers `BC_FREE_BUFFER` commands in
-/// the consumed write data `w` freed.
-fn close_freed(c: usize, w: &[u8]) {
+/// In place of the buffer offset in `FDA_FDS`: claimed by thread `tid`.
+/// Offsets stay below `MAX_MAP`, far from the top bit.
+fn claim(tid: i32) -> u32 {
+    1 << 31 | tid as u32
+}
+
+/// Claims for thread `tid` the FDA descriptors of the buffers that
+/// `BC_FREE_BUFFER` commands in the write data `w` are about to free.
+/// Returns whether there were any.
+fn claim_freed(c: usize, w: &[u8], tid: i32) -> bool {
     const BC_FREE_BUFFER: u32 = 0x4008_6303;
-    if FDA_USED[c].load(Relaxed) == 0 {
-        return;
-    }
     let base = MAP_BASE[c].load(Relaxed);
+    let mut any = false;
     let mut pos = 0;
     while pos + 4 <= w.len() {
         let cmd = u32::from_le_bytes(w[pos..pos + 4].try_into().unwrap());
@@ -860,16 +871,26 @@ fn close_freed(c: usize, w: &[u8]) {
             if let Ok(buffer) = u32::try_from(ptr.wrapping_sub(base)) {
                 for slot in &FDA_FDS[c] {
                     let v = slot.load(Relaxed);
-                    if v != 0
+                    let mine = (claim(tid) as u64) << 32 | v as u32 as u64;
+                    any |= v != 0
                         && (v >> 32) as u32 == buffer
-                        && slot.compare_exchange(v, 0, Relaxed, Relaxed).is_ok()
-                    {
-                        FDA_USED[c].fetch_sub(1, Relaxed);
-                        close((v as u32).wrapping_sub(1) as i32);
-                    }
+                        && slot.compare_exchange(v, mine, Relaxed, Relaxed).is_ok();
                 }
             }
         }
         pos += 4 + sz;
+    }
+    any
+}
+
+/// Closes the descriptors thread `tid` has claimed.
+fn close_claimed(c: usize, tid: i32) {
+    for slot in &FDA_FDS[c] {
+        let v = slot.load(Relaxed);
+        if (v >> 32) as u32 == claim(tid) {
+            slot.store(0, Relaxed);
+            FDA_USED[c].fetch_sub(1, Relaxed);
+            close((v as u32).wrapping_sub(1) as i32);
+        }
     }
 }
