@@ -89,21 +89,12 @@ object Renderer {
     var onCpu = false
         private set
 
-    /**
-     * Loads and starts the renderer, for a guest screen of [width] x
-     * [height]. Called before each guest starts: the renderer outlives a
-     * guest, and the next one may have another screen size. False if this
-     * phone cannot run it.
-     *
-     * With [cpu] it loads SwiftShader's libraries from [libDir] instead of
-     * the phone's; a renderer already running keeps what it runs on.
-     */
     private var identity: String? = null
 
     /**
-     * "vendor renderer" of the phone's GL, asked in a throw-away EGL context
-     * before the renderer loads its libraries. Lets us tell a Mali GPU (which
-     * needs the GLES render engine on Android 12+) from the rest.
+     * "vendor renderer" of the phone's GL in a throw-away EGL context (EGL14,
+     * a 1x1 pbuffer). Lets us tell a Mali GPU (which needs the GLES render
+     * engine on Android 12+) from the rest. Called after Renderer.start().
      */
     @Synchronized
     fun gpuIdentity(): String {
@@ -142,15 +133,18 @@ object Renderer {
             android.opengl.EGL14.eglMakeCurrent(d, surf, surf, c)
             identity = (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_VENDOR) ?: "") + " " +
                 (android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER) ?: "")
-            android.opengl.EGL14.eglMakeCurrent(
-                d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE,
-                android.opengl.EGL14.EGL_NO_CONTEXT,
-            )
-            android.opengl.EGL14.eglDestroySurface(d, surf)
-            android.opengl.EGL14.eglDestroyContext(d, c)
-            android.opengl.EGL14.eglTerminate(d)
         } catch (_: Throwable) {
             if (identity == null) identity = ""
+        } finally {
+            if (d != null) {
+                android.opengl.EGL14.eglMakeCurrent(
+                    d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE,
+                    android.opengl.EGL14.EGL_NO_CONTEXT,
+                )
+                if (surf != null) android.opengl.EGL14.eglDestroySurface(d, surf)
+                if (c != null) android.opengl.EGL14.eglDestroyContext(d, c)
+                android.opengl.EGL14.eglTerminate(d)
+            }
         }
         return identity ?: ""
     }

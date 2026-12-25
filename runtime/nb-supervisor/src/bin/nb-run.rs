@@ -1043,7 +1043,12 @@ mod android {
                 .split_whitespace()
                 .any(|w| w == "androidboot.nestbox.su=1");
         }
-        let prof = rom.boot(nb_supervisor::profile::Options { gpu, su, trace, gles_engine })?;
+        let prof = rom.boot(nb_supervisor::profile::Options {
+            gpu,
+            su,
+            trace,
+            gles_engine,
+        })?;
         let goldfish = prof.bits & PROFILE_GOLDFISH != 0;
         // The running guest's mode is kept next to init.pid, for commands
         // that join it.
