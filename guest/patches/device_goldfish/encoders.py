@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The guest's GL encoders (Android 4.4, 5.1, 7.1): three calls that a
+"""The guest's GL encoders (Android 4.4, 5.1, 7.1): four calls that a
 driver answers and they do not.
 
 - glDrawArrays with a negative count is GL_INVALID_VALUE. The encoders
@@ -8,6 +8,9 @@ driver answers and they do not.
   the deleted name, and its data once the name was given out again.
 - glDrawElements with neither an index buffer nor a pointer draws nothing.
   The encoders read the indices at address 0.
+- glDrawElements with a count of 0 draws nothing. The encoders looked for
+  the lowest and highest index, found none, and copied the vertex before
+  the first one: a crash when that memory is not mapped.
 
 Later releases fixed some of these; what is fixed is left alone.
 
@@ -22,6 +25,7 @@ INDICES = """    if (count >= 0 && indices == NULL && ctx->m_state->currentIndex
         ALOGE("glDrawElements: no indices - ignoring\\n");  // Nestbox
         return;
     }
+    if (count == 0) return;  // Nestbox
 """
 UNBIND = """        // Nestbox: a deleted buffer is not bound any more.
         if (ctx->m_state->currentArrayVbo() == buffers[i])

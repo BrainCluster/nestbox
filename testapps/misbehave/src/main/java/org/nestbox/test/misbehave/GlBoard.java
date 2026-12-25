@@ -20,12 +20,12 @@ import javax.microedition.khronos.opengles.GL10;
  * something a renderer can trip over: "names" deletes texture names it never
  * made, "fbo" leaves a black framebuffer object of its own bound when the
  * frame ends, "arrays" draws with a vertex array enabled whose description the driver
- * refuses, so that it has no data.
+ * refuses, so that it has no data, "empty" draws no indices at all.
  */
 class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final int SIZE = 64;
 
-    private final boolean gl2, names, arrays;
+    private final boolean gl2, names, arrays, empty;
     private volatile int touched;
     private int frame, width, height, fbo;
 
@@ -34,14 +34,15 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
         gl2 = mode.startsWith("gl2");
         names = mode.endsWith("names");
         arrays = mode.endsWith("arrays");
+        empty = mode.endsWith("empty");
         setEGLContextClientVersion(gl2 ? 2 : 1);
         setRenderer(this);
     }
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-        if (arrays && gl2) program();
-        if (names || arrays) return;
+        if ((arrays || empty) && gl2) program();
+        if (names || arrays || empty) return;
         int[] id = new int[1];
         if (gl2) GLES20.glGenTextures(1, id, 0); else GLES11.glGenTextures(1, id, 0);
         int tex = id[0];
@@ -87,6 +88,8 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
             else GLES11.glDeleteTextures(all.length, all, 0);
         } else if (arrays) {
             triangle();
+        } else if (empty) {
+            nothing();
         } else {
             bind(fbo);
             clear(0, 0, SIZE, SIZE, Color.BLACK);
@@ -137,8 +140,24 @@ class GlBoard extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glUseProgram(p);
     }
 
+    /** No indices, so no vertex may be read; the stride puts those before the first far outside the array. */
+    private void nothing() {
+        final int far = 0x30000000;
+        corners.position(0);
+        order.position(0);
+        if (gl2) {
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, far, corners);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, 0, GLES20.GL_UNSIGNED_BYTE, order);
+        } else {
+            GLES11.glEnableClientState(GLES11.GL_VERTEX_ARRAY);
+            GLES11.glVertexPointer(2, GLES11.GL_FLOAT, far, corners);
+            GLES11.glDrawElements(GLES11.GL_TRIANGLES, 0, GLES11.GL_UNSIGNED_BYTE, order);
+        }
+    }
+
     private void bind(int name) {
-        if (names || arrays) return;
+        if (names || arrays || empty) return;
         if (gl2) GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, name);
         else GLES11Ext.glBindFramebufferOES(GLES11Ext.GL_FRAMEBUFFER_OES, name);
     }
