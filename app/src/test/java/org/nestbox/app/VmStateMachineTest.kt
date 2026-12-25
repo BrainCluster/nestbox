@@ -58,6 +58,25 @@ class VmStateMachineTest {
     }
 
     @Test
+    fun drawing() {
+        val m = VmStateMachine()
+        m.start("a", true, 1, 1)
+        assertTrue(m.drawing(onGpu = true, rendered = true))
+        assertTrue(m.status.gpu)
+        assertTrue(m.status.rendered)
+        // The guest draws into the framebuffer itself: no Surface for the display.
+        assertTrue(m.drawing(onGpu = false, rendered = false))
+        assertFalse(m.status.gpu)
+        assertFalse(m.status.rendered)
+        // SwiftShader on the CPU: the host still draws, so the display attaches.
+        assertTrue(m.drawing(onGpu = false, rendered = true))
+        assertFalse(m.status.gpu)
+        assertTrue(m.status.rendered)
+        m.booted()
+        assertFalse(m.drawing(onGpu = true, rendered = true))
+    }
+
+    @Test
     fun failedStart() {
         val m = VmStateMachine()
         m.start("a", false, 1, 1)
