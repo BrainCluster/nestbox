@@ -91,6 +91,15 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** The guest being shown. */
     private var shown: VmStateMachine.Status? = null
+
+    /**
+     * The guest screen's width x height, kept while the activity is stopped
+     * ([shown] is null then). Without it the first layout pass on the way back
+     * uses the 16:9 default and the picture is squeezed until the service
+     * answers with the real size (a second or more later).
+     */
+    private var guestWidth = 0
+    private var guestHeight = 0
     /** Guest keys that are down. */
     private val held = HashSet<Int>()
     /** The guest screen's rotation, 0 to 3 (Surface.ROTATION_*). */
@@ -181,6 +190,13 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         containerId = containerOf(intent)
+        containerId?.let {
+            val sc = Library.screen(Vm.containerDir(this, it))
+            if (sc.isValid) {
+                guestWidth = sc.width
+                guestHeight = sc.height
+            }
+        }
         VmClient.bind(this)
         // A phone stopped elsewhere (the home screen, its notification)
         // takes its task out of the recent apps.
@@ -264,8 +280,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
      */
     private fun layoutGuest(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        val nw = shown?.width?.takeIf { it > 0 } ?: Vm.WIDTH
-        val nh = shown?.height?.takeIf { it > 0 } ?: Vm.HEIGHT
+        val nw = shown?.width?.takeIf { it > 0 } ?: guestWidth.takeIf { it > 0 } ?: Vm.WIDTH
+        val nh = shown?.height?.takeIf { it > 0 } ?: guestHeight.takeIf { it > 0 } ?: Vm.HEIGHT
         // Turned a quarter, the guest's screen is as wide as it was high.
         val (gw0, gh0) = if (rotation % 2 == 1) Pair(nh, nw) else Pair(nw, nh)
         val scale = minOf(w.toFloat() / gw0, h.toFloat() / gh0)
@@ -284,7 +300,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onStart() {
         super.onStart()
-        VmClient.withService(this) { _ ->
+        VmClient.withService(this, containerId = containerId) { _ ->
             if (isFinishing || isDestroyed) return@withService
             // Without a phone in the intent (the test driver's DISPLAY): the
             // first one running.
@@ -305,6 +321,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 return@withService
             }
             shown = s
+            guestWidth = s.width
+            guestHeight = s.height
             loadMenuState(id)
             // Readings only while the guest is shown (sensors.md).
             sensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
@@ -320,6 +338,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             main.postDelayed(pollRotation, ROTATION_POLL_MS)
             startOrientationListener()
             window.decorView.requestLayout()
+            // The window may not change size when the bars hide again, so
+            // its layout listener would not fire: lay the surface out for the
+            // size just learned, or the 16:9 default leaves it squeezed.
+            (surface.parent as? View)?.let { layoutGuest(it.width, it.height) }
             present()
         }
     }
@@ -373,10 +395,13 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         held.clear()
         link = l
         shown = s
+        guestWidth = s.width
+        guestHeight = s.height
         rotation = 0
         requested = -1
         if (s.width <= s.height) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.decorView.requestLayout()
+        (surface.parent as? View)?.let { layoutGuest(it.width, it.height) }
         present()
     }
 

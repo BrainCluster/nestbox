@@ -55,7 +55,11 @@ object VmClient {
 
     private var bound = false
     private val main = Handler(Looper.getMainLooper())
-    private val waiting = ArrayList<() -> Unit>()
+
+    /** A caller waiting for a service: [ready] is asked again on every answer; then [block] runs once. */
+    private class Waiter(val ready: () -> Boolean, val block: () -> Unit)
+
+    private val waiting = ArrayList<Waiter>()
 
     private class Slot(val index: Int) : ServiceConnection {
         @Volatile
@@ -64,6 +68,7 @@ object VmClient {
         val callback = object : IVmCallback.Stub() {
             override fun onStatus(status: VmStatus) {
                 set(index, fromParcel(status))
+                wake()
             }
 
             override fun onJob(job: JobStatus) {
@@ -76,13 +81,14 @@ object VmClient {
             service = s
             try {
                 s.addCallback(callback)
+                // The callback's first onStatus is one-way and may still be
+                // on its way; ask now, so that a waiter can tell at once
+                // whether this is the slot it is waiting for.
+                set(index, fromParcel(s.status()))
             } catch (e: RemoteException) {
                 Log.w(Vm.TAG, "vm service $index: $e")
             }
-            if (connected) {
-                val ready = synchronized(waiting) { ArrayList(waiting).also { waiting.clear() } }
-                for (r in ready) r()
-            }
+            wake()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -103,8 +109,13 @@ object VmClient {
         }
     }
 
-    /** Every slot answers. */
-    private val connected: Boolean get() = connections.all { it.service != null }
+    /** Asks every waiter whether it can go on now; those that can run once, on the main thread. */
+    private fun wake() {
+        val due = synchronized(waiting) {
+            waiting.filter { it.ready() }.also { waiting.removeAll(it) }
+        }
+        for (w in due) main.post { w.block() }
+    }
 
     /** Binds every slot if not yet bound. Main thread. */
     fun bind(context: Context) {
@@ -124,12 +135,23 @@ object VmClient {
     }
 
     /**
-     * Runs [block] on the main thread once every slot is connected, or after
-     * [timeoutMs] with those that are; with slot 0's service, or null.
+     * Runs [block] on the main thread once the slot that runs [containerId]
+     * has answered, or when every slot has, or after [timeoutMs] with what
+     * there is; with slot 0's service, or null.
+     *
+     * Waiting for slot 0 alone is not enough: the phone may run in slot 1 or
+     * 2, whose status is unknown until it answers, and waiting for every
+     * slot can sit out the timeout when the system left one dead (seen on
+     * HyperOS after the UI process was restarted). With a null [containerId]
+     * (the test driver's display, which shows the first running phone),
+     * every slot answers first.
      */
-    fun withService(context: Context, timeoutMs: Long = 3000, block: (IVmService?) -> Unit) {
+    fun withService(
+        context: Context, timeoutMs: Long = 3000, containerId: String? = null, block: (IVmService?) -> Unit,
+    ) {
         bind(context)
-        if (connected) {
+        val connected = connections.map { it.service != null }
+        if (displayReady(containerId, connected, _slots.value)) {
             main.post { block(connections[0].service) }
             return
         }
@@ -143,9 +165,11 @@ object VmClient {
             }
             Unit
         }
-        synchronized(waiting) { waiting.add(once) }
+        val waiter = Waiter({ displayReady(containerId, connections.map { it.service != null }, _slots.value) }, once)
+        synchronized(waiting) { waiting.add(waiter) }
+        wake()  // a slot may have answered since the check above
         main.postDelayed({
-            synchronized(waiting) { waiting.remove(once) }
+            synchronized(waiting) { waiting.remove(waiter) }
             once()
         }, timeoutMs)
     }
