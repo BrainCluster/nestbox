@@ -153,6 +153,7 @@ patches() {
     # Music crashed at its start.
     git -C "$AOSP/packages/apps/Music" checkout -q -- src/com/android/music/MediaPlaybackService.java
     python3.8 "$HERE/patches/packages_apps_Music/prefs7.py" "$AOSP/packages/apps/Music"
+    no_bluetooth 5
 }
 
 build() {

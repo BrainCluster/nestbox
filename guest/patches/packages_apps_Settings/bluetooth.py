@@ -3,12 +3,12 @@
 
 The guest has no Bluetooth, and an app may still open the system's Bluetooth
 settings. AOSP's Settings then used the adapter that is not there and
-crashed: Android 5.1 on leaving the screen, Android 9, 12 and 13 on opening
-"Connected devices" (Android 7.1 and 11 check for it). Here they check too,
+crashed: Android 5.1 and 7.1 on leaving the screen, Android 9, 12 and 13 on
+opening "Connected devices" (Android 11 checks for it). Here they check too,
 and the screen shows what there is.
 
-Usage: bluetooth.py <packages/apps/Settings> <5|9|12> (12 also for Android
-13; clean checkouts of the files in PATCHES)
+Usage: bluetooth.py <packages/apps/Settings> <5|9|12> (5 also for Android
+7.1, 12 also for 13; clean checkouts of the files in PATCHES)
 """
 import sys
 from pathlib import Path
