@@ -374,6 +374,9 @@ def build_angle() -> list[Path]:
     # missing: changing ANGLE_COMMIT must not build the old revision.
     synced = False
     if head != ANGLE_COMMIT:
+        # A previous source checkout may itself be shallow. Fetch the target
+        # before checkout so changing ANGLE_COMMIT works without deleting it.
+        run(["git", "-C", str(src), "fetch", "--depth", "1", "origin", ANGLE_COMMIT], cwd=ROOT)
         run(["git", "-C", str(src), "-c", "advice.detachedHead=false", "checkout", "-q", "-f", ANGLE_COMMIT],
             cwd=ROOT)
         run(["gclient", "sync", "-D", "--no-history", "--shallow"], cwd=src)
