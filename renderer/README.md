@@ -121,6 +121,55 @@ draw at all without the GPU.
   7 of 7, at least 15 frames per second while a list scrolls at 1080x2400.
   Google's Android 11, 12 and 13 images boot to the launcher on it too.
 
+## On the GPU through ANGLE
+
+On a Mali GPU with an Android 12 or later guest, the phone's OpenGL ES
+driver draws the guest's layers wrongly (striped or black layers, the
+wallpaper hidden at boot). There the renderer draws through ANGLE on
+Vulkan instead.
+
+- The source: ANGLE at `1166eec4` (March 2025), the revision the Redmi
+  K70 Ultra (Mali-G720) ships, so the same build was first tried against
+  the phone's own libraries. ANGLE's Android build needs Chromium's
+  toolchain (`depot_tools`: `gclient`, `gn`, `autoninja`) and Linux only,
+  so `tools/nb.py build` runs `build_angle()` on a Linux host: `fetch
+  angle` into `build/ext/angle`, `gclient sync` for the revision's DEPS,
+  then GN with `target_os="android" target_cpu="arm64" is_component_build=false
+  is_debug=false angle_enable_vulkan=true` and Ninja for `libEGL`,
+  `libGLESv2` and `libGLESv1_CM`. The Android output names get the
+  `_angle` suffix: `libEGL_angle.so`, `libGLESv2_angle.so` and
+  `libGLESv1_CM_angle.so`. They are stripped and copied to
+  `build/angle-arm64/`, then packaged in the APK like SwiftShader's
+  libraries. The first build is slow (the DEPS checkout takes most of it).
+  A host that is not Linux cannot run ANGLE's build; it can still package
+  the stripped libraries left by a Linux build. `build/angle-arm64/stamp`
+  records the ANGLE commit and GN arguments the libraries were built from:
+  for another commit it checks the source out at `ANGLE_COMMIT` again and
+  runs `gclient sync` and `gn gen`; for other GN arguments it runs `gn gen`
+  again. Either way it then builds from source.
+- CI: `ci.yml` builds them on Ubuntu as part of `nb.py build`, with
+  `build/angle-arm64` cached under a key made from `ANGLE_COMMIT` and the
+  GN arguments (`nb.angle_cache_key`): another commit or argument set is
+  a cache miss and builds from source. `release.yml` has no cache and
+  always builds ANGLE from source. Both pin depot_tools to
+  `f16280dcfa3b87960a46ddd57f019f0f6a66c683` and set
+  `DEPOT_TOOLS_UPDATE=0`, so it does not update itself.
+- The choice: `VmService` asks for ANGLE only with the GPU, on a Mali GPU,
+  for an Android 12+ guest and when the per-phone setting `angle` is on
+  (default on). `Renderer.start(angle=true)` sets `ANDROID_EGL_LIB`,
+  `ANDROID_GLESv2_LIB`, `ANDROID_GLESv1_LIB` and
+  `ANGLE_DEFAULT_PLATFORM=vulkan`; the app's own library directory is
+  searched first, then `/system/lib64`, `/system_ext/lib64`,
+  `/product/lib64`, `/vendor/lib64`, `/odm/lib64`. When ANGLE cannot be
+  loaded or started, the phone's own GL driver is tried before the start
+  fails and SwiftShader comes after that. `Renderer.fits` keeps one driver
+  for the life of the `:vm` process and accepts a slot where ANGLE was
+  asked for and failed.
+- Result on the Redmi K70 Ultra (Android 16, guest Android 13, 1220x2712):
+  the home screen draws, 1080p video plays, and Shattered Pixel Dungeon
+  4.0.4 runs. The log says `rendering with the GPU (ANGLE)`, and the
+  renderer reports ANGLE on Vulkan, Mali-G720-Immortalis MC12.
+
 ## Screenshots (card G11)
 
 `VmService`'s `SHOT` action (debuggable builds) sets the post callback for
