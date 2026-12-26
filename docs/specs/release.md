@@ -110,7 +110,13 @@ checks before it ships the developer's signed APK.
 Fixed tools (`release.yml`, `ci.yml`): Rust 1.100.0
 (`runtime/rust-toolchain.toml`), cargo-ndk 4.1.2, NDK 29.0.14206865,
 build-tools 36.0.0, CMake 3.31.6, JDK 17, the Gradle and plugin versions
-the repository pins; Ubuntu 24.04.
+the repository pins; Ubuntu 24.04. ANGLE is built from its pinned revision
+(`ANGLE_COMMIT` in `tools/nb.py`) with the Chromium toolchain
+(`depot_tools`, pinned to `f16280dcfa3b87960a46ddd57f019f0f6a66c683` and
+`DEPOT_TOOLS_UPDATE=0`); its Android build runs on Linux only. `ci.yml`
+caches `build/angle-arm64` under a key made from `ANGLE_COMMIT` and the
+GN arguments (`nb.angle_cache_key`), so another commit or argument set
+builds from source; `release.yml` has no cache.
 
 What the build does for it:
 
