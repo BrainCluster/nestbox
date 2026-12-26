@@ -171,7 +171,8 @@ open class VmService : Service() {
             val dir = Vm.containerDir(this@VmService, containerId)
             // Before Android 8 a guest without the GPU draws by itself.
             if (!gpu && Library.containerApi(dir) < 26) return true
-            return Renderer.fits(cpu = !gpu || wantsCpu(dir))
+            val cpu = !gpu || wantsCpu(dir)
+            return Renderer.fits(cpu, angle = !cpu && angleFor(dir, Library.containerApi(dir)))
         }
 
         override fun stop() {
@@ -441,16 +442,21 @@ open class VmService : Service() {
         val libDir = applicationInfo.nativeLibraryDir
         val api = Library.containerApi(dir)
         val wantCpu = wantsCpu(dir)
-        val onGpu = s.gpu && !wantCpu && Renderer.start(s.width, s.height) && !Renderer.onCpu
+        // Renderer.start tries the phone's own GL driver if ANGLE fails.
+        // SwiftShader remains the fallback if neither works.
+        val onGpu = s.gpu && !wantCpu &&
+            Renderer.start(s.width, s.height, libDir = libDir, angle = angleFor(dir, api)) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         synchronized(lock) { machine.drawing(onGpu, rendered) }
         publish()
-        Log.i(
-            Vm.TAG,
-            "starting guest $id, rendering with " +
-                if (onGpu) "the GPU" else if (rendered) "the CPU (SwiftShader)" else "the guest's software renderer",
-        )
+        val driver = when {
+            onGpu && Renderer.onAngle -> "the GPU (ANGLE)"
+            onGpu -> "the GPU"
+            rendered -> "the CPU (SwiftShader)"
+            else -> "the guest's software renderer"
+        }
+        Log.i(Vm.TAG, "starting guest $id, rendering with $driver")
         val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
@@ -597,6 +603,10 @@ open class VmService : Service() {
     /** Debuggable builds: SwiftShader even with the GPU on (`nb.py guest boot --cpu-renderer`). */
     private fun wantsCpu(dir: File) = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
         File(dir, "renderer-cpu").exists()
+
+    /** Use the guest API level, not the Android version on the host. */
+    private fun angleFor(dir: File, api: Int): Boolean =
+        api >= 31 && Library.settings(dir).angle && Renderer.isMali()
 
     /** Nothing runs: leave the foreground; stay bound for the UI. */
     private fun finish() {
