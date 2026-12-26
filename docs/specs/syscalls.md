@@ -437,12 +437,8 @@ type; `connect` to that port and context 2 connects it to `run/pipe`, any
 other vsock address gets `ECONNRESET`, and `bind` `EADDRNOTAVAIL`. The
 first bytes name the service, as on the pipe.
 
-`nestbox:fuse` is Nestbox's own service: the shim's `/dev/fuse` for
-Android 11 and later (section 16.2). It sends one `FUSE_INIT` request and
-is then held open. The request says protocol 7.12, not the kernel's 7.31:
-from 7.14 on libfuse reads with `splice` into a non-blocking pipe, which on
-newer phone kernels does not wait for a socket (`EAGAIN`; the F3's 4.19
-waits). libfuse then ended the session, and the volume became unmountable.
+`nestbox:fuse` and `nestbox:appfuse:<mount>/<file>:<flags>` are Nestbox's
+own services: the shim's `/dev/fuse` and AppFuse's files (section 16.3).
 
 ### 15.3 Other new traps and rules
 
@@ -523,8 +519,8 @@ which starts MediaProvider's FUSE daemon on it and waits until that has
 seen `FUSE_INIT`. An app cannot open `/dev/fuse`, so the volume became
 unmountable and `/sdcard` was a plain directory under `/mnt`, emptied at
 every boot: no Shared folder, and files lost. Now the mount point leads
-to `/data/media` itself, and the daemon gets the pipe service
-`nestbox:fuse`, which sends it that one request and no other. Two details:
+to `/data/media` itself, and the daemon gets a stand-in for the device
+(section 16.3), which sends it that one request and no other. Two details:
 init has made an empty `0` in the mount point by then, which is removed
 first; and vold's binds of `/data/media/0/Android/{data,obb}` onto the
 same directories seen through the mount are ignored. MediaProvider
@@ -546,6 +542,49 @@ which also removes the mount points of the previous run.
 Differences from real mounts: one global view; files below a mount point
 report the real `st_dev`; a mount hides nothing (the target must be
 empty); `/proc/mounts` does not list them.
+
+### 16.3 `/dev/fuse` and proxy files (`nb-supervisor/src/appfuse.rs`)
+
+Opening `/dev/fuse` gives one end of a `SOCK_SEQPACKET` pair, so that each
+`read` returns one request, as from the device. A thread of the supervisor
+serves the other end and starts with `FUSE_INIT`. The request says protocol
+7.12, not the kernel's 7.31: from 7.14 on libfuse reads with `splice` into a
+non-blocking pipe, which on newer phone kernels does not wait for a socket
+(`EAGAIN`; the F3's 4.19 waits). libfuse then ended the session, and the
+volume became unmountable.
+
+AppFuse is behind `StorageManager.openProxyFileDescriptor` (Android 8 and
+later): an app hands out a descriptor whose content it makes up as it is
+read, as apps for cloud storage and archives do. vold mounts
+`/mnt/appfuse/<uid>_<mount>` and opens files there by number; the requests
+go through system_server to the app. On that mount the shim writes the
+mount's name into the descriptor (`fd=` of the options), and vold's opens
+go to the supervisor, which asks the app (`LOOKUP`, `OPEN`).
+
+The guest then gets a plain file, since nothing could turn later reads of
+the descriptor into requests. It is filled from the app at once, in the
+background. vold and system_server pass it on without waiting, because they
+hold locks. Until it is full it has the sticky bit and a lock (`flock`) of
+the supervisor's, and the shim of the process that receives it over binder
+waits for that lock. When its last descriptor closes (inotify), blocks that
+differ from what the app gave are written back (`WRITE`, `FSYNC`), then
+`RELEASE`.
+
+Differences from a phone: the whole file is loaded at the open, so a large
+one from a slow source takes that long, needs the space (256 MB stay free,
+else `ENOSPC`), and other opens by the same app wait too; writes reach the
+app at the close, not at `fsync`. A read that fails ends the file there.
+
+Android 9's vold mounts only for a caller whose `/proc/<pid>` belongs to the
+system and which does not share init's mount namespace. `fstat` therefore
+gives uid 1000 for the folder of a process that runs as it (others stay
+root's), `/proc/1/ns/mnt` reads as a namespace of its own, and opening
+`/proc/<pid>/ns/mnt`, which the phone refuses, gives `/dev/null`; `setns`
+is accepted and ignored.
+
+Tested 2026-12-27 with an app of our own on Android 9, 11, 12 and 13: size,
+reading 3 MB, `pread`, release, writing back; a slow source, during which
+the storage service answers; an app that dies while its file is loaded.
 
 ## 17. Served sockets (M5, cards W1 and W2)
 

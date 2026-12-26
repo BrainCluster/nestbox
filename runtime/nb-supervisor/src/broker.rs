@@ -1159,7 +1159,14 @@ pub fn supervise(
     let b = &ctxs[0];
     b.watch(sfd);
     let motion = crate::sensors::Sensors::new(sensors_listener, sensors, sensor_layout, ep);
-    let mut pipes = crate::gfpipe::Hub::new(pipe_listener, gl_listener, clip_listener, motion, ep);
+    let mut pipes = crate::gfpipe::Hub::new(
+        pipe_listener,
+        gl_listener,
+        clip_listener,
+        motion,
+        ep,
+        dir.join("run"),
+    );
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
     pipes.sensors.trace = trace_binder;

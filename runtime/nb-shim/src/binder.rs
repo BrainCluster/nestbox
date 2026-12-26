@@ -247,6 +247,38 @@ fn recv(sock: i32, buf: &mut [u8], ctl: &mut Control) -> (isize, usize) {
     (n, nfds)
 }
 
+/// Receives an errno and, with it, a descriptor (close-on-exec), or -1.
+pub fn recv_descriptor(sock: i32) -> (i32, i32) {
+    let (mut buf, mut ctl): ([u8; 4], Control) = ([0; 4], [0; _]);
+    loop {
+        let (n, nfds) = recv(sock, &mut buf, &mut ctl);
+        if n == -(EINTR as isize) {
+            continue;
+        }
+        let errno = if n == 4 { i32::from_le_bytes(buf) } else { 0 };
+        return (errno, if nfds > 0 { ctl_fd(&ctl, 0) } else { -1 });
+    }
+}
+
+/// Waits until a proxy file that just arrived is filled (nb-supervisor's
+/// appfuse.rs): a regular file with the sticky bit, which the supervisor
+/// holds a lock on meanwhile.
+fn wait_filled(fd: i32) {
+    const PENDING: u32 = 0o101600;
+    const LOCK_SH: usize = 1;
+    const LOCK_UN: usize = 8;
+    let mut sb = [0u64; 32];
+    // SAFETY: valid buffer, large enough for either stat layout; st_mode is
+    // at byte 16 in both.
+    unsafe {
+        if sys!(NR_FSTAT, fd, sb.as_mut_ptr()) != 0 || sb[2] as u32 != PENDING {
+            return;
+        }
+        while sys!(nr::FLOCK, fd, LOCK_SH) == -(EINTR as isize) {}
+        sys!(nr::FLOCK, fd, LOCK_UN);
+    }
+}
+
 fn ctl_fd(ctl: &Control, i: usize) -> i32 {
     // SAFETY: `i` is below the count `recv` returned for this buffer.
     unsafe {
@@ -808,6 +840,10 @@ unsafe fn write_read(c: usize, sock: i32, mut req: Req, bwr: *mut u64, gfd: usiz
         {
             // SAFETY: inside the shadow mapping of the receive buffer.
             unsafe { ((shadow + off) as *mut i32).write_unaligned(fd) };
+            // Not in system_server, which only passes it on, under locks.
+            if req.euid != 1000 {
+                wait_filled(fd);
+            }
             if fix & FIX_CLOSE_ON_FREE != 0 {
                 remember_fda(c, read, fd);
             }

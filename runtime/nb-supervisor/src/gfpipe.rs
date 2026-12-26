@@ -35,11 +35,8 @@
 //!   once, then reports its heartbeat on the second pipe and waits for an
 //!   answer. On end of file Android 11 to 13's library reads again for
 //!   ever, a whole core.
-//! - `nestbox:fuse`: the shim's `/dev/fuse` (Android 11 and later).
-//!   MediaProvider serves the emulated storage on it, and vold and the
-//!   framework wait until it has answered the kernel's first request. It
-//!   gets that request and never another: the guest reaches `/data/media`
-//!   without it (`mount` in nb-shim's fs.rs).
+//! - `nestbox:fuse` and `nestbox:appfuse:<mount>/<file>:<flags>`: the
+//!   shim's `/dev/fuse` and the opens of AppFuse's files (`appfuse`).
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
@@ -48,7 +45,7 @@
 //! of file; `nb-run run --boot --trace-binder` logs every service asked for.
 
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 const MAX_NAME: usize = 256;
 
@@ -80,6 +77,7 @@ pub struct Hub {
     rc: RawFd,
     /// The last id given to a guest process (`GLProcessPipe`).
     puid: u64,
+    fuse: crate::appfuse::AppFuse,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
     pub trace: bool,
@@ -89,35 +87,12 @@ pub struct Hub {
 fn holds_open(service: &[u8]) -> bool {
     matches!(
         service,
-        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe" | FUSE
+        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe"
     )
 }
 
 const FUSE: &[u8] = b"nestbox:fuse";
-
-/// `FUSE_INIT`: `struct fuse_in_header`, then `struct fuse_init_in`.
-///
-/// Protocol 7.12, not the 7.31 Linux sends: from 7.14 on libfuse answers
-/// INIT by splicing the device into a non-blocking pipe (FUSE_CAP_SPLICE_READ,
-/// which MediaProvider asks for). A socketpair is not a FUSE device: once
-/// the INIT request is consumed, splice() returns EAGAIN instead of waiting
-/// for the next request, and libfuse ends the session right after INIT
-/// ("Ending fuse..."). With 7.12 that capability is not offered and libfuse
-/// waits in read() instead. The daemon then stays alive; it serves no
-/// requests, since the mount point leads to /data/media directly.
-fn fuse_init() -> Vec<u8> {
-    const FUSE_INIT: u32 = 26;
-    const LEN: u32 = 40 + 16;
-    let mut r = Vec::with_capacity(LEN as usize);
-    r.extend(LEN.to_le_bytes());
-    r.extend(FUSE_INIT.to_le_bytes());
-    r.extend(2u64.to_le_bytes()); // unique
-    r.extend([0; 8 + 4 * 4]); // node, uid, gid, pid, padding
-    for v in [7u32, 12, 128 << 10, 0] {
-        r.extend(v.to_le_bytes()); // major, minor, read-ahead, flags
-    }
-    r
-}
+const APPFUSE: &[u8] = b"nestbox:appfuse:";
 
 const BOOT_PROPERTIES: &[u8] = b"qemud:boot-properties";
 
@@ -126,10 +101,14 @@ const NO_MORE_PROPERTIES: &[u8] = b"0001\0";
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
 fn send_fd(sock: RawFd, fd: RawFd) -> bool {
-    let byte = [1u8];
+    send_with_fd(sock, &[1], Some(fd))
+}
+
+/// Sends `data`, with the descriptor `fd` if there is one.
+pub fn send_with_fd(sock: RawFd, data: &[u8], fd: Option<RawFd>) -> bool {
     let mut iov = libc::iovec {
-        iov_base: byte.as_ptr().cast_mut().cast(),
-        iov_len: 1,
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
     };
     let mut ctl = [0u64; 4];
     // SAFETY: msghdr is plain data; ctl has room for one descriptor and is
@@ -138,14 +117,16 @@ fn send_fd(sock: RawFd, fd: RawFd) -> bool {
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
-        msg.msg_control = ctl.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(4) as _;
-        let c = libc::CMSG_FIRSTHDR(&msg);
-        (*c).cmsg_level = libc::SOL_SOCKET;
-        (*c).cmsg_type = libc::SCM_RIGHTS;
-        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
-        libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
-        libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) == 1
+        if let Some(fd) = fd {
+            msg.msg_control = ctl.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+            libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
+        }
+        libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) == data.len() as isize
     }
 }
 
@@ -154,13 +135,15 @@ impl Hub {
     /// a listening `SOCK_SEQPACKET` socket for the renderer, or -1; `ep` the
     /// epoll descriptor of the supervisor's loop.
     /// `clip_listener`: the `run/clip` socket (`clip::Clip::new`);
-    /// `sensors`: the motion sensors, on the same epoll descriptor.
+    /// `sensors`: the motion sensors, on the same epoll descriptor; `dir`:
+    /// the container's `run` directory.
     pub fn new(
         listener: RawFd,
         gl_listener: RawFd,
         clip_listener: RawFd,
         sensors: crate::sensors::Sensors,
         ep: RawFd,
+        dir: std::path::PathBuf,
     ) -> Hub {
         let h = Hub {
             listener,
@@ -171,6 +154,7 @@ impl Hub {
             waiting: VecDeque::new(),
             rc: -1,
             puid: 0,
+            fuse: crate::appfuse::AppFuse::new(dir),
             clip: crate::clip::Clip::new(clip_listener, ep),
             sensors,
             trace: false,
@@ -368,6 +352,8 @@ impl Hub {
                             "color buffer reference"
                         } else if service == b"GLProcessPipe" {
                             "process id"
+                        } else if service == FUSE || service.starts_with(APPFUSE) {
+                            "FUSE"
                         } else if hold {
                             "held open"
                         } else {
@@ -387,6 +373,17 @@ impl Hub {
                     }
                     self.waiting.push_back(fd);
                     self.feed_renderer();
+                    break;
+                }
+                if service == FUSE || service.starts_with(APPFUSE) {
+                    self.conns.remove(&fd);
+                    self.unwatch(fd);
+                    // SAFETY: the hub's own descriptor, given away here.
+                    let conn = unsafe { OwnedFd::from_raw_fd(fd) };
+                    match service.strip_prefix(APPFUSE) {
+                        Some(f) => self.fuse.open_file(conn, &String::from_utf8_lossy(f)),
+                        None => self.fuse.open_device(conn),
+                    }
                     break;
                 }
                 if service == b"refcount" && self.gl_listener >= 0 {
@@ -411,7 +408,6 @@ impl Hub {
                 }
                 let greeting = match &service[..] {
                     BOOT_PROPERTIES => NO_MORE_PROPERTIES.to_vec(),
-                    FUSE => fuse_init(),
                     _ => Vec::new(),
                 };
                 if !greeting.is_empty() {
@@ -462,19 +458,5 @@ impl Hub {
             }
         }
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fuse_init_is_one_whole_request() {
-        let r = fuse_init();
-        assert_eq!(r.len(), 56);
-        let word = |i: usize| u32::from_le_bytes(r[i..i + 4].try_into().unwrap());
-        assert_eq!((word(0), word(4)), (56, 26));
-        assert_eq!((word(40), word(44), word(52)), (7, 12, 0));
     }
 }

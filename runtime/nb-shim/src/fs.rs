@@ -635,6 +635,13 @@ fn proc_entry(g: &[u8]) -> Option<(&[u8], &[u8])> {
     }
 }
 
+/// True for `/proc/1/ns/mnt`, also with the init's pid on the phone.
+fn is_init_mount_ns(g: &[u8]) -> bool {
+    let mut d = [0u8; 20];
+    matches!(proc_entry(g), Some((who, b"ns/mnt"))
+        if who == b"1" || who == fmt_dec(st().init_pid.max(1) as u64, &mut d))
+}
+
 fn is_loader(p: &[u8]) -> bool {
     !p.is_empty() && (p == st().loader64.as_bytes() || p == st().loader32.as_bytes())
 }
@@ -833,27 +840,11 @@ pub unsafe fn epoll_add(a: &[usize; 6]) -> isize {
     if r != err(EPERM) {
         return r;
     }
-    let mut d = [0u8; 20];
-    let digits = fmt_dec(a[2] as u64, &mut d);
-    let mut link = [0u8; 40];
-    let p = b"/proc/self/fd/";
-    link[..p.len()].copy_from_slice(p);
-    link[p.len()..p.len() + digits.len()].copy_from_slice(digits);
     let mut host = [0u8; PATH_MAX + 1];
-    // SAFETY: valid NUL-terminated path and output buffer.
-    let n = unsafe {
-        sys!(
-            nr::READLINKAT,
-            AT_FDCWD,
-            link.as_ptr(),
-            host.as_mut_ptr(),
-            host.len()
-        )
-    };
-    if n <= 0 {
+    let host = fd_path(a[2], &mut host);
+    if host.is_empty() {
         return r;
     }
-    let host = &host[..n as usize];
     let root = st().root.as_bytes();
     let in_root = host.starts_with(root) && host.get(root.len()).is_none_or(|&c| c == b'/');
     if host.starts_with(b"/memfd:") || (host.starts_with(b"/") && !in_root) {
@@ -1038,6 +1029,11 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     {
         return Ok(fd);
     }
+    // The phone refuses an app these; `setns` is accepted and ignored.
+    if matches!(proc_entry(g.bytes()), Some((_, b"ns/mnt"))) {
+        // SAFETY: valid path.
+        return Ok(unsafe { sys!(nr::OPENAT, AT_FDCWD, c"/dev/null".as_ptr(), flags, 0) });
+    }
     if let Some(c) = crate::binder::context_of_path(g.bytes()) {
         return Ok(crate::binder::open(c, flags));
     }
@@ -1056,7 +1052,17 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     // Emulated storage of Android 11 and later; the older ones' daemon uses
     // sdcardfs, and Android 4.4 and 5 have a storage of their own.
     if goldfish && g.bytes() == b"/dev/fuse" && st().profile & nb_abi::PROFILE_VOLD_STUB == 0 {
-        return Ok(crate::gfpipe::open_service(flags, b"pipe:nestbox:fuse\0"));
+        return Ok(crate::gfpipe::descriptor_from(
+            flags,
+            b"pipe:nestbox:fuse\0",
+        ));
+    }
+    // A file of AppFuse's, which vold opens for an app.
+    if let Some(file) = g.bytes().strip_prefix(APPFUSE)
+        && file.contains(&b'/')
+        && file.len() < 64
+    {
+        return Ok(open_appfuse(file, flags));
     }
     if goldfish && crate::gfas::is_device(g.bytes()) {
         return Ok(crate::gfas::open(flags));
@@ -1225,6 +1231,45 @@ pub unsafe fn fstatat(dirfd: i32, p: *const u8, buf: *mut u8, flags: u32) -> R {
     Ok(r)
 }
 
+/// The host path the kernel gives for descriptor `fd`; empty if none.
+fn fd_path(fd: usize, host: &mut [u8; PATH_MAX + 1]) -> &[u8] {
+    let mut d = [0u8; 20];
+    let digits = fmt_dec(fd as u64, &mut d);
+    let mut link = [0u8; 40];
+    let p = b"/proc/self/fd/";
+    link[..p.len()].copy_from_slice(p);
+    link[p.len()..p.len() + digits.len()].copy_from_slice(digits);
+    // SAFETY: valid NUL-terminated path and output buffer.
+    let n = unsafe {
+        sys!(
+            nr::READLINKAT,
+            AT_FDCWD,
+            link.as_ptr(),
+            host.as_mut_ptr(),
+            host.len()
+        )
+    };
+    &host[..n.max(0) as usize]
+}
+
+/// True if `fd`, a directory, is `/proc/<pid>` of a process that runs as the
+/// system. Android 9's vold mounts AppFuse only for that owner. Other
+/// processes' folders stay root's, as they always were here: vold looks for
+/// an app's to change its view of the storage, which the guest has not.
+fn is_system_proc(fd: i32) -> bool {
+    let mut host = [0u8; PATH_MAX + 1];
+    let Some(pid) = fd_path(fd as usize, &mut host).strip_prefix(b"/proc/") else {
+        return false;
+    };
+    if pid.is_empty() || pid.len() > 9 || !pid.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let pid = pid.iter().fold(0, |n, c| n * 10 + (c - b'0') as i32);
+    crate::net::peer_creds(pid).is_some_and(|c| c.euid == AID_SYSTEM)
+}
+
+const AID_SYSTEM: u32 = 1000;
+
 /// # Safety
 /// `buf` must be a writable `struct stat`.
 pub unsafe fn fstat(fd: i32, buf: *mut u8) -> R {
@@ -1246,6 +1291,15 @@ pub unsafe fn fstat(fd: i32, buf: *mut u8) -> R {
                 buf.add(ST_GID).cast::<u32>().write_unaligned(0);
             } else {
                 overlay_stat(buf, &Target::Fd(fd));
+                // Only /proc has directories of this mode without a size.
+                const ST_SIZE: usize = 48;
+                if mode.read_unaligned() == S_IFDIR | 0o555
+                    && buf.add(ST_SIZE).cast::<u64>().read_unaligned() == 0
+                    && is_system_proc(fd)
+                {
+                    buf.add(ST_UID).cast::<u32>().write_unaligned(AID_SYSTEM);
+                    buf.add(ST_GID).cast::<u32>().write_unaligned(AID_SYSTEM);
+                }
             }
         }
     }
@@ -1357,7 +1411,13 @@ pub unsafe fn readlinkat(dirfd: i32, p: *const u8, buf: *mut u8, size: usize) ->
         if raw[..n].ends_with(MOUNT_MARK) && may_be_mount_point(g.bytes()) {
             return Err(err(EINVAL)); // a mount point is a directory
         }
-        if raw[0] == b'/' {
+        if is_init_mount_ns(g.bytes()) {
+            // Everything runs in the app's mount namespace. Android 9's vold
+            // refuses AppFuse to a process that shares init's.
+            const ROOT_NS: &[u8] = b"mnt:[4026531840]";
+            out[..ROOT_NS.len()].copy_from_slice(ROOT_NS);
+            n = ROOT_NS.len();
+        } else if raw[0] == b'/' {
             // Absolute stored targets are host paths (SP3 section 5).
             n = path::to_guest(st(), &raw[..n], &mut out).map_err(err)?;
             if matches!(proc_entry(g.bytes()), Some((_, rest)) if rest.starts_with(b"fd/")) {
@@ -1948,6 +2008,51 @@ fn cover(dst: &HostPath) -> bool {
     false
 }
 
+/// Where vold mounts AppFuse (`StorageManager.openProxyFileDescriptor`).
+const APPFUSE: &[u8] = b"/mnt/appfuse/";
+
+/// Opens `<mount>/<file>` of AppFuse: the supervisor makes the file.
+fn open_appfuse(file: &[u8], flags: u32) -> isize {
+    let mut name = [0u8; 128];
+    let mut n = 0;
+    let mut digits = [0u8; 10];
+    let (mut at, mut v) = (digits.len(), flags);
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for part in [b"pipe:nestbox:appfuse:", file, b":", &digits[at..], b"\0"] {
+        name[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    crate::gfpipe::descriptor_from(flags, &name[..n])
+}
+
+/// Tells the supervisor which mount a `/dev/fuse` descriptor serves: `opts`
+/// are the mount's options, `fd=<n>,…`.
+fn name_appfuse(mount: &[u8], opts: &[u8]) {
+    let Some(rest) = opts.strip_prefix(b"fd=") else {
+        return;
+    };
+    let fd = rest
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .fold(0usize, |n, c| n.wrapping_mul(10) + (c - b'0') as usize);
+    const TAG: &[u8] = b"NBMOUNT:";
+    let mut msg = [0u8; 64];
+    let n = TAG.len() + mount.len();
+    if n <= msg.len() {
+        msg[..TAG.len()].copy_from_slice(TAG);
+        msg[TAG.len()..n].copy_from_slice(mount);
+        // SAFETY: valid buffer.
+        unsafe { sys!(nr::WRITE, fd, msg.as_ptr(), n) };
+    }
+}
+
 /// `mount`. Everything except directory binds, sdcardfs and the emulated
 /// storage's FUSE is accepted and ignored (SP2 section 6).
 ///
@@ -1976,6 +2081,12 @@ pub unsafe fn mount(a: &[usize; 6]) -> R {
         // MediaProvider serves from /data/media. The guest gets that
         // directory itself; MediaProvider's session stays idle
         // (nb-supervisor's gfpipe.rs).
+        if let Some(mount) = g.bytes().strip_prefix(APPFUSE)
+            && a[4] != 0
+        {
+            // SAFETY: the options, a guest string.
+            name_appfuse(mount, unsafe { guest_str(a[4] as *const u8)? });
+        }
         if !(emulated && g.bytes().starts_with(b"/mnt/user/")) {
             return Ok(0);
         }

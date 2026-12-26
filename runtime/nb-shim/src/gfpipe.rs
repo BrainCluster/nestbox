@@ -68,6 +68,33 @@ pub fn open_service(flags: u32, name: &[u8]) -> isize {
     fd
 }
 
+/// Asks the supervisor for a descriptor: `name` is a service that answers
+/// with an errno (0: none) and the descriptor (nb-supervisor's appfuse.rs).
+pub fn descriptor_from(flags: u32, name: &[u8]) -> isize {
+    let sock = open_service(O_CLOEXEC, name);
+    if sock < 0 {
+        return sock;
+    }
+    let (errno, fd) = crate::binder::recv_descriptor(sock as i32);
+    // SAFETY: closing the socket opened above; setting flags of our own new
+    // descriptor.
+    unsafe {
+        sys!(nr::CLOSE, sock);
+        if fd < 0 {
+            return -(if errno == 0 { EIO } else { errno } as isize);
+        }
+        if flags & O_CLOEXEC == 0 {
+            const F_SETFD: usize = 2;
+            sys!(nr::FCNTL64, fd, F_SETFD, 0);
+        }
+        if flags & O_NONBLOCK != 0 {
+            const F_SETFL: usize = 4;
+            sys!(nr::FCNTL64, fd, F_SETFL, O_NONBLOCK);
+        }
+    }
+    fd as isize
+}
+
 /// Connects the unix stream socket `fd` to the supervisor's pipe service;
 /// `-ENOENT` without one.
 pub fn connect(fd: isize) -> isize {

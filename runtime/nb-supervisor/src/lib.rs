@@ -2,6 +2,8 @@
 
 pub mod adhosts;
 #[cfg(target_os = "android")]
+pub mod appfuse;
+#[cfg(target_os = "android")]
 pub mod audio;
 pub mod bpfmaps;
 #[cfg(target_os = "android")]
