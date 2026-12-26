@@ -300,12 +300,11 @@ What makes the ROM Nestbox's own rather than the emulator's (2026-11-27):
 | Home screen | Launcher3's default layout: Browser, Gallery, all apps, Downloads, Settings in the hotseat; Calculator, Calendar, Clock, Music on the first page. No Phone or Messaging, no Camera | `overlay/packages/apps/Launcher3` |
 | Root for apps | `su` lets any user in when `ro.boot.nestbox.su` is 1 and is 06755 (fs_config); the shim applies the set-user-ID bit on exec (syscalls.md section 5). nb-run's `--su` (the virtual phone's **Root access for apps** setting, settings-logs.md) puts `androidboot.nestbox.su=1` on the kernel command line; without it nb-run hides `/system/xbin/su`, so apps that look for root do not find it. Root in the guest gives nothing on the phone | `guest/patches/system/su.py`, `nb-run` |
 | Boot animation | a nest box that fades in over three pulsing dots, 256x256 at 20 fps, drawn by a script at build time (no image files in the repository) | `bootanimation/make.py` |
-| Music starts (from 2026-12-26, not in a released ROM yet) | its service opened its preferences for every app, which Android 7 refuses | `guest/patches/packages_apps_Music/prefs7.py` |
+| Music starts (from 0.6.3) | its service opened its preferences for every app, which Android 7 refuses | `guest/patches/packages_apps_Music/prefs7.py` |
 
 Settings' Bluetooth screens crashed without an adapter on Android 5.1, 7.1,
 9, 12 and 13; `guest/patches/packages_apps_Settings/bluetooth.py` makes them
-check for one (2026-12-26, not in a released ROM yet; 11 does so
-itself).
+check for one (from 0.6.3; 11 does so itself).
 
 Result: 1,660 files instead of 1,689, the package 293 MiB instead of
 317 MiB. `nb.py guest boottime` (cold boot through the app, start to
