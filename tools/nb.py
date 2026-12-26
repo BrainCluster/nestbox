@@ -339,7 +339,9 @@ def build_angle() -> list[Path]:
         # still package them into an APK, but cannot build ANGLE themselves.
         if all(p.is_file() for p in cached):
             return cached
-        die("ANGLE's Android build needs Linux with depot_tools (gclient, gn, autoninja)")
+        print("nb: ANGLE libraries not built: ANGLE's Android build needs Linux with depot_tools; "
+              "the APK will use the phone's GL driver", file=sys.stderr)
+        return []
     for tool in ("gclient", "gn", "autoninja"):
         if not shutil.which(tool):
             die(f"{tool} not found: install depot_tools and add it to PATH")
