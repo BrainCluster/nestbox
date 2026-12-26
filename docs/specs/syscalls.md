@@ -428,7 +428,10 @@ first bytes name the service, as on the pipe.
 
 `nestbox:fuse` is Nestbox's own service: the shim's `/dev/fuse` for
 Android 11 and later (section 16.2). It sends one `FUSE_INIT` request and
-is then held open.
+is then held open. The request says protocol 7.12, not the kernel's 7.31:
+from 7.14 on libfuse reads with `splice` into a non-blocking pipe, which on
+newer phone kernels does not wait for a socket (`EAGAIN`; the F3's 4.19
+waits). libfuse then ended the session, and the volume became unmountable.
 
 ### 15.3 Other new traps and rules
 
@@ -516,6 +519,15 @@ first; and vold's binds of `/data/media/0/Android/{data,obb}` onto the
 same directories seen through the mount are ignored. MediaProvider
 therefore does not filter what an app sees by scoped storage, nor learns
 of files that apps write by path.
+
+When MediaProvider dies, the framework unmounts the volume and mounts it
+again. vold removes the mount point in between, and apps then make
+`/storage/emulated/0` and its folders themselves, which on a phone only
+root could. The mount found a directory that was not empty and did
+nothing, and until 2026-12-26 `/sdcard` was then that plain directory: the
+user's files were out of sight, and what apps saved was gone at the next
+boot. A real mount hides what is below it, so the shim moves such a
+directory aside (`emulated.nb-hidden-00`; `/mnt` is emptied at boot).
 
 `nb-run --boot` empties `/mnt` and `/storage` (tmpfs on a real device),
 which also removes the mount points of the previous run.

@@ -1925,6 +1925,29 @@ fn same_file(a: &HostPath, b: &HostPath) -> bool {
     }
 }
 
+/// Moves a directory that a mount hides out of the way, to the first free
+/// `<dir>.nb-hidden-<n>`.
+fn cover(dst: &HostPath) -> bool {
+    const TAG: &[u8] = b".nb-hidden-";
+    if dst.len + TAG.len() + 3 >= HP_CAP {
+        return false;
+    }
+    let mut to = HostPath::new();
+    to.buf[..dst.len].copy_from_slice(dst.bytes());
+    to.buf[dst.len..dst.len + TAG.len()].copy_from_slice(TAG);
+    to.len = dst.len + TAG.len() + 2;
+    for n in 0..100u8 {
+        to.buf[to.len - 2] = b'0' + n / 10;
+        to.buf[to.len - 1] = b'0' + n % 10;
+        // An empty directory of that name is replaced, a full one is not.
+        // SAFETY: valid host paths.
+        if unsafe { sys!(nr::RENAMEAT, AT_FDCWD, dst.ptr(), AT_FDCWD, to.ptr()) } == 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// `mount`. Everything except directory binds, sdcardfs and the emulated
 /// storage's FUSE is accepted and ignored (SP2 section 6).
 ///
@@ -1977,9 +2000,15 @@ pub unsafe fn mount(a: &[usize; 6]) -> R {
         unsafe { sys!(nr::UNLINKAT, AT_FDCWD, user.ptr(), AT_REMOVEDIR) };
     }
     // Only an empty directory can become a mount point here; a bind onto
-    // anything else stays a no-op.
+    // anything else stays a no-op. The emulated storage must not: vold
+    // removes its mount point while MediaProvider is restarted, and apps
+    // then make /storage/emulated/0 and folders in it, which on a phone only
+    // root could. The mount would hide them, so they are moved aside (nb-run
+    // empties /mnt at every boot).
     // SAFETY: valid host path.
-    if unsafe { sys!(nr::UNLINKAT, AT_FDCWD, dst.ptr(), AT_REMOVEDIR) } != 0 {
+    if unsafe { sys!(nr::UNLINKAT, AT_FDCWD, dst.ptr(), AT_REMOVEDIR) } != 0
+        && !(emulated && cover(&dst))
+    {
         return Ok(0);
     }
     let mut target = HostPath::new();
