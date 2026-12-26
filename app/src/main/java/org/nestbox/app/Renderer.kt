@@ -108,15 +108,18 @@ object Renderer {
     // Probe the phone's driver only once per slot, before loading the renderer.
     private val identity by lazy {
         try {
-            gpuIdentity()
+            probeGpuIdentity()
         } catch (e: RuntimeException) {
             Log.w(TAG, "could not identify the GPU", e)
             ""
         }
     }
 
+    /** The phone's GL vendor and renderer, cached after the first probe. */
+    fun gpuIdentity(): String = identity
+
     /** GL vendor and renderer in a throw-away context. An unknown GPU keeps its own driver. */
-    private fun gpuIdentity(): String {
+    private fun probeGpuIdentity(): String {
         val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         if (d == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(d, null, 0, null, 0)) return ""
         var c = EGL14.EGL_NO_CONTEXT
@@ -150,7 +153,7 @@ object Renderer {
     }
 
     /** Match the GPU, not the maker of the SoC. */
-    internal fun isMali(gl: String = identity): Boolean = gl.contains("Mali", ignoreCase = true)
+    fun isMali(gl: String = gpuIdentity()): Boolean = gl.contains("Mali", ignoreCase = true)
 
     /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
     fun fits(cpu: Boolean, angle: Boolean = false): Boolean =
