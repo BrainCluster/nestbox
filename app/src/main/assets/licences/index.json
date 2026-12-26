@@ -37,6 +37,142 @@
    ]
   },
   {
+   "name": "ANGLE",
+   "version": "1166eec4c0b1",
+   "licence": "BSD-3-Clause",
+   "origin": "C++, OpenGL ES and EGL on Vulkan (renderer)",
+   "texts": [
+    "37126a0eda0b.txt"
+   ]
+  },
+  {
+   "name": "abseil-cpp (in ANGLE)",
+   "version": "cc230bcfdbc1",
+   "licence": "Apache-2.0",
+   "origin": "C++, ANGLE's Vulkan backend",
+   "texts": [
+    "77ca6ddbb42e.txt"
+   ]
+  },
+  {
+   "name": "SPIRV-Tools (in ANGLE)",
+   "version": "ada1771a9f7a",
+   "licence": "Apache-2.0",
+   "origin": "C++, ANGLE's shader compiler",
+   "texts": [
+    "2b8b815229aa.txt"
+   ]
+  },
+  {
+   "name": "SPIRV-Headers (in ANGLE)",
+   "version": "0e710677989b",
+   "licence": "MIT / Apache-2.0",
+   "origin": "C++, ANGLE's shader compiler",
+   "texts": [
+    "438253baaf6f.txt",
+    "2b8b815229aa.txt"
+   ]
+  },
+  {
+   "name": "Vulkan-Headers (in ANGLE)",
+   "version": "78c359741d85",
+   "licence": "Apache-2.0",
+   "origin": "C++, ANGLE's Vulkan backend",
+   "texts": [
+    "2b8b815229aa.txt"
+   ]
+  },
+  {
+   "name": "libc++ (in ANGLE)",
+   "version": "4f05e20cbe1d",
+   "licence": "Apache-2.0 WITH LLVM-exception",
+   "origin": "C++, ANGLE's C++ standard library",
+   "texts": [
+    "7b75a5471af8.txt"
+   ]
+  },
+  {
+   "name": "libc++abi (in ANGLE)",
+   "version": "94c5d7a8edc0",
+   "licence": "Apache-2.0 WITH LLVM-exception",
+   "origin": "C++, ANGLE's C++ standard library",
+   "texts": [
+    "11156021d878.txt"
+   ]
+  },
+  {
+   "name": "libunwind (in ANGLE)",
+   "version": "e2e6f2a67e94",
+   "licence": "Apache-2.0 WITH LLVM-exception",
+   "origin": "C++, ANGLE's unwinder",
+   "texts": [
+    "d79062af10a3.txt"
+   ]
+  },
+  {
+   "name": "zlib (in ANGLE)",
+   "version": "788cb3c270e8",
+   "licence": "Zlib",
+   "origin": "C++, ANGLE's Vulkan backend",
+   "texts": [
+    "0d61b31499ef.txt"
+   ]
+  },
+  {
+   "name": "cpu_features (in ANGLE)",
+   "version": "936b9ab5515d",
+   "licence": "Apache-2.0",
+   "origin": "C++, ANGLE's Vulkan backend",
+   "texts": [
+    "05c9c329f6de.txt"
+   ]
+  },
+  {
+   "name": "VulkanMemoryAllocator (in ANGLE)",
+   "version": "56300b29fbfc",
+   "licence": "MIT",
+   "origin": "C++, ANGLE's Vulkan backend",
+   "texts": [
+    "3239ac591d8a.txt"
+   ]
+  },
+  {
+   "name": "volk (in ANGLE)",
+   "version": "1ee0b6642ecb",
+   "licence": "MIT",
+   "origin": "C++, ANGLE's Vulkan loader",
+   "texts": [
+    "f12c9d338be9.txt"
+   ]
+  },
+  {
+   "name": "xxHash (in ANGLE)",
+   "version": "0.8.2",
+   "licence": "BSD-2-Clause",
+   "origin": "C++, ANGLE's common library",
+   "texts": [
+    "390f8904578d.txt"
+   ]
+  },
+  {
+   "name": "Granite etc_decoder (in ANGLE)",
+   "version": "cbc9cc966d2b",
+   "licence": "MIT",
+   "origin": "C++, ANGLE's Vulkan shaders",
+   "texts": [
+    "7cbf6ce25dc8.txt"
+   ]
+  },
+  {
+   "name": "FidelityFX SPD (in ANGLE)",
+   "version": "1.0",
+   "licence": "MIT",
+   "origin": "C++, ANGLE's Vulkan shaders",
+   "texts": [
+    "18f2c8a1b686.txt"
+   ]
+  },
+  {
    "name": "Dynarmic",
    "version": "dee4fc9afe16",
    "licence": "0BSD",

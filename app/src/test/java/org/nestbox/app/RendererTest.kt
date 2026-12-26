@@ -1,12 +1,15 @@
 package org.nestbox.app
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RendererTest {
-    private fun fits(cpu: Boolean, started: Boolean = true, onCpu: Boolean = false, gpuFailed: Boolean = false) =
-        Renderer.fits(cpu, started, onCpu, gpuFailed)
+    private fun fits(
+        cpu: Boolean, angle: Boolean = false, started: Boolean = true,
+        onCpu: Boolean = false, onAngle: Boolean = false, gpuFailed: Boolean = false, angleFailed: Boolean = false,
+    ) = Renderer.fits(cpu, angle, started, onCpu, onAngle, gpuFailed, angleFailed)
 
     @Test
     fun aProcessKeepsItsRenderer() {
@@ -19,5 +22,45 @@ class RendererTest {
         assertFalse(fits(cpu = true, onCpu = false))
         // A phone whose GPU cannot run it: no other slot would do better.
         assertTrue(fits(cpu = false, onCpu = true, gpuFailed = true))
+    }
+
+    @Test
+    fun identifiesMaliByTheGlStrings() {
+        assertTrue(Renderer.isMali("ARM Mali-G720-Immortalis MC12"))
+        assertTrue(Renderer.isMali("ARM mali-g78"))
+        assertFalse(Renderer.isMali("Qualcomm Adreno (TM) 650"))
+        assertFalse(Renderer.isMali("ARM"))
+        assertFalse(Renderer.isMali(""))
+    }
+
+    @Test
+    fun aProcessKeepsItsDriver() {
+        // Started on ANGLE and asked for ANGLE: stays.
+        assertTrue(fits(cpu = false, angle = true, onAngle = true))
+        // Started on the phone's GL driver and asked for it: stays.
+        assertTrue(fits(cpu = false, angle = false, onAngle = false))
+        // The ANGLE setting was changed since this process's first start.
+        assertFalse(fits(cpu = false, angle = false, onAngle = true))
+        assertFalse(fits(cpu = false, angle = true, onAngle = false))
+        // The GPU failed entirely: no other slot would do better, whatever
+        // the ANGLE setting says.
+        assertTrue(fits(cpu = false, angle = true, onCpu = true, gpuFailed = true))
+        assertTrue(fits(cpu = false, angle = false, onCpu = true, gpuFailed = true))
+        // A renderer on the CPU, asked for the CPU: stays, whatever the ANGLE setting.
+        assertTrue(fits(cpu = true, angle = true, onCpu = true, onAngle = false))
+        // ANGLE was asked for but could not be used: the phone's driver runs
+        // instead, and the next start must accept that instead of waiting for
+        // another slot (no process can use ANGLE here).
+        assertTrue(fits(cpu = false, angle = true, onAngle = false, angleFailed = true))
+    }
+
+    @Test
+    fun angleLibrariesAreLookedForInTheAppsDirFirst() {
+        val dirs = Renderer.angleDirs("/data/app/x/lib/arm64")
+        assertEquals("/data/app/x/lib/arm64", dirs.first())
+        assertEquals(listOf("/data/app/x/lib/arm64", "/system/lib64", "/system_ext/lib64",
+            "/product/lib64", "/vendor/lib64", "/odm/lib64"), dirs)
+        // An empty library directory (a unit test, not a phone) is skipped.
+        assertFalse(Renderer.angleDirs("").contains(""))
     }
 }

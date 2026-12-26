@@ -209,6 +209,8 @@ def build_runtime() -> None:
         # libGLESv1_CM_swiftshader.so; CMake names it libGLES_CM_swiftshader.so.
         name = lib.name.removesuffix(".stripped").replace("libGLES_CM_", "libGLESv1_CM_")
         shutil.copyfile(lib, JNILIBS / name)
+    for lib in build_angle():
+        shutil.copyfile(lib, JNILIBS / lib.name)
     print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
 
 
@@ -306,6 +308,103 @@ def build_swiftshader() -> list[Path]:
         stripped = out / f"{name}.stripped"
         run([str(strip), "-o", str(stripped), str(out / name)], cwd=ROOT)
         libs.append(stripped)
+    return libs
+
+
+# ANGLE (docs/specs/display-input.md 9.1, renderer/README.md): on a Mali GPU
+# with an Android 12+ guest the renderer draws through ANGLE on Vulkan
+# instead of the phone's OpenGL ES driver, which draws the guest's layers
+# wrongly there. Built from a pinned ANGLE revision; ANGLE's Android build
+# needs depot_tools (gclient, gn, autoninja) and so Linux.
+ANGLE_URL = "https://chromium.googlesource.com/angle/angle.git"
+ANGLE_COMMIT = "1166eec4c0b125e9e945196acfc549983ef72b18"
+ANGLE_LIBS = ("libEGL_angle.so", "libGLESv2_angle.so", "libGLESv1_CM_angle.so")
+ANGLE_GN_ARGS = ('target_os="android" target_cpu="arm64" is_component_build=false '
+                 'is_debug=false angle_enable_vulkan=true')
+
+
+def angle_stamp() -> str:
+    """What the libraries in build/angle-arm64 were built from: the commit
+    and the GN arguments. A cached build with another stamp is not used."""
+    return f"{ANGLE_COMMIT}\n{ANGLE_GN_ARGS}\n"
+
+
+def angle_cache_key() -> str:
+    """The CI cache key for build/angle-arm64: from angle_stamp(), hashed
+    because a cache key cannot hold the GN arguments' quotes and spaces."""
+    return "angle-" + hashlib.sha256(angle_stamp().encode()).hexdigest()[:24]
+
+
+def build_angle() -> list[Path]:
+    """ANGLE's EGL and OpenGL ES libraries for arm64, built from the pinned
+    ANGLE commit and its DEPS on Vulkan, stripped. `fetch angle` puts the
+    source in build/ext/angle, then gclient sync gets the revision's
+    dependencies and GN/Ninja build libEGL, libGLESv2 and libGLESv1_CM
+    (output names lib*_angle.so on Android). Needs Linux and depot_tools;
+    the first build takes a while, later ones are incremental."""
+    src = ROOT / "build" / "ext" / "angle"
+    out = src / "out" / "Android"
+    final = ROOT / "build" / "angle-arm64"
+    cached = [final / name for name in ANGLE_LIBS]
+    stamp = final / "stamp"
+    if all(p.is_file() for p in cached) and stamp.is_file() and stamp.read_text(encoding="utf-8") == angle_stamp():
+        return cached
+    if sys.platform != "linux":
+        # A Linux build leaves the stripped libraries here; other hosts can
+        # still package them into an APK, but cannot build ANGLE themselves.
+        if all(p.is_file() for p in cached):
+            print("nb: ANGLE libraries in build/angle-arm64 were built from another ANGLE commit or GN "
+                  "arguments; rebuild them on Linux. The APK will use the phone's GL driver",
+                  file=sys.stderr)
+            return []
+        print("nb: ANGLE libraries not built: ANGLE's Android build needs Linux with depot_tools; "
+              "the APK will use the phone's GL driver", file=sys.stderr)
+        return []
+    for tool in ("gclient", "gn", "autoninja"):
+        if not shutil.which(tool):
+            die(f"{tool} not found: install depot_tools and add it to PATH")
+    if not (src / ".gclient").exists():
+        src.mkdir(parents=True, exist_ok=True)
+        run(["fetch", "angle"], cwd=src)
+        with open(src / ".gclient", "a", encoding="utf-8") as f:
+            f.write("target_os = ['android']\n")
+    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    # The checkout is checked at every build, not only when build.ninja is
+    # missing: changing ANGLE_COMMIT must not build the old revision.
+    synced = False
+    if head != ANGLE_COMMIT:
+        # A previous source checkout may itself be shallow. Fetch the target
+        # before checkout so changing ANGLE_COMMIT works without deleting it.
+        run(["git", "-C", str(src), "fetch", "--depth", "1", "origin", ANGLE_COMMIT], cwd=ROOT)
+        run(["git", "-C", str(src), "-c", "advice.detachedHead=false", "checkout", "-q", "-f", ANGLE_COMMIT],
+            cwd=ROOT)
+        run(["gclient", "sync", "-D", "--no-history", "--shallow"], cwd=src)
+        synced = True
+    elif not (out / "build.ninja").exists():
+        run(["gclient", "sync", "-D", "--no-history", "--shallow"], cwd=src)
+        synced = True
+    # gn gen remembers nothing about the arguments in build.ninja, so keep
+    # what the directory was generated with: another ANGLE_GN_ARGS runs
+    # gn gen again (Ninja then rebuilds what changed).
+    args = out / "nb-args.txt"
+    if (synced or not (out / "build.ninja").exists() or not args.is_file()
+            or args.read_text(encoding="utf-8") != ANGLE_GN_ARGS + "\n"):
+        run(["gn", "gen", str(out), f"--args={ANGLE_GN_ARGS}"], cwd=src)
+        out.mkdir(parents=True, exist_ok=True)
+        args.write_text(ANGLE_GN_ARGS + "\n", encoding="utf-8")
+    run(["autoninja", "-C", str(out), "libEGL", "libGLESv2", "libGLESv1_CM"], cwd=src)
+    strip = next(iter(sorted((src / "third_party" / "android_toolchain" / "ndk").rglob("llvm-strip"))), None)
+    final.mkdir(parents=True, exist_ok=True)
+    libs = []
+    for name in ANGLE_LIBS:
+        dst = final / name
+        if strip:
+            run([str(strip), "--strip-unneeded", "-o", str(dst), str(out / name)], cwd=ROOT)
+        else:
+            shutil.copyfile(out / name, dst)
+        libs.append(dst)
+    stamp.write_text(angle_stamp(), encoding="utf-8")
     return libs
 
 
@@ -2566,6 +2665,48 @@ def cmd_licences(_args) -> int:
         "licence": "Apache-2.0 WITH LLVM-exception", "origin": "C++, SwiftShader's JIT",
         "texts": [add_text(extra / "LLVM-10.0.LICENSE.TXT")],
     }]
+    # ANGLE (renderer/README.md) and the third-party code compiled into its
+    # three libraries. The texts are from ANGLE's pinned revision and its
+    # DEPS' revisions (the Android build compiles abseil-cpp, SPIRV-Tools and
+    # SPIRV-Headers, libc++, libc++abi, libunwind, zlib, cpu_features,
+    # VulkanMemoryAllocator, volk, xxHash, and embeds the Granite etc_decoder
+    # and FidelityFX SPD shaders). They are kept in tools/licences because the
+    # source checkout is git-ignored.
+    for name, version, licence, origin, text in [
+        ("ANGLE", ANGLE_COMMIT[:12], "BSD-3-Clause",
+         "C++, OpenGL ES and EGL on Vulkan (renderer)", "ANGLE.LICENSE"),
+        ("abseil-cpp (in ANGLE)", "cc230bcfdbc1", "Apache-2.0",
+         "C++, ANGLE's Vulkan backend", "ANGLE-abseil-cpp.LICENSE"),
+        ("SPIRV-Tools (in ANGLE)", "ada1771a9f7a", "Apache-2.0",
+         "C++, ANGLE's shader compiler", "ANGLE-SPIRV-Tools.LICENSE"),
+        ("SPIRV-Headers (in ANGLE)", "0e710677989b", "MIT / Apache-2.0",
+         "C++, ANGLE's shader compiler", ("ANGLE-SPIRV-Headers.LICENSE", "ANGLE-SPIRV-Headers-Apache.LICENSE")),
+        ("Vulkan-Headers (in ANGLE)", "78c359741d85", "Apache-2.0",
+         "C++, ANGLE's Vulkan backend", "ANGLE-Vulkan-Headers.LICENSE"),
+        ("libc++ (in ANGLE)", "4f05e20cbe1d", "Apache-2.0 WITH LLVM-exception",
+         "C++, ANGLE's C++ standard library", "ANGLE-libcxx.LICENSE"),
+        ("libc++abi (in ANGLE)", "94c5d7a8edc0", "Apache-2.0 WITH LLVM-exception",
+         "C++, ANGLE's C++ standard library", "ANGLE-libcxxabi.LICENSE"),
+        ("libunwind (in ANGLE)", "e2e6f2a67e94", "Apache-2.0 WITH LLVM-exception",
+         "C++, ANGLE's unwinder", "ANGLE-libunwind.LICENSE"),
+        ("zlib (in ANGLE)", "788cb3c270e8", "Zlib",
+         "C++, ANGLE's Vulkan backend", "ANGLE-zlib.LICENSE"),
+        ("cpu_features (in ANGLE)", "936b9ab5515d", "Apache-2.0",
+         "C++, ANGLE's Vulkan backend", "ANGLE-cpu_features.LICENSE"),
+        ("VulkanMemoryAllocator (in ANGLE)", "56300b29fbfc", "MIT",
+         "C++, ANGLE's Vulkan backend", "ANGLE-VulkanMemoryAllocator.LICENSE"),
+        ("volk (in ANGLE)", "1ee0b6642ecb", "MIT",
+         "C++, ANGLE's Vulkan loader", "ANGLE-volk.LICENSE"),
+        ("xxHash (in ANGLE)", "0.8.2", "BSD-2-Clause",
+         "C++, ANGLE's common library", "ANGLE-xxHash.LICENSE"),
+        ("Granite etc_decoder (in ANGLE)", "cbc9cc966d2b", "MIT",
+         "C++, ANGLE's Vulkan shaders", "ANGLE-etc_decoder.LICENSE"),
+        ("FidelityFX SPD (in ANGLE)", "1.0", "MIT",
+         "C++, ANGLE's Vulkan shaders", "ANGLE-ffx_spd.LICENSE"),
+    ]:
+        components.append({"name": name, "version": version, "licence": licence, "origin": origin,
+                           "texts": [add_text(extra / t) for t in
+                                     (text if isinstance(text, tuple) else (text,))]})
     # nb-a32's translator (card Y0) and what it compiles in: its libraries
     # (fmt, mcl) and header-only ones (oaknut, robin-map, Boost).
     tp = A32_DIR / "third_party"

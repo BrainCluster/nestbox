@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+      DEPOT_TOOLS_UPDATE: '0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +41,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-disabled: true
+      # ANGLE (renderer/README.md) is built from source; its Android build
+      # needs Chromium's toolchain: gclient, gn and autoninja. depot_tools is
+      # pinned to a commit like every other build tool, and does not update
+      # itself. No cache: a release builds ANGLE from source.
+      - name: Install depot_tools
+        run: |
+          git init "$HOME/depot_tools"
+          git -C "$HOME/depot_tools" remote add origin https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          git -C "$HOME/depot_tools" fetch --depth 1 origin f16280dcfa3b87960a46ddd57f019f0f6a66c683
+          git -C "$HOME/depot_tools" checkout -q FETCH_HEAD
+          DEPOT_TOOLS_UPDATE=0 "$HOME/depot_tools/ensure_bootstrap"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
       - name: Build the unsigned APK
         run: python3 tools/nb.py release build "${TAG#v}"
       - uses: actions/upload-artifact@v4

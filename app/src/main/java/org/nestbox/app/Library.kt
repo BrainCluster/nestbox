@@ -194,6 +194,14 @@ object Library {
          * always translate.
          */
         val translate32: Boolean = false,
+        /**
+         * On a Mali GPU, Android 12 and later: draw through ANGLE (on Vulkan)
+         * instead of the phone's OpenGL ES driver, which draws the guest's
+         * layers wrongly there. Off: the phone's own driver, as before. A
+         * phone without ANGLE, or where ANGLE cannot be loaded, uses its own
+         * driver either way.
+         */
+        val angle: Boolean = true,
     )
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
@@ -255,6 +263,7 @@ object Library {
             rootForApps = s.optBoolean("su", false),
             blockAds = s.optBoolean("blockAds", true),
             translate32 = s.optBoolean("translate32", false),
+            angle = s.optBoolean("angle", true),
         )
     }
 
@@ -290,7 +299,8 @@ object Library {
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
                 .put("microphone", settings.microphone).put("sensors", settings.sensors)
                 .put("su", settings.rootForApps)
-                .put("blockAds", settings.blockAds).put("translate32", settings.translate32),
+                .put("blockAds", settings.blockAds).put("translate32", settings.translate32)
+                .put("angle", settings.angle),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

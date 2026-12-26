@@ -60,4 +60,19 @@ class LibraryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun angleIsOnForOldContainersAndCanBeDisabledPerPhone() {
+        val dir = Files.createTempDirectory("nb-lib-angle").toFile()
+        try {
+            val old = dir.resolve("old").apply { mkdir() }
+            old.resolve("container.json").writeText("""{"settings":{"gpu":true}}""")
+            val work = dir.resolve("work").apply { mkdir() }
+            Library.updateContainer(work, "Work", Library.Settings(angle = false), Library.Screen.DEFAULT)
+            assertEquals(false, Library.settings(work).angle)
+            assertTrue(Library.settings(old).angle)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
