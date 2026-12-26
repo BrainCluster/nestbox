@@ -236,10 +236,20 @@ fun HomeScreen(
             }
         },
     ) { padding ->
-        val content = Modifier.fillMaxSize().padding(padding)
-        when (tab) {
-            HomeTab.PHONES -> PhonesTab(state, actions, content, preview, lastScreen, stats, onGetSystem = { tab = HomeTab.SYSTEMS })
-            HomeTab.SYSTEMS -> SystemsTab(state, actions, content)
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            // Above the lists, not in them: an item added above the first
+            // one shown stays out of sight.
+            val j = state.job
+            if (j.state == VmJobs.RUNNING ||
+                (j.state in listOf(VmJobs.DONE, VmJobs.FAILED) && !state.jobDismissed && j.message != null)
+            ) {
+                Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).testTag("job")) { JobBanner(state, actions) }
+            }
+            val content = Modifier.fillMaxWidth().weight(1f)
+            when (tab) {
+                HomeTab.PHONES -> PhonesTab(state, actions, content, preview, lastScreen, stats, onGetSystem = { tab = HomeTab.SYSTEMS })
+                HomeTab.SYSTEMS -> SystemsTab(state, actions, content)
+            }
         }
     }
 
@@ -295,7 +305,7 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit)
     }
 }
 
-/** What both tabs show first: a phone-check problem, the running job. */
+/** What both tabs' lists show first: a phone-check problem. */
 private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
     state.checkProblem?.let { problem ->
         item(key = "check-problem") {
@@ -318,12 +328,9 @@ private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
             }
         }
     }
-    val j = state.job
-    if (j.state == VmJobs.RUNNING || (j.state in listOf(VmJobs.DONE, VmJobs.FAILED) && !state.jobDismissed && j.message != null)) {
-        item(key = "job") { JobBanner(state, actions) }
-    }
 }
 
+/** The running job, or how the last one ended. */
 @Composable
 private fun JobBanner(state: HomeState, actions: HomeActions) {
     val j = state.job

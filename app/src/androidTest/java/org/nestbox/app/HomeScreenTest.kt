@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -312,6 +313,11 @@ class HomeScreenTest {
         // It is shown while it downloads, and gone once the later build is in.
         state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.RUNNING, done = 50, total = 100))
         rule.onNodeWithText("Updating…").assertExists()
+        // The progress is in sight wherever the list is.
+        rule.onNodeWithText("50 %").assertIsDisplayed()
+        scrollTo("Import ROM…")
+        rule.onNodeWithText("50 %").assertIsDisplayed()
+        scrollTo("Check for updates")
         state = state.copy(job = VmClient.Job(), roms = listOf(old.copy(buildVersion = "2026.12.01"), current))
         rule.onNodeWithTag("update-rom-${old.id}").assertDoesNotExist()
         rule.onNodeWithText("No updates found on", substring = true).assertExists()
@@ -355,8 +361,7 @@ class HomeScreenTest {
         rule.onNodeWithText("Import ROM…").assertIsNotEnabled()
         // Its end is shown until read.
         state = state.copy(job = VmClient.Job(VmJobs.IMPORT_ROM, VmJobs.DONE, message = "Imported Custom build."))
-        scrollTo("Imported Custom build.")
-        rule.onNodeWithText("Imported Custom build.").assertExists()
+        rule.onNodeWithText("Imported Custom build.").assertIsDisplayed()
         rule.onNodeWithText("OK").performClick()
         assertEquals(listOf("confirmUnsigned", "dismissJob"), calls)
     }
