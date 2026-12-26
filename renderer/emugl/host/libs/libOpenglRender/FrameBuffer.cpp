@@ -26,6 +26,7 @@
 
 #include "emugl/common/logging.h"
 
+#include <algorithm>
 #include <stdio.h>
 
 namespace {
@@ -155,6 +156,10 @@ static char* getGLES1ExtensionString(EGLDisplay p_dpy)
 void FrameBuffer::finalize(){
     m_colorbuffers.clear();
     m_processRefs.clear();
+    for (ClientImageMap::iterator i = m_clientImages.begin(); i != m_clientImages.end(); ++i) {
+        s_egl.eglDestroyImageKHR(m_eglDisplay, i->second.image);
+    }
+    m_clientImages.clear();
     if (m_useSubWindow) {
         removeSubWindow();
     }
@@ -639,7 +644,8 @@ HandleType FrameBuffer::genHandle()
         id = ++s_nextHandle;
     } while( id == 0 ||
              m_contexts.find(id) != m_contexts.end() ||
-             m_windows.find(id) != m_windows.end() );
+             m_windows.find(id) != m_windows.end() ||
+             m_clientImages.find(id) != m_clientImages.end() );
 
     return id;
 }
@@ -895,6 +901,14 @@ int FrameBuffer::releaseProcess(int pid, int* freed)
             }
         }
     }
+    for (ClientImageMap::iterator i = m_clientImages.begin(); i != m_clientImages.end();) {
+        if (i->second.pid == pid) {
+            s_egl.eglDestroyImageKHR(m_eglDisplay, i->second.image);
+            m_clientImages.erase(i++);
+        } else {
+            ++i;
+        }
+    }
     if (freed) *freed = gone;
     return dropped;
 }
@@ -905,6 +919,11 @@ std::vector<int> FrameBuffer::processesWithReferences()
     std::vector<int> pids;
     for (ProcessRefMap::iterator p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
         pids.push_back(p->first);
+    }
+    for (ClientImageMap::iterator i = m_clientImages.begin(); i != m_clientImages.end(); ++i) {
+        if (std::find(pids.begin(), pids.end(), i->second.pid) == pids.end()) {
+            pids.push_back(i->second.pid);
+        }
     }
     return pids;
 }
@@ -1109,13 +1128,14 @@ bool FrameBuffer::bindContext(HandleType p_context,
 
 HandleType FrameBuffer::createClientImage(HandleType context, EGLenum target, GLuint buffer)
 {
+    emugl::Mutex::AutoLock mutex(m_lock);
     RenderContextPtr ctx(NULL);
 
     if (context) {
         RenderContextMap::iterator r( m_contexts.find(context) );
         if (r == m_contexts.end()) {
             // bad context handle
-            return false;
+            return 0;
         }
 
         ctx = (*r).second;
@@ -1124,15 +1144,38 @@ HandleType FrameBuffer::createClientImage(HandleType context, EGLenum target, GL
     EGLContext eglContext = ctx ? ctx->getEGLContext() : EGL_NO_CONTEXT;
     EGLImageKHR image = s_egl.eglCreateImageKHR(
                             m_eglDisplay, eglContext, target,
-                            reinterpret_cast<EGLClientBuffer>(buffer), NULL);
+                            reinterpret_cast<EGLClientBuffer>(static_cast<uintptr_t>(buffer)), NULL);
+    if (image == EGL_NO_IMAGE_KHR) {
+        fprintf(stderr, "createClientImage: target 0x%x failed: 0x%x\n", target, s_egl.eglGetError());
+        return 0;
+    }
 
-    return (HandleType)reinterpret_cast<uintptr_t>(image);
+    RenderThreadInfo *tinfo = RenderThreadInfo::get();
+    HandleType handle = genHandle();
+    m_clientImages[handle] = { image, tinfo ? tinfo->m_pid : 0 };
+    return handle;
 }
 
-EGLBoolean FrameBuffer::destroyClientImage(HandleType image)
+EGLImageKHR FrameBuffer::clientImage(HandleType handle)
 {
-    return s_egl.eglDestroyImageKHR(m_eglDisplay,
-                                    reinterpret_cast<EGLImageKHR>(image));
+    emugl::Mutex::AutoLock mutex(m_lock);
+    RenderThreadInfo *tinfo = RenderThreadInfo::get();
+    ClientImageMap::iterator i = m_clientImages.find(handle);
+    if (i == m_clientImages.end() || i->second.pid != (tinfo ? tinfo->m_pid : 0)) {
+        return EGL_NO_IMAGE_KHR;
+    }
+    return i->second.image;
+}
+
+EGLBoolean FrameBuffer::destroyClientImage(HandleType handle)
+{
+    EGLImageKHR image = clientImage(handle);
+    if (image == EGL_NO_IMAGE_KHR) {
+        return EGL_FALSE;
+    }
+    emugl::Mutex::AutoLock mutex(m_lock);
+    m_clientImages.erase(handle);
+    return s_egl.eglDestroyImageKHR(m_eglDisplay, image);
 }
 
 //

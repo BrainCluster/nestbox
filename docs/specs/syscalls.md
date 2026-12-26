@@ -308,6 +308,8 @@ Files the launcher writes and binds over guest paths:
 | `/proc/mounts`, `/proc/self/mounts` | static table (root, dev, devpts, proc, sysfs, system, cache, data). Without it `vold` reads the host's mounts and tries to unmount them |
 | `/proc/filesystems` | static list |
 | `/sbin/adbd` | bound to a non-existent path so the service cannot start. The emulator image's adbd listens on TCP 5555, which would expose a guest root shell on the phone's network |
+| `/system/priv-app/MtpDocumentsProvider` (Android 7) | bound to a non-existent path. It asks vold for a FUSE mount the guest cannot have and crashed at every file picker; there is no USB port to serve |
+| `/vendor/etc/permissions/android.hardware.bluetooth.xml` (Android 11 and later) | a file of `<unavailable-feature>` entries for cameras and Bluetooth, which the ROM's other files announce and the guest lacks |
 
 ### 13.3 State of the boot
 
@@ -342,6 +344,7 @@ values in the seccomp filter, which needs no per-descriptor state.
 | `ioctl` | the request is one of the seven binder requests (SP5 section 2.1) | `binder::ioctl` |
 | `ioctl` | the request is one of the twelve ashmem request values (both the 32-bit and 64-bit encodings of the ones that take a `size_t`) | `ashmem::ioctl` |
 | `mmap` (arm64), `mmap2` (arm32) | the protection argument is exactly `PROT_READ` | `binder::mmap`: redirects the mapping of a binder descriptor to the receive buffer; everything else is re-issued unchanged |
+| the same | the flags are exactly `MAP_PRIVATE` | `binder::mmap`: a writable mapping of a read-only ashmem region is refused (14.3); everything else is re-issued unchanged |
 
 Every other `ioctl` and `mmap` stays untrapped. The filter program is now
 about 530 instructions; its buffer in `install_filter` holds 1024.
@@ -356,15 +359,19 @@ connections, all owned by the pid that opened the device.
 
 `open("/dev/ashmem")` returns `memfd_create("nb-ashmem")`. A descriptor is
 recognised as a region, in any process, by its `/proc/self/fd` link starting
-with `/memfd:nb-ashmem`. Nothing else is remembered.
+with `/memfd:nb-ashmem`. That a region was made read-only is kept as a seal
+of the memfd (`F_SEAL_FUTURE_WRITE`, or `F_SEAL_GROW` as a mere mark where
+the kernel lacks it). Nothing else is remembered.
 
 | Request | Behaviour |
 |---|---|
 | `ASHMEM_SET_SIZE` | `ftruncate` to the argument |
 | `ASHMEM_GET_SIZE` | the file size |
-| `ASHMEM_SET_NAME`, `SET_PROT_MASK`, `UNPIN`, `PURGE_ALL_CACHES` | 0 |
+| `ASHMEM_SET_NAME`, `UNPIN`, `PURGE_ALL_CACHES` | 0 |
+| `ASHMEM_SET_PROT_MASK` | without `PROT_WRITE`: seals the region; with it: 0, or `EINVAL` if it is sealed |
 | `ASHMEM_GET_NAME` | empty string |
-| `ASHMEM_GET_PROT_MASK` | `PROT_READ \| PROT_WRITE \| PROT_EXEC` |
+| `ASHMEM_GET_PROT_MASK` | `PROT_READ` if sealed, else `PROT_READ \| PROT_WRITE \| PROT_EXEC` |
+| `mmap`, exactly `MAP_PRIVATE`, writable, of a sealed region | `EPERM`; the seal itself refuses shared ones |
 | `ASHMEM_PIN` | 0 (`ASHMEM_NOT_PURGED`) |
 | `ASHMEM_GET_PIN_STATUS` | 1 (`ASHMEM_IS_PINNED`) |
 | an ashmem request on any other descriptor | passed to the kernel |
@@ -375,7 +382,10 @@ device. The check costs one `readlink`, and only for regular files with a
 link count of zero.
 
 Differences from the driver: a region can be resized after it was mapped;
-the protection mask is not enforced; names are lost; nothing is ever purged.
+of the protection mask only `PROT_WRITE` counts; names are lost; nothing is
+ever purged. The mask was ignored until 2026-12-26: WebView of Android 11 to
+13 checks it and aborted on every page. Test: `guest cprog ashmemprot`, also
+with `--arm32`.
 
 `/dev/binder` and `/dev/ashmem` also exist as placeholder files with
 character-device metadata, so `stat`, `access` and `ls` see them.

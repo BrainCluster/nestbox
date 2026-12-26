@@ -115,6 +115,35 @@ check "its keys use the generic layout" 'logcat -d | grep -q "nestbox-input.*Gen
 check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "${dw}x${dh}"'
 check "the framebuffer device is shared" '[ -c /dev/graphics/fb0 ]'
 
+# A web page: a red one full of dots. Its process used to crash
+# (syscalls.md 14.3), then its tiles were black (renderer, client images).
+if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
+    dots=.
+    for i in 1 2 3 4 5 6 7 8 9 10 11; do dots="$dots%20$dots"; done
+    am start -n org.chromium.webview_shell/.WebViewBrowserActivity \
+        -d "data:text/html,<body%20bgcolor=red>$dots</body>" > /dev/null
+    # Red pixels of 9 in the upper half of the page.
+    reds() {
+        screencap /data/local/tmp/m4.raw
+        for y in 4 5 6; do
+            for x in 1 3 5; do
+                dd if=/data/local/tmp/m4.raw bs=4 count=1 \
+                    skip=$((4 + dh * y / 16 * dw + dw * x / 16)) 2>/dev/null | od -An -tx1
+            done
+        done | grep -c "ff 00 00 ff"
+    }
+    red=0
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1
+        red=$(reds)
+        [ $red -ge 6 ] && break
+    done
+    echo "# red pixels: $red of 9"
+    check "a web page is drawn" '[ $red -ge 6 ]'
+    am force-stop org.chromium.webview_shell
+    rm -f /data/local/tmp/m4.raw
+fi
+
 echo "# system_server starts in the log: $(logcat -d | grep -c 'Entered the Android system server')"
 check "no native crash in the log" '[ "$(logcat -d | grep -c "Fatal signal")" = 0 ]'
 

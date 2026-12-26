@@ -16,6 +16,7 @@
 #include "RenderThread.h"
 
 #include "FrameBuffer.h"
+#include "DispatchTables.h"
 #include "ReadBuffer.h"
 #include "RenderControl.h"
 #include "RenderThreadInfo.h"
@@ -46,6 +47,22 @@ void RenderThread::forceStop() {
     m_stream->forceStop();
 }
 
+// Nestbox: the guest names an image by its handle (FrameBuffer::clientImage).
+// One that is not its own is ignored: the driver would take it for a pointer.
+template <typename Dispatch, Dispatch* gl>
+static void imageTargetTexture(GLenum target, GLeglImageOES handle) {
+    EGLImageKHR image = FrameBuffer::getFB()->clientImage(
+            static_cast<HandleType>(reinterpret_cast<uintptr_t>(handle)));
+    if (image != EGL_NO_IMAGE_KHR) gl->glEGLImageTargetTexture2DOES(target, image);
+}
+
+template <typename Dispatch, Dispatch* gl>
+static void imageTargetRenderbuffer(GLenum target, GLeglImageOES handle) {
+    EGLImageKHR image = FrameBuffer::getFB()->clientImage(
+            static_cast<HandleType>(reinterpret_cast<uintptr_t>(handle)));
+    if (image != EGL_NO_IMAGE_KHR) gl->glEGLImageTargetRenderbufferStorageOES(target, image);
+}
+
 intptr_t RenderThread::main() {
     RenderThreadInfo tInfo;
     ChecksumCalculatorThreadInfo tChecksumInfo;
@@ -56,6 +73,12 @@ intptr_t RenderThread::main() {
     //
     tInfo.m_glDec.initGL(gles1_dispatch_get_proc_func, NULL);
     tInfo.m_gl2Dec.initGL(gles2_dispatch_get_proc_func, NULL);
+    tInfo.m_glDec.glEGLImageTargetTexture2DOES = imageTargetTexture<GLESv1Dispatch, &s_gles1>;
+    tInfo.m_glDec.glEGLImageTargetRenderbufferStorageOES =
+            imageTargetRenderbuffer<GLESv1Dispatch, &s_gles1>;
+    tInfo.m_gl2Dec.glEGLImageTargetTexture2DOES = imageTargetTexture<GLESv2Dispatch, &s_gles2>;
+    tInfo.m_gl2Dec.glEGLImageTargetRenderbufferStorageOES =
+            imageTargetRenderbuffer<GLESv2Dispatch, &s_gles2>;
     initRenderControlContext(&tInfo.m_rcDec);
 
     ReadBuffer readBuf(STREAM_BUFFER_SIZE);

@@ -1,8 +1,9 @@
 //! `/dev/ashmem` emulated with memfds (card D2).
 //!
 //! Opening the device creates a memfd named `nb-ashmem`. Everything ashmem
-//! keeps per region lives in that file itself (its size) or is not needed
-//! (name, protection mask, pinning), so the emulation is stateless: a region
+//! keeps per region lives in that file itself (its size, and as a seal that
+//! it is read-only) or is not needed (name, pinning, the rest of the
+//! protection mask), so the emulation is stateless: a region
 //! passed to another process over a socket or binder keeps working there,
 //! and is recognised by the memfd's name.
 
@@ -12,6 +13,15 @@ use nb_abi::errno::*;
 use nb_abi::nr;
 
 const MFD_CLOEXEC: usize = 1;
+const MFD_ALLOW_SEALING: usize = 2;
+const F_ADD_SEALS: usize = 1033;
+const F_GET_SEALS: usize = 1034;
+/// No new writable mappings, as for a region whose mask lacks `PROT_WRITE`;
+/// those there are stay (Linux 5.1, and Android's 4.19).
+const F_SEAL_FUTURE_WRITE: usize = 0x10;
+/// Marks a read-only region where the kernel lacks the one above. A region
+/// does not grow after it was mapped.
+const F_SEAL_GROW: usize = 0x4;
 /// How the kernel shows such a memfd in `/proc/<pid>/fd`.
 const LINK_PREFIX: &[u8] = b"/memfd:nb-ashmem";
 /// The device number `fstat` reports for a region (misc major, fixed minor).
@@ -50,9 +60,9 @@ pub const IOCTLS: &[u32] = &[
 /// `open("/dev/ashmem")`.
 pub fn open(flags: u32) -> isize {
     let f = if flags & O_CLOEXEC != 0 {
-        MFD_CLOEXEC
+        MFD_CLOEXEC | MFD_ALLOW_SEALING
     } else {
-        0
+        MFD_ALLOW_SEALING
     };
     // SAFETY: valid NUL-terminated name.
     unsafe { sys!(nr::MEMFD_CREATE, c"nb-ashmem".as_ptr(), f) }
@@ -100,6 +110,45 @@ pub(crate) fn size_of(fd: i32) -> isize {
     if r == 0 { sb[6] as isize } else { r }
 }
 
+/// True if the region's protection mask was set without `PROT_WRITE`.
+fn is_read_only(fd: i32) -> bool {
+    // SAFETY: fcntl on the guest's descriptor reads its seals.
+    let seals = unsafe { sys!(nr::FCNTL64, fd, F_GET_SEALS) };
+    seals > 0 && seals as usize & (F_SEAL_FUTURE_WRITE | F_SEAL_GROW) != 0
+}
+
+/// `ASHMEM_SET_PROT_MASK`: bits can be taken away, not given back. Only
+/// `PROT_WRITE` is kept track of. Chromium (WebView) makes a region
+/// read-only, asks for the mask in the process that gets it, and aborts when
+/// that still has `PROT_WRITE`.
+fn set_prot_mask(fd: i32, prot: usize) -> isize {
+    if prot & PROT_WRITE != 0 {
+        return if is_read_only(fd) {
+            -(EINVAL as isize)
+        } else {
+            0
+        };
+    }
+    for seal in [F_SEAL_FUTURE_WRITE, F_SEAL_GROW] {
+        // SAFETY: fcntl on the guest's descriptor seals a file of ours.
+        if unsafe { sys!(nr::FCNTL64, fd, F_ADD_SEALS, seal) } == 0 {
+            break;
+        }
+    }
+    0
+}
+
+/// Whether a trapped `mmap` asks for a writable private mapping of a
+/// read-only region. The seal does not cover private ones; ashmem refuses
+/// them as well, and the Chromium of Android 11 maps a region so to see
+/// whether it is read-only.
+pub fn refuses_map(a: &[usize; 6]) -> bool {
+    a[2] & PROT_WRITE != 0
+        && a[3] & (MAP_PRIVATE | MAP_ANONYMOUS) == MAP_PRIVATE
+        && is_region(a[4] as i32)
+        && is_read_only(a[4] as i32)
+}
+
 /// A trapped ioctl with an ashmem request number.
 ///
 /// # Safety
@@ -111,7 +160,7 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
         return unsafe { raw(nr::IOCTL as usize, a) };
     }
     match a[1] as u32 & 0xff {
-        SET_NAME | SET_PROT_MASK | UNPIN | PURGE_ALL_CACHES => 0,
+        SET_NAME | UNPIN | PURGE_ALL_CACHES => 0,
         GET_NAME => {
             if a[2] == 0 {
                 return -(EFAULT as isize);
@@ -124,6 +173,8 @@ pub unsafe fn ioctl(a: &[usize; 6]) -> isize {
         // SAFETY: plain syscall on the guest's descriptor.
         SET_SIZE => unsafe { sys::ftruncate(fd, a[2] as u64) },
         GET_SIZE => size_of(fd),
+        SET_PROT_MASK => set_prot_mask(fd, a[2]),
+        GET_PROT_MASK if is_read_only(fd) => PROT_READ as isize,
         GET_PROT_MASK => (PROT_READ | PROT_WRITE | PROT_EXEC) as isize,
         // Nothing is ever purged: ASHMEM_NOT_PURGED, ASHMEM_IS_PINNED.
         PIN => 0,

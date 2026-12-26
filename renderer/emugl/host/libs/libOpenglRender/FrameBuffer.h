@@ -51,6 +51,13 @@ typedef std::map<HandleType, ColorBufferRef> ColorBufferMap;
 // buffer's refcount.
 typedef std::map<int, std::map<HandleType, uint32_t> > ProcessRefMap;
 
+// Nestbox: an EGLImage that a guest process (host pid) made of a texture.
+struct ClientImage {
+    EGLImageKHR image;
+    int pid;
+};
+typedef std::map<HandleType, ClientImage> ClientImageMap;
+
 // A structure used to list the capabilities of the underlying EGL
 // implementation that the FrameBuffer instance depends on.
 // |has_eglimage_texture_2d| is true iff the EGL_KHR_gl_texture_2D_image
@@ -219,7 +226,7 @@ public:
     // color buffers that went away.
     int releaseProcess(int pid, int* freed = NULL);
 
-    // Nestbox: the processes that hold color buffer references.
+    // Nestbox: the processes that hold color buffer references or images.
     std::vector<int> processesWithReferences();
 
     // Equivalent for eglMakeCurrent() for the current display.
@@ -324,8 +331,12 @@ public:
     // and windows created by this instance.
     TextureDraw* getTextureDraw() const { return m_textureDraw; }
 
+    // Nestbox: the protocol has 32 bits for an image, a host EGLImage is a
+    // 64-bit pointer, so the guest gets a handle.
     HandleType createClientImage(HandleType context, EGLenum target, GLuint buffer);
     EGLBoolean destroyClientImage(HandleType image);
+    // The current guest process's image |handle|, or EGL_NO_IMAGE_KHR.
+    EGLImageKHR clientImage(HandleType handle);
 
     // Used internally.
     bool bind_locked();
@@ -358,6 +369,7 @@ private:
     WindowSurfaceMap m_windows;
     ColorBufferMap m_colorbuffers;
     ProcessRefMap m_processRefs;
+    ClientImageMap m_clientImages;
     // Nestbox: count a reference taken, or drop one, for the current
     // render thread's process. m_lock held.
     void addRef_locked(HandleType p_colorbuffer);

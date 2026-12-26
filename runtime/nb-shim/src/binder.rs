@@ -480,12 +480,16 @@ pub unsafe fn close_hook(a: &[usize; 6]) -> isize {
     unsafe { raw(nr::CLOSE as usize, a) }
 }
 
-/// A trapped `mmap` with `PROT_READ` only. Everything except the mapping of
-/// the receive buffer passes through.
+/// A trapped `mmap`, with `PROT_READ` only or `MAP_PRIVATE` only. Everything
+/// except the mapping of the receive buffer passes through, or is refused by
+/// `ashmem`.
 ///
 /// # Safety
 /// `a` holds the guest's `mmap` arguments.
 pub unsafe fn mmap(n: u32, a: &[usize; 6]) -> isize {
+    if crate::ashmem::refuses_map(a) {
+        return -(EPERM as isize);
+    }
     let Some(c) = context_of_fd(a[4] as i32, getpid()) else {
         // SAFETY: the guest's own call, unchanged.
         return unsafe { raw(n as usize, a) };

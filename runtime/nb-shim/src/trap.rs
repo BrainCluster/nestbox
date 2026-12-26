@@ -256,6 +256,9 @@ const SO_BUFFORCE: &[u32] = &[32, 33];
 const ALARM_CLOCKS: &[u32] = &[8, 9];
 // mmap with exactly PROT_READ: how a process maps its binder receive buffer.
 const MMAP_READ_ONLY: &[u32] = &[1];
+// mmap with exactly MAP_PRIVATE: how older Chromium tests a shared memory
+// region for being read-only (`ashmem::refuses_map`).
+const MMAP_PRIVATE_FILE: &[u32] = &[2];
 const CLONE_VM: usize = 0x100;
 const CLONE_VFORK: usize = 0x4000;
 #[cfg(target_arch = "arm")]
@@ -385,6 +388,11 @@ const CONDS_A64: &[Cond] = &[
         values: MMAP_READ_ONLY,
     },
     Cond::ArgIn {
+        nr: a64::MMAP2,
+        arg: 3,
+        values: MMAP_PRIVATE_FILE,
+    },
+    Cond::ArgIn {
         nr: a64::TIMERFD_CREATE,
         arg: 0,
         values: ALARM_CLOCKS,
@@ -511,6 +519,11 @@ const CONDS_A32: &[Cond] = &[
         nr: a32::MMAP2,
         arg: 2,
         values: MMAP_READ_ONLY,
+    },
+    Cond::ArgIn {
+        nr: a32::MMAP2,
+        arg: 3,
+        values: MMAP_PRIVATE_FILE,
     },
     Cond::ArgIn {
         nr: a32::TIMERFD_CREATE,
