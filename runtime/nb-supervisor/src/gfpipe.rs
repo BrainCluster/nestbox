@@ -95,8 +95,16 @@ fn holds_open(service: &[u8]) -> bool {
 
 const FUSE: &[u8] = b"nestbox:fuse";
 
-/// `FUSE_INIT` as Linux 5.4 sends it (protocol 7.31), offering nothing
-/// optional: `struct fuse_in_header`, then `struct fuse_init_in`.
+/// `FUSE_INIT`: `struct fuse_in_header`, then `struct fuse_init_in`.
+///
+/// Protocol 7.12, not the 7.31 Linux sends: from 7.14 on libfuse answers
+/// INIT by splicing the device into a non-blocking pipe (FUSE_CAP_SPLICE_READ,
+/// which MediaProvider asks for). A socketpair is not a FUSE device: once
+/// the INIT request is consumed, splice() returns EAGAIN instead of waiting
+/// for the next request, and libfuse ends the session right after INIT
+/// ("Ending fuse..."). With 7.12 that capability is not offered and libfuse
+/// waits in read() instead. The daemon then stays alive; it serves no
+/// requests, since the mount point leads to /data/media directly.
 fn fuse_init() -> Vec<u8> {
     const FUSE_INIT: u32 = 26;
     const LEN: u32 = 40 + 16;
@@ -105,7 +113,7 @@ fn fuse_init() -> Vec<u8> {
     r.extend(FUSE_INIT.to_le_bytes());
     r.extend(2u64.to_le_bytes()); // unique
     r.extend([0; 8 + 4 * 4]); // node, uid, gid, pid, padding
-    for v in [7u32, 31, 128 << 10, 0] {
+    for v in [7u32, 12, 128 << 10, 0] {
         r.extend(v.to_le_bytes()); // major, minor, read-ahead, flags
     }
     r
@@ -467,6 +475,6 @@ mod tests {
         assert_eq!(r.len(), 56);
         let word = |i: usize| u32::from_le_bytes(r[i..i + 4].try_into().unwrap());
         assert_eq!((word(0), word(4)), (56, 26));
-        assert_eq!((word(40), word(44), word(52)), (7, 31, 0));
+        assert_eq!((word(40), word(44), word(52)), (7, 12, 0));
     }
 }
