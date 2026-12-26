@@ -109,7 +109,7 @@ object Renderer {
     private val identity by lazy {
         try {
             probeGpuIdentity()
-        } catch (e: RuntimeException) {
+        } catch (e: Throwable) {
             Log.w(TAG, "could not identify the GPU", e)
             ""
         }
@@ -121,10 +121,11 @@ object Renderer {
     /** GL vendor and renderer in a throw-away context. An unknown GPU keeps its own driver. */
     private fun probeGpuIdentity(): String {
         val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        if (d == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(d, null, 0, null, 0)) return ""
+        if (d == EGL14.EGL_NO_DISPLAY) return ""
         var c = EGL14.EGL_NO_CONTEXT
         var surf = EGL14.EGL_NO_SURFACE
         try {
+            if (!EGL14.eglInitialize(d, null, 0, null, 0)) return ""
             val cfg = arrayOfNulls<EGLConfig>(1)
             val n = IntArray(1)
             val attrs = intArrayOf(
