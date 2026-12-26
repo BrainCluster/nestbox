@@ -209,6 +209,8 @@ def build_runtime() -> None:
         # libGLESv1_CM_swiftshader.so; CMake names it libGLES_CM_swiftshader.so.
         name = lib.name.removesuffix(".stripped").replace("libGLES_CM_", "libGLESv1_CM_")
         shutil.copyfile(lib, JNILIBS / name)
+    for lib in build_angle():
+        shutil.copyfile(lib, JNILIBS / lib.name)
     print(f"packaged {len(list(JNILIBS.iterdir()))} native programs into {JNILIBS}")
 
 
@@ -306,6 +308,65 @@ def build_swiftshader() -> list[Path]:
         stripped = out / f"{name}.stripped"
         run([str(strip), "-o", str(stripped), str(out / name)], cwd=ROOT)
         libs.append(stripped)
+    return libs
+
+
+# ANGLE (docs/specs/display-input.md 9.1, renderer/README.md): on a Mali GPU
+# with an Android 12+ guest the renderer draws through ANGLE on Vulkan
+# instead of the phone's OpenGL ES driver, which draws the guest's layers
+# wrongly there. Built from a pinned ANGLE revision; ANGLE's Android build
+# needs depot_tools (gclient, gn, autoninja) and so Linux.
+ANGLE_URL = "https://chromium.googlesource.com/angle/angle.git"
+ANGLE_COMMIT = "1166eec4c0b125e9e945196acfc549983ef72b18"
+ANGLE_LIBS = ("libEGL_angle.so", "libGLESv2_angle.so", "libGLESv1_CM_angle.so")
+ANGLE_GN_ARGS = ('target_os="android" target_cpu="arm64" is_component_build=false '
+                 'is_debug=false angle_enable_vulkan=true')
+
+
+def build_angle() -> list[Path]:
+    """ANGLE's EGL and OpenGL ES libraries for arm64, built from the pinned
+    ANGLE commit and its DEPS on Vulkan, stripped. `fetch angle` puts the
+    source in build/ext/angle, then gclient sync gets the revision's
+    dependencies and GN/Ninja build libEGL, libGLESv2 and libGLESv1_CM
+    (output names lib*_angle.so on Android). Needs Linux and depot_tools;
+    the first build takes a while, later ones are incremental."""
+    src = ROOT / "build" / "ext" / "angle"
+    out = src / "out" / "Android"
+    final = ROOT / "build" / "angle-arm64"
+    cached = [final / name for name in ANGLE_LIBS]
+    if sys.platform != "linux":
+        # A Linux build leaves the stripped libraries here; other hosts can
+        # still package them into an APK, but cannot build ANGLE themselves.
+        if all(p.is_file() for p in cached):
+            return cached
+        die("ANGLE's Android build needs Linux with depot_tools (gclient, gn, autoninja)")
+    for tool in ("gclient", "gn", "autoninja"):
+        if not shutil.which(tool):
+            die(f"{tool} not found: install depot_tools and add it to PATH")
+    if not (out / "build.ninja").exists():
+        if not (src / ".gclient").exists():
+            src.mkdir(parents=True, exist_ok=True)
+            run(["fetch", "angle"], cwd=src)
+            with open(src / ".gclient", "a", encoding="utf-8") as f:
+                f.write("target_os = ['android']\n")
+        head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        if head != ANGLE_COMMIT:
+            run(["git", "-C", str(src), "-c", "advice.detachedHead=false", "checkout", "-q", "-f", ANGLE_COMMIT],
+                cwd=ROOT)
+        run(["gclient", "sync", "-D", "--no-history", "--shallow"], cwd=src)
+        run(["gn", "gen", str(out), f"--args={ANGLE_GN_ARGS}"], cwd=src)
+    run(["autoninja", "-C", str(out), "libEGL", "libGLESv2", "libGLESv1_CM"], cwd=src)
+    strip = next(iter(sorted((src / "third_party" / "android_toolchain" / "ndk").rglob("llvm-strip"))), None)
+    final.mkdir(parents=True, exist_ok=True)
+    libs = []
+    for name in ANGLE_LIBS:
+        dst = final / name
+        if strip:
+            run([str(strip), "--strip-unneeded", "-o", str(dst), str(out / name)], cwd=ROOT)
+        else:
+            shutil.copyfile(out / name, dst)
+        libs.append(dst)
     return libs
 
 

@@ -110,7 +110,9 @@ checks before it ships the developer's signed APK.
 Fixed tools (`release.yml`, `ci.yml`): Rust 1.100.0
 (`runtime/rust-toolchain.toml`), cargo-ndk 4.1.2, NDK 29.0.14206865,
 build-tools 36.0.0, CMake 3.31.6, JDK 17, the Gradle and plugin versions
-the repository pins; Ubuntu 24.04.
+the repository pins; Ubuntu 24.04. ANGLE is built from its pinned revision
+(`ANGLE_COMMIT` in `tools/nb.py`) with the Chromium toolchain
+(`depot_tools`); its Android build runs on Linux only.
 
 What the build does for it:
 
