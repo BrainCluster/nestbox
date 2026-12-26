@@ -1680,7 +1680,26 @@ mod android {
             // 11's guest adbd listened on TCP 5555 of every interface.
             ("/apex/com.android.adbd/bin/adbd".into(), disabled.clone()),
         ];
+        if matches!(rom.android_api, 24 | 25) {
+            // Cameras and phones on a USB port, which the guest has not.
+            // Android 7's version has vold mount a FUSE for it as soon as
+            // the Files app asks for its folders, and crashes when it gets
+            // none: every file picker came with "MTP has stopped".
+            bound.push((
+                "/system/priv-app/MtpDocumentsProvider".into(),
+                disabled.clone(),
+            ));
+        }
         if rom.android_api >= 30 {
+            // The ROM's files say the phone has cameras and Bluetooth, as the
+            // emulator has. The guest has neither, and an app that asks
+            // must hear so.
+            let claims = "/vendor/etc/permissions/android.hardware.bluetooth.xml";
+            if dir.join("root").join(&claims[1..]).exists() {
+                let missing = dir.join("missing-hardware.xml");
+                put(boot, &missing, crate::missing_hardware())?;
+                bound.push((claims.into(), missing));
+            }
             // Android 11's bpfloader loads every program in /system/etc/bpf
             // and, when one fails (an app cannot load BPF programs), makes
             // init reboot the guest. With none it only reports them loaded;
@@ -2231,6 +2250,35 @@ done
     // Keep `Read` imported for io::copy on tar entries across tar versions.
     #[allow(dead_code)]
     fn _assert_read<T: Read>(_: &T) {}
+}
+
+/// A permissions file for Android 11 and later that takes back the hardware
+/// the ROM's other files announce and the guest does not have. Whatever file
+/// names a feature, `unavailable-feature` wins.
+#[cfg(target_os = "android")]
+fn missing_hardware() -> String {
+    const CAMERA: &[&str] = &[
+        "",
+        ".any",
+        ".ar",
+        ".autofocus",
+        ".capability.manual_post_processing",
+        ".capability.manual_sensor",
+        ".capability.raw",
+        ".concurrent",
+        ".flash",
+        ".front",
+        ".level.full",
+    ];
+    let names = CAMERA
+        .iter()
+        .map(|c| format!("camera{c}"))
+        .chain(["bluetooth".into(), "bluetooth_le".into()]);
+    let mut xml = String::from("<permissions>\n");
+    for n in names {
+        xml += &format!("    <unavailable-feature name=\"android.hardware.{n}\" />\n");
+    }
+    xml + "</permissions>\n"
 }
 
 /// The audio policy for Android 4.4's emulator image (card E4): the image's
