@@ -125,7 +125,9 @@ object Renderer {
         var c = EGL14.EGL_NO_CONTEXT
         var surf = EGL14.EGL_NO_SURFACE
         try {
-            if (!EGL14.eglInitialize(d, null, 0, null, 0)) return ""
+            val major = IntArray(1)
+            val minor = IntArray(1)
+            if (!EGL14.eglInitialize(d, major, 0, minor, 0)) return ""
             val cfg = arrayOfNulls<EGLConfig>(1)
             val n = IntArray(1)
             val attrs = intArrayOf(
@@ -195,6 +197,14 @@ object Renderer {
         false
     }
 
+    /** Return to the phone's own GL libraries after a renderer-specific attempt. */
+    private fun clearDriverEnvironment() {
+        Os.unsetenv("ANDROID_EGL_LIB")
+        Os.unsetenv("ANDROID_GLESv2_LIB")
+        Os.unsetenv("ANDROID_GLESv1_LIB")
+        Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
+    }
+
     /**
      * Loads and starts the renderer, for a guest screen of [width] x
      * [height]. Called before each guest starts: the renderer outlives a
@@ -243,16 +253,14 @@ object Renderer {
                 }
                 Log.w(TAG, "ANGLE did not start from $dir; using the phone's GL driver")
                 angleFailed = true
-                Os.unsetenv("ANDROID_EGL_LIB")
-                Os.unsetenv("ANDROID_GLESv2_LIB")
-                Os.unsetenv("ANDROID_GLESv1_LIB")
-                Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
+                clearDriverEnvironment()
             } else {
                 Log.w(TAG, "no ANGLE libraries found; using the phone's GL driver")
                 angleFailed = true
             }
         }
         // The phone's own GL driver: libEGL.so, libGLESv1_CM.so, libGLESv2.so.
+        clearDriverEnvironment()
         val ok = load(width, height)
         if (ok) {
             started = true
