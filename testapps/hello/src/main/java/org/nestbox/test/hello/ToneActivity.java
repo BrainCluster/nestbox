@@ -9,9 +9,18 @@ import android.widget.TextView;
 
 /**
  * Plays a 440 Hz sine for a few seconds ("seconds" extra, default 3), for
- * audio tests: the host can check the pitch and level that arrive.
+ * audio tests: the host can check the pitch and level that arrive. With
+ * "focus" (an AudioManager.AUDIOFOCUS_GAIN value) it takes the audio focus
+ * meanwhile, as the phone's other app in focus tests.
  */
 public class ToneActivity extends Activity {
+    private static final AudioManager.OnAudioFocusChangeListener FOCUS =
+            new AudioManager.OnAudioFocusChangeListener() {
+                @Override
+                public void onAudioFocusChange(int change) {
+                }
+            };
+
     private volatile boolean stop;
 
     @Override
@@ -22,10 +31,18 @@ public class ToneActivity extends Activity {
         text.setTextSize(24);
         setContentView(text);
         final int seconds = getIntent().getIntExtra("seconds", 3);
+        final int focus = getIntent().getIntExtra("focus", 0);
         new Thread(new Runnable() {
             @Override
             public void run() {
+                AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (focus != 0) {
+                    audio.requestAudioFocus(FOCUS, AudioManager.STREAM_MUSIC, focus);
+                }
                 play(seconds);
+                if (focus != 0) {
+                    audio.abandonAudioFocus(FOCUS);
+                }
             }
         }, "tone").start();
     }

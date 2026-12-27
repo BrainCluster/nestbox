@@ -23,6 +23,10 @@ public abstract class NetworkAgent extends Handler {
         throw new RuntimeException("stub");
     }
 
+    public void sendNetworkCapabilities(NetworkCapabilities networkCapabilities) {
+        throw new RuntimeException("stub");
+    }
+
     protected abstract void unwanted();
 
     // Android 11 and later (system API there): the agent registers with
@@ -38,6 +42,10 @@ public abstract class NetworkAgent extends Handler {
     }
 
     public void markConnected() {
+        throw new RuntimeException("stub");
+    }
+
+    public void unregister() {
         throw new RuntimeException("stub");
     }
 

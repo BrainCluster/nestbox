@@ -23,6 +23,16 @@ final class AgentR extends NetworkAgent {
         super(c, t.getLooper(), NetApp.TAG, nc, lp, NetApp.SCORE, config, null);
     }
 
+    /** Takes the network away (NetApp calls it by its name). */
+    void stop() {
+        unregister();
+    }
+
+    /** Metered or not (NetApp calls it by its name). */
+    void capabilities(NetworkCapabilities nc) {
+        sendNetworkCapabilities(nc);
+    }
+
     @Override
     protected void unwanted() {
         // Not called on Android 11 and later.

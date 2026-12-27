@@ -203,6 +203,9 @@ def build_runtime() -> None:
     for abi in ABIS:
         for name, path in built_programs(abi).items():
             shutil.copyfile(path, JNILIBS / lib_name(name, abi))
+    # A library for the guest, not a program (docs/specs/audio.md section 2.3).
+    alsa = "libnb_tinyalsa.so"
+    shutil.copyfile(RUNTIME / "target" / ABIS["arm64"][0] / "release" / alsa, JNILIBS / alsa)
     shutil.copyfile(build_a32(), JNILIBS / "libnb_a32.so")
     for lib in build_swiftshader():
         # SwiftShader's EGL on Android looks for its OpenGL ES 1 library as
@@ -1467,9 +1470,12 @@ def cmd_guest_audiotest(_args) -> int:
     adb("logcat", "-c")
     # Media at full volume for the tone, put back after: the default differs
     # between versions (7.1: 11 of 15, which the level check was made for;
-    # 9: 5 of 15, which leaves the tone at about a twentieth).
-    vol = re.search(r"volume is (\d+)", guest_sh("sh /system/bin/media volume --stream 3 --get"))
-    guest_sh("sh /system/bin/media volume --stream 3 --set 15")
+    # 9: 5 of 15, which leaves the tone at about a twentieth). Android 13
+    # has no `media`.
+    media = ("if [ -e /system/bin/media ]; then sh /system/bin/media volume --stream 3 {0}; "
+             "else cmd media_session volume --stream 3 {0}; fi")
+    vol = re.search(r"volume is (\d+)", guest_sh(media.format("--get")))
+    guest_sh(media.format("--set 15"))
     out = guest_sh(
         f"sh /system/bin/am start -W -n {HELLO_PKG}/.ToneActivity --ei seconds 3 | grep Status; "
         "t0=$(date +%s); while " + FOCUSED_SH + " | grep -q ToneActivity "
@@ -1480,7 +1486,7 @@ def cmd_guest_audiotest(_args) -> int:
     check("the tone starts", "Status: ok" in out)
     check("playing takes real time (2 to 6 s)", 2 <= elapsed <= 6)
     if vol:
-        guest_sh(f"sh /system/bin/media volume --stream 3 --set {vol.group(1)}")
+        guest_sh(media.format(f"--set {vol.group(1)}"))
     if player:
         levels = [ln for ln in adb("logcat", "-d", "-s", "NestboxAudio:D").splitlines() if "audio:" in ln]
         tones = []
@@ -1498,9 +1504,10 @@ def cmd_guest_audiotest(_args) -> int:
     hal = guest_sh("getprop ro.hardware.audio.primary").strip() or "goldfish"
     files = sh(f"run-as {pkg} ls files/{CONTAINER}", check=False).split()
     tone = 0
-    # Only Nestbox's HAL records from the app; the SDK images' /dev/eac HAL
-    # hears silence.
-    if player and hal == "nbox" and "mic-test-tone" in files:
+    # Nestbox's HAL and, from Android 11, its tinyalsa record from the app;
+    # the SDK images' /dev/eac HAL hears silence.
+    api = int(guest_sh("getprop ro.build.version.sdk").strip() or 0)
+    if player and (hal == "nbox" or api >= 30) and "mic-test-tone" in files:
         t = sh(f"run-as {pkg} cat files/{CONTAINER}/mic-test-tone", check=False).strip()
         tone = int(t) if t.isdigit() else 0
     print(f"# audio HAL {hal}; microphone: {f'test tone {tone} Hz' if tone else 'silence expected'}")
@@ -1523,8 +1530,12 @@ def cmd_guest_audiotest(_args) -> int:
         if tone:
             check(f"recording {what} hears the test tone (within 3%)", peak > 2000 and abs(hz - tone) <= tone * 0.03)
             phone = adb("logcat", "-d", "-s", "NestboxAudio:I")
-            check(f"the app recorded at {rate} Hz, {channels} channels",
-                  f"guest records at {rate} Hz, {channels} channels" in phone)
+            # nbox opens the microphone as the app asked; the other HALs in
+            # their audio policy's own format, which AudioFlinger converts.
+            opened = re.findall(r"guest records at (\d+ Hz, \d+ channels)", phone)
+            print(f"# the microphone was opened at {opened[-1] if opened else '(nothing)'}")
+            check(f"the app recorded at {rate} Hz, {channels} channels" if hal == "nbox" else "the app recorded",
+                  f"{rate} Hz, {channels} channels" in opened if hal == "nbox" else bool(opened))
         else:
             check(f"recording {what} hears silence", m is not None and peak == 0)
     print(f"1..{len(results)}")
@@ -1907,7 +1918,7 @@ def cmd_guest_sh(_args) -> int:
 
 
 A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod", "t_acqrel", "t_cond", "t_fpmode",
-             "t_excl", "t_swp"]
+             "t_excl", "t_swp", "t_crc32"]
 # Built for ARMv8 AArch32 (load-acquire, store-release, CRC32); the others for ARMv7.
 A32_V8 = {"t_acqrel", "t_crc32"}
 # Behaviour a real CPU does not define (code changed without cacheflush,

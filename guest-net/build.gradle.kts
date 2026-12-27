@@ -16,8 +16,8 @@ android {
         // constructor and the calls by reflection are the same there.
         minSdk = 21
         targetSdk = 25
-        versionCode = 2
-        versionName = "2"
+        versionCode = 3
+        versionName = "3"
     }
 
     // Any key will do: a privileged app in /system/priv-app needs no

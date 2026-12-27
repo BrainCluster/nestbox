@@ -77,6 +77,21 @@ class LibraryTest {
     }
 
     @Test
+    fun soundTakesTheAudioFocusUnlessChosenOtherwise() {
+        val dir = Files.createTempDirectory("nb-lib-sound").toFile()
+        try {
+            val old = dir.resolve("old").apply { mkdir() }
+            old.resolve("container.json").writeText("""{"settings":{"gpu":true}}""")
+            assertEquals(false, Library.settings(old).mixSound)
+            val work = dir.resolve("work").apply { mkdir() }
+            Library.updateContainer(work, "Work", Library.Settings(mixSound = true), Library.Screen.DEFAULT)
+            assertTrue(Library.settings(work).mixSound)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun batteryDefaultsToHostAndKeepsOlderContainers() {
         val dir = Files.createTempDirectory("nb-lib-battery").toFile()
         try {

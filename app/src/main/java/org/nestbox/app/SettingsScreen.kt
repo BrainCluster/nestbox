@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.RadioButton
@@ -24,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,6 +66,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var gpu by remember(c.id) { mutableStateOf(c.settings.gpu) }
     var clipboard by remember(c.id) { mutableStateOf(c.settings.clipboard) }
     var microphone by remember(c.id, c.settings.microphone) { mutableStateOf(c.settings.microphone) }
+    var mixSound by remember(c.id) { mutableStateOf(c.settings.mixSound) }
     var sensors by remember(c.id) { mutableStateOf(c.settings.sensors) }
     var rootForApps by remember(c.id) { mutableStateOf(c.settings.rootForApps) }
     var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
@@ -78,7 +77,8 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var batteryCharging by remember(c.id) { mutableStateOf(c.settings.batteryCharging) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
-        gpu = gpu, clipboard = clipboard, microphone = microphone, sensors = sensors, rootForApps = rootForApps,
+        gpu = gpu, clipboard = clipboard, microphone = microphone, mixSound = mixSound, sensors = sensors,
+        rootForApps = rootForApps,
         blockAds = blockAds,
         translate32 = translate32,
         angle = angle,
@@ -125,7 +125,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
             ) { gpu = it }
             SwitchRow(
                 "Use ANGLE on a Mali GPU",
-                "For virtual phones running Android 12 or later, use ANGLE on Vulkan to fix black or striped " +
+                "Uses ANGLE on Vulkan on phones with a Mali GPU to fix black or striped " +
                     "graphics. If ANGLE is off or unavailable, the phone's own driver is used. " +
                     "Takes effect at the virtual phone's next start.",
                 angle, "settings-angle",
@@ -145,6 +145,12 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                     "Off: they record silence.",
                 microphone, "settings-microphone",
             ) { microphone = it }
+            SwitchRow(
+                "Play sound beside other apps",
+                "Music on this phone keeps playing while the virtual phone makes sound. " +
+                    "Off: longer sound in the virtual phone pauses it, as an app on this phone would.",
+                mixSound, "settings-mix-sound",
+            ) { mixSound = it }
             SectionHeading("Motion sensors")
             Text(
                 "What the virtual phone's accelerometer, gyroscope and compass report while its screen is shown. " +

@@ -9,6 +9,7 @@ members = [
     "nb-supervisor",
     "nb-host",
     "nb-testbins",
+    "nb-tinyalsa",
 ]
 
 [workspace.package]

@@ -99,6 +99,24 @@ reports a presentation position of frames written minus its latency
 (160 ms: the socket, the player's buffer and the phone's output; an
 estimate).
 
+### 2.3 tinyalsa (Android 11 to 13, 2026-12-27)
+
+Android 11 to 13 had no sound: their emulator HAL
+(`android.hardware.audio@N.0-impl.ranchu`, in Nestbox's ROMs as well) has no
+`/dev/eac` twin. It drives an ALSA card through tinyalsa, found none, threw
+the sound away and "recorded" its built-in 220 Hz tone.
+
+`libnb_tinyalsa.so` (`runtime/nb-tinyalsa`) is Nestbox's own tinyalsa with
+only the functions that HAL calls. Each PCM stream is a `/dev/nbpcm`
+connection (2.2), opened when the guest starts playing or recording, so the
+phone's microphone works too; the format is the HAL's (44.1 kHz stereo on 11
+and 12), converted by the supervisor. `nb-run` binds it over
+`/vendor/lib64/libtinyalsav2.so` (13) or the VNDK's `libtinyalsa.so` (11,
+12). Only one of them: the linker turns the open file back into a guest path
+to check that the library may be used, and that gives the first path the file
+is bound at. The HAL gives a stream up when `mixer_open` returns null, so
+there is a mixer without controls.
+
 ## 3. Supervisor
 
 `/dev/eac`, per connection, two threads:
@@ -112,6 +130,12 @@ estimate).
 
 `/dev/nbpcm`, one thread per stream: an output stream runs the speaker
 above.
+
+What waits in the socket to the player is limited to 8 KiB, about 43 ms
+(2026-12-27). With the socket's default size a mixer that leaves its pace to
+the player (every ROM but 4.4's) filled it, and the sound was late by all of
+that for as long as it played: on Android 7.1 554 ms there and 98 ms in the
+track, now 42 and 49 ms.
 
 The player takes 48 kHz stereo. Output in another format, 8 to 48 kHz
 (4 to 192 kHz accepted), mono or stereo, is converted on the way
@@ -135,8 +159,33 @@ raw PCM in the format asked, whole frames per packet.
 
 `AudioOut` (started and stopped by `VmService` with the guest) connects to
 `run/audio` and writes every packet to an `AudioTrack` (media usage, 48 kHz
-stereo, about 100 ms of buffer). The track is paused after 500 ms without
-sound, so an idle guest holds no audio session.
+stereo). The track is paused after 500 ms without sound, so an idle guest
+holds no audio session.
+
+The track asks for the phone's low-latency path and starts with 50 ms of
+buffer (without that path: the phone's own minimum, if that is more). Each
+time it runs dry while the guest plays, it gets 10 ms more, up to 100 ms or
+the phone's minimum.
+
+### 4.1 Audio focus (2026-12-27)
+
+The guest's sound takes part in the phone's audio focus as one app's
+(`SoundFocus`, decisions only; `AudioOut` carries them out). Which guest app
+plays is not known in the host app, so the sound itself decides:
+
+| | |
+|---|---|
+| 1.5 s of sound that is more than silence | the focus is asked for (`AUDIOFOCUS_GAIN`): music on the phone pauses. A key click or a notification is shorter and only mixes |
+| 5 s of silence | given back |
+| another app plays something short over it | a fifth of the volume (-14 dB) meanwhile |
+| another app needs it for a time (a call) | silent until Android gives it back |
+| another app takes it for good (music started there) | silent until the user opens the guest's display again: a game in the background must not stop the music |
+| Android refuses it | the sound mixes; asked again after 3 s |
+
+The guest goes on playing while it is silent and does not hear of the focus.
+With the virtual phone's **Play sound beside other apps** setting
+(`mixSound`, settings-logs.md) nothing is asked for and the sound always
+mixes, as before.
 
 `AudioIn` connects to `run/mic`. Between a start and a stop it records
 with an `AudioRecord` (source `MIC`) in the guest's format and sends 20 ms
@@ -155,7 +204,8 @@ Otherwise it sends silence in real time. The phone shows its usual
 microphone indicator while the guest records.
 
 Debuggable builds log the level and pitch (from zero crossings) once a
-second while sound arrives or is sent (`NestboxAudio`), and can send a
+second while sound arrives or is sent (`NestboxAudio`), with how much of it
+waited at most, in the socket and in the track, and can send a
 test tone instead of the microphone: the frequency in the container's
 `mic-test-tone` file, read when `VmService` starts the guest
 (`nb.py guest boot --gpu --mic-tone HZ`). The tone needs no permission.
@@ -188,9 +238,10 @@ it (section 4).
 ## 6. Not done
 
 - Volume and mute of the phone apply on top of the guest's own volume.
-- No audio focus: the guest's sound mixes with the phone's other sound.
-- Latency not measured; the buffers add about 150 ms each way. The HAL's
-  presentation position is an estimate from that figure.
+- The guest's apps do not hear of the phone's audio focus.
+- The HAL's presentation position is a fixed estimate of 160 ms: about 42 ms
+  in the guest's socket, 42 ms in the player's, 50 ms in the track and some
+  20 ms in the reference phone's output. Bluetooth adds more, unseen.
 - One recording at a time uses the microphone; a second concurrent stream
   (AudioFlinger opens one per input profile) hears silence.
 - The SDK images' microphone stays silent.

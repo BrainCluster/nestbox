@@ -195,6 +195,7 @@ open class VmService : Service() {
         override fun attachSurface(surface: Surface, width: Int, height: Int, rotation: Int): Int {
             val s = synchronized(lock) { machine.status }
             if (!s.rendered || s.state == VmState.STOPPED || s.state == VmState.STOPPING) return 0
+            AudioOut.userReturned()
             synchronized(surfaceLock) {
                 val taken = Renderer.setSurface(surface, width, height, s.width, s.height, rotation)
                 // The renderer has its own reference. This one, a copy the
@@ -493,6 +494,7 @@ open class VmService : Service() {
         GuestFiles.install(this, id)
         // The phone's battery as the guest's, before its healthd looks.
         BatterySync.connect(this, dir)
+        NetworkSync.connect(this, dir)
         val pb = ProcessBuilder(command)
             .directory(filesDir)
             .redirectErrorStream(true)
@@ -503,6 +505,7 @@ open class VmService : Service() {
         } catch (e: Exception) {
             Log.e(Vm.TAG, "cannot start the supervisor", e)
             BatterySync.disconnect()
+            NetworkSync.disconnect()
             synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
             ContainerLock.release(id)
             publish()
@@ -512,7 +515,7 @@ open class VmService : Service() {
         synchronized(lock) { process = p }
         if (gpu) Renderer.connect(Vm.glSocket(this, id))
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        AudioOut.connect(File(dir, "run/audio"), logLevels = debuggable)
+        AudioOut.connect(this, File(dir, "run/audio"), mix = Library.settings(dir).mixSound, logLevels = debuggable)
         // The guest's microphone: the phone's if the user turned it on and
         // allowed it, else silence; a test tone in debuggable builds' tests.
         val tone = if (debuggable) Vm.micTestTone(dir) else 0
@@ -576,6 +579,7 @@ open class VmService : Service() {
         AudioIn.disconnect()
         ClipSync.disconnect()
         BatterySync.disconnect()
+        NetworkSync.disconnect()
         withMicrophone = false
     }
 

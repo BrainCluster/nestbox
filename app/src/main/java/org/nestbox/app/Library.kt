@@ -172,6 +172,12 @@ object Library {
          */
         val microphone: Boolean = false,
         /**
+         * The guest's sound plays beside other apps' (audio.md section 4.1).
+         * Off: like a phone app's, it pauses their music, and is silent
+         * during calls and when the user starts music elsewhere.
+         */
+        val mixSound: Boolean = false,
+        /**
          * The guest's motion sensors (accelerometer, gyroscope and compass;
          * sensors.md): [SENSORS_HOST] reads this phone's while the display is
          * shown, [SENSORS_SIMULATED] sends fixed readings without touching
@@ -288,6 +294,7 @@ object Library {
             gpu = s.optBoolean("gpu", true),
             clipboard = s.optBoolean("clipboard", true),
             microphone = s.optBoolean("microphone", false),
+            mixSound = s.optBoolean("mixSound", false),
             sensors = parseSensorsMode(s.opt("sensors")),
             rootForApps = s.optBoolean("su", false),
             blockAds = s.optBoolean("blockAds", true),
@@ -341,6 +348,7 @@ object Library {
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
                 .put("microphone", settings.microphone).put("sensors", settings.sensors)
+                .put("mixSound", settings.mixSound)
                 .put("su", settings.rootForApps)
                 .put("blockAds", settings.blockAds).put("translate32", settings.translate32)
                 .put("angle", settings.angle)

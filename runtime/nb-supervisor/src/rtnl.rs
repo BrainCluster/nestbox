@@ -7,9 +7,12 @@
 //! answer to each goes back as packets of its own.
 //!
 //! Other requests are acknowledged (or answered with an empty dump), so a
-//! guest `netd` changing routes gets success, as from netd's stub.
+//! guest `netd` changing routes gets success, as from netd's stub. Routing
+//! rules are kept, because Android 13's netd deletes one again and again
+//! until there is none left.
 
 use nb_abi::netif::{IFACES, Iface};
+use std::sync::Mutex;
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -17,6 +20,8 @@ const RTM_NEWLINK: u16 = 16;
 const RTM_GETLINK: u16 = 18;
 const RTM_NEWADDR: u16 = 20;
 const RTM_GETADDR: u16 = 22;
+const RTM_NEWRULE: u16 = 32;
+const RTM_DELRULE: u16 = 33;
 
 const NLM_F_REQUEST: u16 = 1;
 const NLM_F_MULTI: u16 = 2;
@@ -157,6 +162,65 @@ fn error(h: Header, errno: i32, request: &[u8]) -> Vec<u8> {
     m.done()
 }
 
+/// A routing rule: `struct fib_rule_hdr` and the attributes after it.
+#[derive(Clone, Debug, PartialEq)]
+struct Rule {
+    family: u8,
+    action: u8,
+    attrs: Vec<(u16, Vec<u8>)>,
+}
+
+/// The rules the guest added and did not delete.
+static RULES: Mutex<Vec<Rule>> = Mutex::new(Vec::new());
+
+fn parse_rule(body: &[u8]) -> Option<Rule> {
+    // struct fib_rule_hdr is 12 bytes; the action is the eighth.
+    let hdr = body.get(..12)?;
+    let mut attrs = Vec::new();
+    let mut off = 12;
+    while let Some(h) = body.get(off..off + 4) {
+        let len = u16::from_ne_bytes([h[0], h[1]]) as usize;
+        if len < 4 {
+            break;
+        }
+        let data = body.get(off + 4..off + len)?;
+        attrs.push((u16::from_ne_bytes([h[2], h[3]]), data.to_vec()));
+        off += align4(len);
+    }
+    Some(Rule {
+        family: hdr[0],
+        action: hdr[7],
+        attrs,
+    })
+}
+
+/// Adds a rule or deletes the first one that has everything the request
+/// names, as the kernel does; returns the error number. Adding one that is
+/// there already is no error: a restarted netd starts over.
+fn change_rule(rules: &mut Vec<Rule>, add: bool, body: &[u8]) -> i32 {
+    let Some(want) = parse_rule(body) else {
+        return 22; // EINVAL
+    };
+    if add {
+        if !rules.contains(&want) {
+            rules.push(want);
+        }
+        return 0;
+    }
+    let matches = |r: &Rule| {
+        r.family == want.family
+            && (want.action == 0 || r.action == want.action)
+            && want.attrs.iter().all(|a| r.attrs.contains(a))
+    };
+    match rules.iter().position(matches) {
+        Some(i) => {
+            rules.remove(i);
+            0
+        }
+        None => 2, // ENOENT
+    }
+}
+
 /// The answer to one request (its 16-byte header and body), as packets.
 fn answer_one(h: Header, msg: &[u8]) -> Vec<Vec<u8>> {
     let body = &msg[16..];
@@ -197,7 +261,16 @@ fn answer_one(h: Header, msg: &[u8]) -> Vec<Vec<u8>> {
         }
         // Any other dump: nothing to list.
         _ if h.flags & NLM_F_DUMP == NLM_F_DUMP => vec![done(h)],
-        // Changes (routes, rules, addresses): done, as netd's stub says.
+        RTM_NEWRULE | RTM_DELRULE => {
+            let mut rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
+            let e = change_rule(&mut rules, h.ty == RTM_NEWRULE, body);
+            if e != 0 || h.flags & NLM_F_ACK != 0 {
+                vec![error(h, e, msg)]
+            } else {
+                Vec::new()
+            }
+        }
+        // Other changes (routes, addresses): done, as netd's stub says.
         _ if h.flags & NLM_F_ACK != 0 => vec![error(h, 0, msg)],
         _ => Vec::new(),
     }
@@ -338,6 +411,34 @@ mod tests {
         assert_eq!(routes.len(), 1);
         assert_eq!(parse(&routes[0])[0].0, NLMSG_DONE);
         assert!(answer(&request(24, NLM_F_REQUEST, 3, AF_INET)).is_empty());
+    }
+
+    #[test]
+    fn a_rule_can_be_deleted_once() {
+        let rule = |family: u8, attrs: &[(u16, u32)]| {
+            let mut m = Msg(Vec::new());
+            m.bytes(&[family, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+            for (t, v) in attrs {
+                m.attr(*t, &v.to_ne_bytes());
+            }
+            m.0
+        };
+        const PRIORITY: u16 = 6;
+        const TABLE: u16 = 15;
+        let mut rules = Vec::new();
+        let one = rule(AF_INET, &[(PRIORITY, 21000), (TABLE, 1002)]);
+        let two = rule(AF_INET, &[(PRIORITY, 21000), (TABLE, 1003)]);
+        for r in [&one, &two, &one] {
+            assert_eq!(change_rule(&mut rules, true, r), 0);
+        }
+        assert_eq!(rules.len(), 2);
+        let any = |family| rule(family, &[(PRIORITY, 21000)]);
+        assert_eq!(change_rule(&mut rules, false, &any(AF_INET6)), 2);
+        assert_eq!(change_rule(&mut rules, false, &two), 0);
+        assert_eq!(change_rule(&mut rules, false, &two), 2);
+        assert_eq!(change_rule(&mut rules, false, &any(AF_INET)), 0);
+        assert_eq!(change_rule(&mut rules, false, &any(AF_INET)), 2);
+        assert_eq!(change_rule(&mut rules, false, &[0; 4]), 22);
     }
 
     #[test]

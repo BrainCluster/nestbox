@@ -729,7 +729,12 @@ mod android {
     ///
     /// The ROM's boot properties that are not on the kernel command line
     /// (card E0) come before them.
-    fn write_default_prop(dir: &Path, d: &Display, props: &[(String, String)]) -> Res<()> {
+    fn write_default_prop(
+        dir: &Path,
+        d: &Display,
+        props: &[(String, String)],
+        api: u32,
+    ) -> Res<()> {
         const OURS: [&str; 2] = ["qemu.sf.lcd_density=", "qemu.hw.mainkeys="];
         let image = fs::read_to_string(dir.join("root/default.prop")).unwrap_or_default();
         let mut text: String = image
@@ -750,6 +755,12 @@ mod android {
             for (k, v) in mine {
                 text.push_str(&format!("{k}={v}\n"));
             }
+        }
+        if api <= 19 {
+            // Android 4.4's Ethernet tracker stops a DHCP client that was
+            // never there when the network goes, and waits 5 s for init to
+            // say so (network.md section 11).
+            text.push_str("init.svc.dhcpcd_eth0=stopped\n");
         }
         text.push_str(&format!(
             "# Nestbox: the container's screen\nqemu.sf.lcd_density={}\nqemu.hw.mainkeys=0\n",
@@ -1289,7 +1300,7 @@ mod android {
             let d = display.unwrap_or(Display::DEFAULT);
             let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
             ctx(fs::write(&display_file, text), "write", &display_file)?;
-            write_default_prop(&dir, &d, &prof.props)?;
+            write_default_prop(&dir, &d, &prof.props, rom.android_api)?;
             write_vendor_build_prop(&dir, &d, &prof.props, rom.android_api >= 31)?;
             d
         } else {
@@ -1655,6 +1666,7 @@ mod android {
             ] {
                 put(boot, &d.join(file), format!("{value}\n"))?;
             }
+            // `eth0/nestbox`, the phone's network, is the app's (NetworkSync).
         }
         let if_inet6 = dir.join("if_inet6");
         put(
@@ -1956,6 +1968,20 @@ done
                 "/vendor/lib64/hw/audio.primary.goldfish.so".into(),
                 dir.join("root/vendor/lib64/hw/audio.primary.goldfish_legacy.so"),
             ));
+        }
+        // Android 11 to 13: the HAL drives an ALSA card through tinyalsa,
+        // which is Nestbox's own here (audio.md section 2.3). Bound at the
+        // one path the HAL loads it from: the linker asks for a file's guest
+        // path, and that is the first one the file is bound at.
+        if let Some(lib) = pick(&["libnb_tinyalsa.so"]).filter(|_| rom.android_api >= 30) {
+            let vndk = format!("com.android.vndk.v{}", rom.android_api);
+            let paths = [
+                "vendor/lib64/libtinyalsav2.so".to_string(),
+                format!("apex/{vndk}/lib64/libtinyalsa.so"),
+            ];
+            if let Some(g) = paths.iter().find(|g| dir.join("root").join(g).exists()) {
+                bound.push((format!("/{g}"), lib));
+            }
         }
         for (g, h) in &bound {
             // A substitute from the image itself only where the image has

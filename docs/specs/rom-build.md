@@ -306,6 +306,18 @@ Settings' Bluetooth screens crashed without an adapter on Android 5.1, 7.1,
 9, 12 and 13; `guest/patches/packages_apps_Settings/bluetooth.py` makes them
 check for one (from 0.6.3; 11 does so itself).
 
+Two faults of Android's sound code that hung games, patched in every ROM
+(`sound` in `build.sh`; 2026-12-27, from the next ROM builds):
+
+- `guest/patches/frameworks_wilhelm/headatend.py`: OpenSL ES called an app's
+  end-of-sound callback while it held the player's lock; an app that used
+  the player there, or from another thread that the callback waited for,
+  hung (AOSP 4.1 to 13).
+- `guest/patches/frameworks_av/writers.py`: with two threads writing to one
+  `AudioTrack`, the only wake-up could go to the other one, and a thread
+  waited for ever for room in an empty buffer. It now looks again twice a
+  second.
+
 Result: 1,660 files instead of 1,689, the package 293 MiB instead of
 317 MiB. `nb.py guest boottime` (cold boot through the app, start to
 `sys.boot_completed` as `VmService` sees it, which polls every 2 s):
