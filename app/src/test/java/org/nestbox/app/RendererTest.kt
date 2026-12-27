@@ -63,4 +63,17 @@ class RendererTest {
         // An empty library directory (a unit test, not a phone) is skipped.
         assertFalse(Renderer.angleDirs("").contains(""))
     }
+
+    @Test
+    fun angleIsAskedForOnMaliWhileTheSettingIsOn() {
+        // On a Mali GPU every guest asks for ANGLE while the per-phone setting
+        // is on: on the Mali-G720 the phone's GL driver drew Android 4.4, 5.1,
+        // 7.1 and 11 wrongly and ANGLE on Vulkan drew each of them correctly.
+        assertTrue(Renderer.angleWanted(angleSetting = true, mali = true))
+        // Other GPUs keep the phone's GL driver.
+        assertFalse(Renderer.angleWanted(angleSetting = true, mali = false))
+        // Virtual phones with ANGLE turned off keep the phone's GL driver.
+        assertFalse(Renderer.angleWanted(angleSetting = false, mali = true))
+        assertFalse(Renderer.angleWanted(angleSetting = false, mali = false))
+    }
 }

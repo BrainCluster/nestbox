@@ -1190,6 +1190,17 @@ code in read-only executable pages, nearly all code, costs nothing.
   the results of a real CPU, faults) hung before and passes now.
 - **Fault reports.** A fatal guest fault's report in `a32.log` gives the
   instruction words at pc and the mapping it is in, with the file offset.
+- **Thumb CRC32** (patch 0014, 2026-12-27). Dynarmic translated ARMv8's
+  `CRC32{B,H,W}` and `CRC32C{B,H,W}` only in ARM encoding; the Thumb
+  encodings (`11111010110Cnnnn1111dddd10zzmmmm`) fell through as an
+  unknown instruction. Android 9's `libhwui.so` is built for ARMv8 and
+  uses `crc32w` in Thumb inside its glyph cache; the 32-bit
+  `zygote_secondary` died of SIGILL at `libhwui.so+0x14ebb4`
+  on every start, so Android 9 never finished booting on a 64-bit-only
+  phone. The Thumb encoding now reuses the ARM translator. `t_crc32`
+  (ARMv8, Thumb) checks byte, halfword and word forms against reference
+  CRCs: 14/14 under nb-a32, and Android 9 boots to the launcher with
+  ANGLE on the Redmi K70 Ultra.
 - **Temple Run on the Poco F6** (fixed 2026-12-12). Its title screen data
   failed to inflate (`Inflate Error: invalid distance code`, or a crash) in about a
   third of the starts on the F6's main (own 4.4 ROM, translated), with

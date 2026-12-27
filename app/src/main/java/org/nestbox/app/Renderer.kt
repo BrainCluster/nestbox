@@ -158,6 +158,19 @@ object Renderer {
     /** Match the GPU, not the maker of the SoC. */
     fun isMali(gl: String = gpuIdentity()): Boolean = gl.contains("Mali", ignoreCase = true)
 
+    /**
+     * Whether a guest should draw through ANGLE on Vulkan: on a Mali GPU while
+     * the per-phone setting [angleSetting] is on. Not limited by the guest's
+     * Android version: on the Mali-G720 the phone's GL driver drew the layers
+     * wrongly for every guest from Android 4.4 to 11 (Android 4.4 black and
+     * flickering, Android 5.1 with the launcher crashing, Android 7.1 faded
+     * then black, Android 11 with a black wallpaper and striped status bar),
+     * and ANGLE on Vulkan drew all of them correctly. When ANGLE cannot be
+     * loaded or started, [start] falls back to the phone's GL driver, then
+     * SwiftShader, as before.
+     */
+    internal fun angleWanted(angleSetting: Boolean, mali: Boolean): Boolean = angleSetting && mali
+
     /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
     fun fits(cpu: Boolean, angle: Boolean = false): Boolean =
         fits(cpu, angle, started, onCpu, onAngle, gpuFailed, angleFailed)

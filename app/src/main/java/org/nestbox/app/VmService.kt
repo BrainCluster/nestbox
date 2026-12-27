@@ -172,7 +172,7 @@ open class VmService : Service() {
             // Before Android 8 a guest without the GPU draws by itself.
             if (!gpu && Library.containerApi(dir) < 26) return true
             val cpu = !gpu || wantsCpu(dir)
-            return Renderer.fits(cpu, angle = !cpu && angleFor(dir, Library.containerApi(dir)))
+            return Renderer.fits(cpu, angle = !cpu && angleFor(dir))
         }
 
         override fun stop() {
@@ -445,7 +445,7 @@ open class VmService : Service() {
         // Renderer.start tries the phone's own GL driver if ANGLE fails.
         // SwiftShader remains the fallback if neither works.
         val onGpu = s.gpu && !wantCpu &&
-            Renderer.start(s.width, s.height, libDir = libDir, angle = angleFor(dir, api)) && !Renderer.onCpu
+            Renderer.start(s.width, s.height, libDir = libDir, angle = angleFor(dir)) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
         synchronized(lock) { machine.drawing(onGpu, rendered) }
@@ -604,9 +604,9 @@ open class VmService : Service() {
     private fun wantsCpu(dir: File) = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
         File(dir, "renderer-cpu").exists()
 
-    /** Use the guest API level, not the Android version on the host. */
-    private fun angleFor(dir: File, api: Int): Boolean =
-        api >= 31 && Library.settings(dir).angle && Renderer.isMali()
+    /** ANGLE on a Mali GPU while this virtual phone's setting is on, whatever its Android version. */
+    private fun angleFor(dir: File): Boolean =
+        Renderer.angleWanted(Library.settings(dir).angle, Renderer.isMali())
 
     /** Nothing runs: leave the foreground; stay bound for the UI. */
     private fun finish() {

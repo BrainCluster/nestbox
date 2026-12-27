@@ -123,10 +123,13 @@ draw at all without the GPU.
 
 ## On the GPU through ANGLE
 
-On a Mali GPU with an Android 12 or later guest, the phone's OpenGL ES
-driver draws the guest's layers wrongly (striped or black layers, the
-wallpaper hidden at boot). There the renderer draws through ANGLE on
-Vulkan instead.
+On a Mali GPU, the phone's OpenGL ES driver draws the guest's layers wrongly
+(striped or black layers, the wallpaper hidden at boot). That was seen for
+guests from Android 4.4 to 13 on the Mali-G720: Android 4.4 black and
+flickering, 5.1 with the launcher crashing, 7.1 faded then black, 11 with a
+black wallpaper and a striped status bar, 12 and 13 with a hidden wallpaper.
+There the renderer draws through ANGLE on Vulkan instead, for any guest's
+Android version.
 
 - The source: ANGLE at `1166eec4` (March 2025), the revision the Redmi
   K70 Ultra (Mali-G720) ships, so the same build was first tried against
@@ -155,7 +158,7 @@ Vulkan instead.
   `f16280dcfa3b87960a46ddd57f019f0f6a66c683` and set
   `DEPOT_TOOLS_UPDATE=0`, so it does not update itself.
 - The choice: `VmService` asks for ANGLE only with the GPU, on a Mali GPU,
-  for an Android 12+ guest and when the per-phone setting `angle` is on
+  and when the per-phone setting `angle` is on
   (default on). `Renderer.start(angle=true)` sets `ANDROID_EGL_LIB`,
   `ANDROID_GLESv2_LIB`, `ANDROID_GLESv1_LIB` and
   `ANGLE_DEFAULT_PLATFORM=vulkan`; the app's own library directory is
