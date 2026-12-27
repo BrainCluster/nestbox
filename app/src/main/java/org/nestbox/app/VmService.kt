@@ -462,9 +462,16 @@ open class VmService : Service() {
         if (gpu) command += "--gpu"
         if (Library.settings(dir).rootForApps) command += "--su"
         if (Library.settings(dir).blockAds) command += "--block-ads"
-        // The phone's motion sensors (sensors.md): the guest lists them;
-        // the display delivers readings while it is shown.
-        if (Library.settings(dir).sensors) SensorBridge.available(this)?.let { command += listOf("--sensors", it) }
+        // The guest's motion sensors (sensors.md): with host readings the
+        // guest lists this phone's sensors; simulated readings list all three
+        // kinds even on a phone that lacks some. The display delivers the
+        // readings while it is shown. Off: no --sensors, the guest lists none.
+        val sensors = Library.settings(dir).sensors
+        if (sensors != Library.Settings.SENSORS_OFF) {
+            val list = if (sensors == Library.Settings.SENSORS_SIMULATED) SensorBridge.SIMULATED_NAMES
+            else SensorBridge.available(this)
+            list?.let { command += listOf("--sensors", it) }
+        }
         // 32-bit programs under nb-a32 (arm32-translation.md section 3.8).
         if (Vm.translate32(dir, canTranslate)) {
             Log.i(Vm.TAG, "guest $id: 32-bit code runs translated")

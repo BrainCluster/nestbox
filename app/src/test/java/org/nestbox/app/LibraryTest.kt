@@ -129,4 +129,32 @@ class LibraryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun sensorsDefaultToHostAndReadOlderContainers() {
+        val dir = Files.createTempDirectory("nb-lib-sensors").toFile()
+        try {
+            // A container made before the setting existed: the phone's sensors, as before.
+            val old = dir.resolve("old").apply { mkdir() }
+            old.resolve("container.json").writeText("""{"settings":{"gpu":true}}""")
+            assertEquals("host", Library.settings(old).sensors)
+            // Older true/false values: true -> host, false -> off.
+            old.resolve("container.json").writeText("""{"settings":{"sensors":true}}""")
+            assertEquals("host", Library.settings(old).sensors)
+            old.resolve("container.json").writeText("""{"settings":{"sensors":false}}""")
+            assertEquals("off", Library.settings(old).sensors)
+            // An unknown value reads as host.
+            old.resolve("container.json").writeText("""{"settings":{"sensors":"bogus"}}""")
+            assertEquals("host", Library.settings(old).sensors)
+
+            val work = dir.resolve("work").apply { mkdir() }
+            Library.updateContainer(work, "Work", Library.Settings(sensors = "simulated"), Library.Screen.DEFAULT)
+            assertEquals("simulated", Library.settings(work).sensors)
+            assertEquals("off", Library.parseSensorsMode(false))
+            assertEquals("host", Library.parseSensorsMode(true))
+            assertEquals(listOf("host", "simulated", "off"), Library.SENSORS_MODES)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -47,10 +47,12 @@ class SettingsTest {
             assertTrue(Library.Settings().blockAds)
             Library.updateContainer(dir, "Work phone", Library.Settings(blockAds = false), big)
             assertEquals(Library.Settings(blockAds = false), Library.settings(dir))
-            // Motion sensors are on unless the user turns them off.
-            assertTrue(Library.Settings().sensors)
-            Library.updateContainer(dir, "Work phone", Library.Settings(sensors = false), big)
-            assertEquals(Library.Settings(sensors = false), Library.settings(dir))
+            // Motion sensors follow the phone unless the user chooses otherwise.
+            assertEquals(Library.Settings.SENSORS_HOST, Library.Settings().sensors)
+            Library.updateContainer(dir, "Work phone", Library.Settings(sensors = Library.Settings.SENSORS_OFF), big)
+            assertEquals(Library.Settings(sensors = Library.Settings.SENSORS_OFF), Library.settings(dir))
+            Library.updateContainer(dir, "Work phone", Library.Settings(sensors = Library.Settings.SENSORS_SIMULATED), big)
+            assertEquals(Library.Settings(sensors = Library.Settings.SENSORS_SIMULATED), Library.settings(dir))
             Library.updateContainer(dir, "Work phone", Library.Settings(gpu = false, clipboard = false), big)
             val j = JSONObject(File(dir, "container.json").readText())
             assertEquals("Work phone", j.getString("name"))
@@ -98,7 +100,7 @@ class SettingsTest {
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("screen-1440x2560@560").performScrollTo().performClick()
         rule.onNodeWithText("Save").performClick()
-        rule.onNodeWithTag("settings-sensors").performScrollTo().performClick()
+        rule.onNodeWithTag("sensors-off").performScrollTo().performClick()
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
@@ -106,7 +108,7 @@ class SettingsTest {
                 "save Games ${Library.Settings(gpu = false, clipboard = true)} 720x1280@320",
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 720x1280@320",
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 1440x2560@560",
-                "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = false)} 1440x2560@560",
+                "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = Library.Settings.SENSORS_OFF)} 1440x2560@560",
                 "export",
             ),
             calls,

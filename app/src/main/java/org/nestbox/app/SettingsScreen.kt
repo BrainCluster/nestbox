@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.selection.selectable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.input.KeyboardType
@@ -143,12 +145,14 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                     "Off: they record silence.",
                 microphone, "settings-microphone",
             ) { microphone = it }
-            SwitchRow(
-                "Use motion sensors",
-                "Apps in the virtual phone can read this phone's accelerometer, gyroscope and compass while its " +
-                    "screen is shown, for games steered by tilting. Off: it has no motion sensors.",
-                sensors, "settings-sensors",
-            ) { sensors = it }
+            SectionHeading("Motion sensors")
+            Text(
+                "What the virtual phone's accelerometer, gyroscope and compass report while its screen is shown. " +
+                    "Host and Simulated take effect when the screen is opened again; No sensors at the virtual phone's next start.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SensorsChoice(sensors, { sensors = it })
 
             SectionHeading("Battery")
             Text(
@@ -280,6 +284,46 @@ private fun BatteryChoice(selected: String, onSelect: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth()
                     .selectable(selected = mode == selected, onClick = { onSelect(mode) })
                     .testTag("battery-$mode"),
+            ) {
+                RadioButton(selected = mode == selected, onClick = { onSelect(mode) })
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The motion-sensor mode as radio buttons, tagged `sensors-host`,
+ * `sensors-simulated` and `sensors-off`: the phone's sensors (the default,
+ * as before), fixed simulated readings (a phone lying still; the phone's
+ * sensors are not read), or no sensors.
+ */
+@Composable
+private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
+    val options = listOf(
+        Library.Settings.SENSORS_HOST to (
+            "Use the phone's sensors" to
+                "Apps in the virtual phone read this phone's accelerometer, gyroscope and compass while its screen is shown."
+            ),
+        Library.Settings.SENSORS_SIMULATED to (
+            "Simulated sensors" to
+                "Apps get fixed readings instead: a phone lying still, pointing north. This phone's sensors are not read."
+            ),
+        Library.Settings.SENSORS_OFF to (
+            "No sensors" to "The virtual phone has no motion sensors."
+            ),
+    )
+    Column {
+        for ((mode, labels) in options) {
+            val (title, detail) = labels
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = mode == selected, onClick = { onSelect(mode) })
+                    .testTag("sensors-$mode"),
             ) {
                 RadioButton(selected = mode == selected, onClick = { onSelect(mode) })
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
