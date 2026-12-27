@@ -5,7 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,6 +28,7 @@ class DisplayMenuTest {
     private val actions = object : DisplayMenuActions {
         override fun guestKey(code: Int) { calls += "key $code" }
         override fun installApp() { calls += "install" }
+        override fun installPhoneApp(pkg: String) { calls += "phone $pkg" }
         override fun screenshot() { calls += "screenshot" }
         override fun stats() { calls += "stats" }
         override fun toggleFpsHud() { calls += "fps" }
@@ -42,7 +42,7 @@ class DisplayMenuTest {
 
     private fun show() {
         rule.setContent {
-            MaterialTheme { DisplayMenu(open, { open = it }, DisplayMenuState("Games", api), actions) }
+            MaterialTheme { DisplayMenu(open, { open = it }, DisplayMenuState("Games", api, containerId = "games"), actions) }
         }
     }
 
@@ -62,7 +62,8 @@ class DisplayMenuTest {
         rule.onNodeWithTag("menu-panel").assertDoesNotExist()
         openMenu()
         rule.onNodeWithText("Games").assertExists()
-        rule.onNodeWithText("Android 5.1").assertExists()
+        // The first row names the Android version and the container id.
+        rule.onNodeWithText("Android 5.1 · games").assertExists()
         // The handle hides while the menu is open.
         rule.onNodeWithTag("menu-handle").assertDoesNotExist()
         // Beside the panel, which covers the scrim's middle.
@@ -78,6 +79,8 @@ class DisplayMenuTest {
         openMenu()
         // The card starts on the System tab.
         rule.onNodeWithTag("panel-tab-system").assertExists()
+        rule.onNodeWithTag("panel-close").performClick()
+        rule.onNodeWithTag("menu-panel").assertDoesNotExist()
         val keys = listOf(
             "panel-back" to "key ${GuestKeys.BACK}",
             "panel-home" to "key ${GuestKeys.HOME}",
@@ -104,20 +107,24 @@ class DisplayMenuTest {
     @Test
     fun theToolsTabKeepsTheMenuActions() {
         show()
-        val items = listOf(
+        val closing = listOf(
             "tool-install-app" to "install",
             "tool-capture" to "screenshot",
             "tool-stats" to "stats",
-            "tool-fps" to "fps",
             "tool-settings" to "settings",
         )
-        for ((tag, call) in items) {
+        for ((tag, call) in closing) {
             openTab("tools")
             rule.onNodeWithTag(tag).performClick()
             rule.onNodeWithTag("menu-panel").assertDoesNotExist()
             assertEquals(call, calls.last())
         }
-        assertEquals(items.size, calls.size)
+        // The FPS display switch keeps the card open.
+        openTab("tools")
+        rule.onNodeWithTag("tool-fps").performClick()
+        assertEquals("fps", calls.last())
+        rule.onNodeWithTag("menu-panel").assertExists()
+        assertEquals(closing.size + 1, calls.size)
     }
 
     @Test

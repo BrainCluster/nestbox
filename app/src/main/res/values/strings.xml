@@ -21,7 +21,7 @@
     <string name="panel_row_system">System</string>
     <string name="panel_row_display">Display</string>
     <string name="panel_row_rendering">Rendering</string>
-    <string name="panel_row_cpu_memory">CPU · Memory limit</string>
+    <string name="panel_row_cpu_memory">Phone CPU · memory</string>
     <string name="panel_row_live_fps">Live FPS</string>
     <string name="panel_row_guest_memory">Guest memory</string>
     <string name="panel_row_phone_temp">Phone temperature</string>

@@ -528,20 +528,26 @@ at the left edge. Its text is in resources (`values/strings.xml`, English).
 
 The card has the virtual phone's name at the top and three tabs:
 
-- **System** - Android version and container id, display size and density,
-  rendering mode (phone GPU / ANGLE / SwiftShader), CPU and memory limit,
-  live FPS, guest memory, phone temperature, phone model and engine
-  version; buttons Console (back to Nestbox), Back, Home, Recents and Stop
-  (after a confirmation), then Volume +, Volume - and Power. Recents is
-  left out for Android 4.4, whose `Generic.kl` maps no key to APP_SWITCH.
+- **System** - Android version and container id (the first row), display
+  size and density, rendering mode (phone GPU / ANGLE / SwiftShader), the
+  phone's CPU cores and memory, live FPS, guest memory, phone temperature,
+  phone model and engine version; buttons Console (back to Nestbox), Back,
+  Home, Recents and Stop (after a confirmation), then Volume +, Volume -
+  and Power. Recents is left out for Android 4.4, whose `Generic.kl` maps
+  no key to APP_SWITCH. Live FPS is sampled while the card is open, even
+  with the FPS display off.
 - **Apps** - searches the apps on this phone and **Install**s one into the
   running guest. The app's base APK and every split APK (`splitSourceDirs`)
   are copied and installed together in one package-manager session
   (`pm install-create`, `pm install-write` per APK, `pm install-commit`;
-  `ApkInstaller.installPhoneApp`), so split apps go in whole. The list
-  shows the apps with a launcher icon: on Android 11+ package visibility
-  needs the `<intent>` query for MAIN/LAUNCHER in the manifest (no
-  `QUERY_ALL_PACKAGES` permission is requested).
+  `ApkInstaller.installPhoneApp`), so split apps go in whole. The install
+  runs from `DisplayActivity` (a thread of its own, not the card's
+  composition): closing the card while it runs does not cancel it, and
+  "installing" / "installed" and the result dialog or toast are kept there,
+  so reopening the card shows them. The list shows the apps with a launcher
+  icon: on Android 11+ package visibility needs the `<intent>` query for
+  MAIN/LAUNCHER in the manifest (no `QUERY_ALL_PACKAGES` permission is
+  requested).
 - **Tools** - the former menu actions: **Install app...** (an APK file
   from the phone), **Capture screen** (a `PixelCopy` of the surface, the
   guest upright and without the panel, saved as a PNG in the phone's
@@ -550,9 +556,12 @@ The card has the virtual phone's name at the top and three tabs:
   sync (phone -> guest text) and **Guest diagnostics** (the tail of
   `supervisor.log` and `kmsg.log`, with Copy and Reload).
 
-Each action that leaves the card closes it. While it is open, the phone's
-Back key closes it instead of going to the guest; a tap beside the card
-closes it too. The guest keeps running and drawing behind it.
+Each action that leaves the card closes it (the FPS display switch keeps it
+open). While it is open, the phone's Back key closes it instead of going to
+the guest, and every other key goes to the card (the search box), not to
+the guest behind it: `DisplayActivity.dispatchKeyEvent` hands it to
+`super.dispatchKeyEvent(event)`. A tap beside the card closes it too. The
+guest keeps running and drawing behind it.
 
 The **FPS display** (`FpsHud.kt`) is a small dark pill at the top left of
 the guest's screen with FPS, frame time and CPU %, sampled once a second

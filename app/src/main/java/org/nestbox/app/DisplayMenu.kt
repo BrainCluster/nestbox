@@ -65,6 +65,10 @@ data class DisplayMenuState(
     val containerId: String = "",
     /** The app's version, for the Engine row. */
     val appVersion: String = "",
+    /** The phone app being installed into the guest right now, or null. */
+    val installingApp: String? = null,
+    /** The phone apps installed into the guest from the Apps tab. */
+    val installedApps: Set<String> = emptySet(),
 ) {
     /**
      * The guest's key layout maps a key to Recent apps: from Android 5.0;
@@ -78,6 +82,8 @@ interface DisplayMenuActions {
     /** Presses and releases a guest key (an evdev code, KeyMap). */
     fun guestKey(code: Int)
     fun installApp()
+    /** Installs the phone app [packageName] into the guest, in the background; the result is kept. */
+    fun installPhoneApp(packageName: String)
     fun screenshot()
     /** Memory, processor and storage (VmStatsDialog). */
     fun stats()

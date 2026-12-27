@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -149,7 +148,7 @@ fun InPhonePanel(state: DisplayMenuState, actions: DisplayMenuActions, close: ()
             }
             when (tab) {
                 PanelTab.System -> SystemTab(state, actions, close, askStop)
-                PanelTab.Apps -> AppsTab(state)
+                PanelTab.Apps -> AppsTab(state, actions)
                 PanelTab.Tools -> ToolsTab(state, actions, close)
             }
         }
@@ -196,7 +195,7 @@ private fun SystemTab(state: DisplayMenuState, actions: DisplayMenuActions, clos
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         InfoRow(
             stringResource(R.string.panel_row_system),
-            listOfNotNull(android, state.name.ifEmpty { null }).joinToString(" · ").ifEmpty { dash },
+            listOfNotNull(android, state.containerId.ifEmpty { null }).joinToString(" · ").ifEmpty { dash },
         )
         InfoRow(
             stringResource(R.string.panel_row_display),
@@ -292,15 +291,15 @@ object PanelAppsCache {
 }
 
 @Composable
-private fun AppsTab(state: DisplayMenuState) {
+private fun AppsTab(state: DisplayMenuState, actions: DisplayMenuActions) {
     val ctx = LocalContext.current
     var apps by remember { mutableStateOf(PanelAppsCache.apps) }
     var icons by remember { mutableStateOf(PanelAppsCache.icons) }
     var query by remember { mutableStateOf("") }
-    var installing by remember { mutableStateOf<String?>(null) }
-    var installed by remember { mutableStateOf(setOf<String>()) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    // Installing and installed are the activity's state: the card may close while an
+    // install runs, and its result must still be shown (and "installing" kept) when it reopens.
+    val installing = state.installingApp
+    val installed = state.installedApps
     LaunchedEffect(Unit) {
         // Names and sizes first: the cached list is on screen at once, then a fresh
         // query (the phone may have installed an app since) replaces it.
@@ -339,7 +338,6 @@ private fun AppsTab(state: DisplayMenuState) {
         val l = apps.orEmpty()
         if (query.isBlank()) l else l.filter { it.name.contains(query, true) || it.pkg.contains(query, true) }
     }
-    failure?.let { reason -> InstallFailedDialog(reason) { failure = null } }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BasicTextField(
             value = query,
@@ -383,23 +381,8 @@ private fun AppsTab(state: DisplayMenuState) {
                     Box(
                         Modifier.clip(RoundedCornerShape(50)).background(HP_CHIP)
                             .clickable(enabled = installing == null && a.pkg !in installed) {
-                                installing = a.pkg
-                                // Installing blocks (guest shell, pm): never on the main thread.
-                                scope.launch(Dispatchers.IO) {
-                                    val o = ApkInstaller.installPhoneApp(ctx, a.pkg, state.containerId)
-                                    withContext(Dispatchers.Main) {
-                                        installing = null
-                                        when (o) {
-                                            is ApkInstaller.Outcome.Installed -> {
-                                                installed = installed + a.pkg
-                                                Toast.makeText(
-                                                    ctx, ctx.getString(R.string.phone_apps_installed_toast, o.label), Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                            is ApkInstaller.Outcome.Failed -> failure = o.reason
-                                        }
-                                    }
-                                }
+                                // Run by the activity, so closing the card does not cancel it.
+                                actions.installPhoneApp(a.pkg)
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
