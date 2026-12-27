@@ -306,7 +306,7 @@ constexpr size_t AHEAD_MAX = 130'000;  // blocks in all
 // with each new app started.
 constexpr size_t AHEAD_TOTAL = 160'000;
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
-constexpr size_t SHARED_MAX = 60'000;  // in all, with one code cache per process
+constexpr size_t SHARED_MAX = 120'000;  // in all, with one code cache per process
 constexpr size_t SPARE_MAX = 15'000;  // per spare
 // Start spares: a zygote child's first new threads start in one, with the
 // threads' start code translated (their own spare comes when they name
@@ -772,6 +772,10 @@ void ahead_idle(Thread* t) {
             }
         } while (todo.next < todo.locs.size() && now_ns() < stop);
         todo.spent_ns += now_ns() - start;
+        if (todo.next == todo.locs.size() && shared_code) {
+            auto [caches, bytes] = SharedCodeSize(*shared_code);
+            logf("ahead: zygote %s: %zu code cache(s), %zu KB of code\n", wall().c_str(), caches, bytes >> 10);
+        }
         if (todo.next == todo.locs.size() && measure_log())
             logf("ahead: zygote %s: translated ahead, %zu blocks looked at and %zu translated in all, %lld ms\n", wall().c_str(), todo.done, ahead_blocks,
                  static_cast<long long>(todo.spent_ns / 1'000'000));
