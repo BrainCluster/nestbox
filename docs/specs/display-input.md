@@ -516,32 +516,48 @@ stopping drops that choice, so stopping a guest closes its card.
 Measured on the reference phone: the preview runs live in GPU mode
 (278×495 surface), hands over to the display and back.
 
-## 13. Menu over the guest (2026-12-17)
+## 13. Menu over the guest (2026-12-17; floating card 2026-12-27)
 
 `DisplayActivity` lays a `ComposeView` over the guest's surface with
-Nestbox's menu (`DisplayMenu.kt`). Closed, it is a small handle on the left
-edge (22 × 72 dp), which turns faint after 3 s and can be dragged up and
-down; touches anywhere else go through to the guest, as the Compose view
-handles only what lands on its own elements. A tap on the handle slides
-in a panel from the left over a dimmed guest:
+Nestbox's menu (`DisplayMenu.kt`, `InPhonePanel.kt`). Closed, it is a small
+handle on the left edge (22 x 72 dp), which turns faint after 3 s and can
+be dragged up and down; touches anywhere else go through to the guest, as
+the Compose view handles only what lands on its own elements. A tap on the
+handle opens the one floating card over a dimmed guest, vertically centred
+at the left edge. Its text is in resources (`values/strings.xml` English by
+default, `values-zh/strings.xml` Chinese).
 
-- the virtual phone's name and Android version;
-- the guest's Back, Home and Recent apps keys (evdev 158, 172, 580),
-  for apps that hide the guest's own buttons. Recent apps is left out
-  for Android 4.4, whose `Generic.kl` maps no key to APP_SWITCH;
-- **Install app…** (`ApkInstaller`, as from the home screen),
-  **Take screenshot** (a `PixelCopy` of the surface, the guest upright and
-  without the menu, saved as a PNG in the phone's `Pictures/Nestbox`
-  through MediaStore, no permission needed) and **Settings**;
-- **Back to Nestbox** (the home screen; the guest keeps running) and
-  **Stop virtual phone** (after a confirmation).
+The card has the virtual phone's name at the top and three tabs:
 
-Each item closes the panel. While it is open, the phone's Back key closes
-it instead of going to the guest. (On Android 16 and later an app that
-targets API 36 gets Back from the back dispatcher, not as a key: an
-`OnBackPressedCallback` sends it to the guest, or closes the menu, so
-Back never closes the display.) a tap beside it closes it too. The
-guest keeps running and drawing behind it. Tests: `DisplayMenuTest`.
+- **System** - Android version and container id, display size and density,
+  rendering mode (phone GPU / ANGLE / SwiftShader), CPU and memory limit,
+  live FPS, guest memory, phone temperature, phone model and engine
+  version; buttons Console (back to Nestbox), Back, Home, Recents and Stop
+  (after a confirmation), then Volume +, Volume - and Power. Recents is
+  left out for Android 4.4, whose `Generic.kl` maps no key to APP_SWITCH.
+- **Apps** - searches the apps on this phone and **Install**s one into the
+  running guest. The app's base APK and every split APK (`splitSourceDirs`)
+  are copied and installed together in one package-manager session
+  (`pm install-create`, `pm install-write` per APK, `pm install-commit`;
+  `ApkInstaller.installPhoneApp`), so split apps go in whole. The list
+  needs `QUERY_ALL_PACKAGES` (Android 11+ hides other apps otherwise).
+- **Tools** - the former menu actions: **Install app...** (an APK file
+  from the phone), **Capture screen** (a `PixelCopy` of the surface, the
+  guest upright and without the panel, saved as a PNG in the phone's
+  `Pictures/Nestbox` through MediaStore), **Stats**, the **FPS display**
+  switch (off by default; remembered in `FpsHud`), **Settings**, clipboard
+  sync (phone -> guest text) and **Guest diagnostics** (the tail of
+  `supervisor.log` and `kmsg.log`, with Copy and Reload).
+
+Each action that leaves the card closes it. While it is open, the phone's
+Back key closes it instead of going to the guest; a tap beside the card
+closes it too. The guest keeps running and drawing behind it.
+
+The **FPS display** (`FpsHud.kt`) is a small dark pill at the top left of
+the guest's screen with FPS, frame time and CPU %, sampled once a second
+from the guest's frame counter (`GuestLink.frames`) and `VmStats`. It is off
+by default and the Tools tab turns it on and off. Tests:
+`DisplayMenuTest`.
 
 ## 14. Stats (2026-12-17)
 

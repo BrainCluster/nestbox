@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nestbox</string>
+
+    <!-- 运行中虚拟机的悬浮菜单。 -->
+    <string name="menu_handle">Nestbox 菜单</string>
+    <string name="menu_virtual_phone">虚拟机</string>
+    <string name="menu_android_version">Android %1$s</string>
+    <string name="menu_stop_title">停止 %1$s？</string>
+    <string name="menu_stop_text">应用会被关闭，就像关机一样。不会删除任何数据。</string>
+    <string name="menu_stop_confirm">停止</string>
+    <string name="menu_cancel">取消</string>
+    <string name="menu_install_failed_title">无法安装应用</string>
+    <string name="common_ok">确定</string>
+
+    <!-- 运行中虚拟机里的悬浮卡片。 -->
+    <string name="panel_close">关闭</string>
+    <string name="panel_tab_system">系统</string>
+    <string name="panel_tab_apps">应用</string>
+    <string name="panel_tab_tools">工具</string>
+    <string name="panel_row_system">系统</string>
+    <string name="panel_row_display">显示</string>
+    <string name="panel_row_rendering">渲染</string>
+    <string name="panel_row_cpu_memory">CPU · 内存上限</string>
+    <string name="panel_row_live_fps">实时 FPS</string>
+    <string name="panel_row_guest_memory">虚拟机内存</string>
+    <string name="panel_row_phone_temp">主机温度</string>
+    <string name="panel_row_phone">手机</string>
+    <string name="panel_row_engine">引擎</string>
+    <string name="panel_display_value">%1$d×%2$d · %3$d dpi</string>
+    <string name="panel_render_gpu">手机 GPU</string>
+    <string name="panel_render_swiftshader">SwiftShader（CPU）</string>
+    <string name="panel_render_guest_software">系统软件渲染</string>
+    <string name="panel_cpu_memory_value">%1$d 核 · %2$d GB</string>
+    <string name="panel_value_gb">%1$s GB</string>
+    <string name="panel_value_temp">%1$d°C</string>
+    <string name="panel_value_dash">—</string>
+    <string name="panel_console">控制台</string>
+    <string name="panel_back">返回</string>
+    <string name="panel_home">主屏幕</string>
+    <string name="panel_recents">最近任务</string>
+    <string name="panel_stop">停止</string>
+    <string name="panel_volume_up">音量 ＋</string>
+    <string name="panel_volume_down">音量 −</string>
+    <string name="panel_power">电源</string>
+
+    <!-- 应用标签：这台手机上已有的应用，安装进运行中的虚拟机。 -->
+    <string name="phone_apps_search">搜索手机应用…</string>
+    <string name="phone_apps_loading">读取中…</string>
+    <string name="phone_apps_empty">没有匹配的应用</string>
+    <string name="phone_apps_install">安装</string>
+    <string name="phone_apps_installing">安装中…</string>
+    <string name="phone_apps_installed">已安装</string>
+    <string name="phone_apps_installed_toast">已安装 %1$s，可在虚拟机的应用列表中找到。</string>
+    <string name="phone_apps_size_mb">%1$s MB</string>
+    <string name="install_phone_not_found">这台手机上未安装 %1$s。</string>
+    <string name="install_phone_no_files">在这台手机上找不到该应用的 APK 文件。</string>
+    <string name="install_phone_read_failed">无法读取应用文件：%1$s</string>
+    <string name="install_phone_guest_not_running">虚拟机未运行，请先启动。</string>
+    <string name="install_phone_no_guest">没有正在运行的虚拟机，请先启动一台。</string>
+
+    <!-- 工具标签。 -->
+    <string name="tool_install_app">安装应用…</string>
+    <string name="tool_install_detail">从这台手机选择 APK 文件</string>
+    <string name="tool_install_action">选择</string>
+    <string name="tool_capture">截取画面</string>
+    <string name="tool_capture_detail">截取客户机画面 → PNG</string>
+    <string name="tool_capture_action">截图</string>
+    <string name="tool_stats">统计</string>
+    <string name="tool_stats_detail">内存、处理器与存储</string>
+    <string name="tool_view">查看</string>
+    <string name="tool_fps">FPS 显示</string>
+    <string name="tool_fps_detail_on">显示在虚拟机画面上</string>
+    <string name="tool_fps_detail_off">已隐藏</string>
+    <string name="tool_settings">设置</string>
+    <string name="tool_settings_detail">虚拟机设置</string>
+    <string name="tool_toggle_on">开启</string>
+    <string name="tool_toggle_off">关闭</string>
+    <string name="tool_open">打开</string>
+    <string name="tool_clipboard">剪贴板同步</string>
+    <string name="tool_clipboard_detail">主机 → 客户机 文本</string>
+    <string name="tool_send">发送</string>
+    <string name="tool_clipboard_empty">手机剪贴板是空的</string>
+    <string name="tool_clipboard_sent">已发送到客户机剪贴板</string>
+    <string name="tool_diagnostics">客户机诊断</string>
+    <string name="tool_diagnostics_detail">引擎日志与内核日志</string>
+
+    <!-- 客户机诊断视图。 -->
+    <string name="diag_title">客户机诊断</string>
+    <string name="diag_close">关闭</string>
+    <string name="diag_copy">复制</string>
+    <string name="diag_reload">重新加载</string>
+    <string name="diag_clip_label">Nestbox 诊断</string>
+    <string name="diag_none">（无）</string>
+    <string name="diag_header">== Nestbox 诊断 ==</string>
+    <string name="diag_uptime">运行时间：%1$s</string>
+    <string name="diag_load">负载：%1$s</string>
+    <string name="diag_na">无</string>
+    <string name="diag_engine">== 引擎日志 ==</string>
+    <string name="diag_kernel">== 内核日志 (kmsg.log) ==</string>
+
+    <!-- 客户机画面上的 FPS 显示，默认关闭。 -->
+    <string name="hud_fps">%1$d FPS • %2$s ms • %3$d%% CPU</string>
+    <string name="hud_fps_zero">0 FPS • — ms • %1$d%% CPU</string>
+    <string name="hud_connecting">正在连接 • %1$d%% CPU</string>
+</resources>
