@@ -340,3 +340,71 @@ private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
         }
     }
 }
+
+/**
+ * The GPS mode as radio buttons, tagged `gps-simulated` and `gps-off`: a
+ * simulated position reported to the guest, or no position.
+ */
+@Composable
+private fun GpsChoice(selected: String, onSelect: (String) -> Unit) {
+    val options = listOf(
+        Library.Settings.GPS_SIMULATED to (
+            "Simulated GPS" to
+                "Apps in the virtual phone see the position set below as GPS fixes. This phone's location is not used."
+            ),
+        Library.Settings.GPS_OFF to ("No GPS" to "The virtual phone gets no position from GPS."),
+    )
+    Column {
+        for ((mode, labels) in options) {
+            val (title, detail) = labels
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = mode == selected, onClick = { onSelect(mode) })
+                    .testTag("gps-$mode"),
+            ) {
+                RadioButton(selected = mode == selected, onClick = { onSelect(mode) })
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A signed decimal number for the simulated GPS position: the text is kept
+ * while it is being typed, and only a finite number within [min]..[max]
+ * replaces the value; anything else keeps the last valid one.
+ */
+@Composable
+private fun CoordinateField(label: String, value: Double, min: Double, max: Double, tag: String, onChange: (Double) -> Unit) {
+    var text by remember(value) { mutableStateOf(formatCoordinate(value)) }
+    val parsed = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in min..max }
+    val bad = parsed == null
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { v ->
+                val filtered = v.filter { it.isDigit() || it == '.' || it == '-' || it == '+' }.take(12)
+                text = filtered
+                filtered.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in min..max }?.let(onChange)
+            },
+            label = { Text(label) },
+            singleLine = true,
+            isError = bad,
+            supportingText = if (bad) {
+                { Text("A number from $min to $max") }
+            } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth().testTag(tag),
+        )
+    }
+}
+
+/** A coordinate with up to six decimals and no needless trailing zeros. */
+private fun formatCoordinate(v: Double): String {
+    val s = String.format(java.util.Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
+    return if (s == "-0") "0" else s
+}

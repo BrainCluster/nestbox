@@ -222,6 +222,19 @@ object Library {
         val batteryLevel: Int = 75,
         /** The simulated battery is charging. */
         val batteryCharging: Boolean = false,
+        /**
+         * The guest's GPS (gps.md): [GPS_OFF] gives it no position (the
+         * default, as before), [GPS_SIMULATED] answers its GNSS HAL with
+         * NMEA sentences for [gpsLat], [gpsLng] and [gpsAlt]. Unknown values
+         * read as off.
+         */
+        val gps: String = GPS_OFF,
+        /** The simulated position's latitude in degrees, -90 to 90. */
+        val gpsLat: Double = 39.9042,
+        /** The simulated position's longitude in degrees, -180 to 180. */
+        val gpsLng: Double = 116.4074,
+        /** The simulated position's altitude in metres, -1000 to 20000. */
+        val gpsAlt: Double = 43.5,
     ) {
         companion object {
             const val BATTERY_HOST = "host"
@@ -230,6 +243,8 @@ object Library {
             const val SENSORS_HOST = "host"
             const val SENSORS_SIMULATED = "simulated"
             const val SENSORS_OFF = "off"
+            const val GPS_OFF = "off"
+            const val GPS_SIMULATED = "simulated"
         }
     }
 
@@ -238,6 +253,9 @@ object Library {
 
     /** The motion-sensor modes: host (the phone's), simulated (fixed readings), off. */
     val SENSORS_MODES = listOf(Settings.SENSORS_HOST, Settings.SENSORS_SIMULATED, Settings.SENSORS_OFF)
+
+    /** The GPS modes for now: simulated, off (host GPS comes later). */
+    val GPS_MODES = listOf(Settings.GPS_SIMULATED, Settings.GPS_OFF)
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
 
@@ -303,6 +321,10 @@ object Library {
             battery = s.optString("battery", Settings.BATTERY_HOST).takeIf { it in BATTERY_MODES } ?: Settings.BATTERY_HOST,
             batteryLevel = s.optInt("batteryLevel", 75).coerceIn(0, 100),
             batteryCharging = s.optBoolean("batteryCharging", false),
+            gps = parseGpsMode(s.opt("gps")),
+            gpsLat = parseCoordinate(s.opt("gpsLat"), 39.9042, -90.0, 90.0),
+            gpsLng = parseCoordinate(s.opt("gpsLng"), 116.4074, -180.0, 180.0),
+            gpsAlt = parseCoordinate(s.opt("gpsAlt"), 43.5, -1000.0, 20_000.0),
         )
     }
 
@@ -317,6 +339,25 @@ object Library {
         else -> Settings.SENSORS_HOST
     }
 
+    /**
+     * `gps` in `container.json`: [Settings.GPS_SIMULATED] or [Settings.GPS_OFF].
+     * Anything else reads as off, the default. An older true/false value is
+     * not a mode here: true is not a position, so both read as off.
+     */
+    internal fun parseGpsMode(value: Any?): String {
+        val v = when (value) {
+            is String -> value
+            else -> return Settings.GPS_OFF
+        }
+        return if (v == Settings.GPS_SIMULATED) Settings.GPS_SIMULATED else Settings.GPS_OFF
+    }
+
+    /**
+     * A coordinate from `container.json`: a finite number within [min]..[max];
+     * anything else reads as [default].
+     */
+    internal fun parseCoordinate(value: Any?, default: Double, min: Double, max: Double): Double =
+        (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it in min..max } ?: default
     private fun parseScreen(j: JSONObject?): Screen {
         val d = j?.optJSONObject("display") ?: return Screen.DEFAULT
         val s = Screen(d.optInt("width"), d.optInt("height"), d.optInt("dpi"))
@@ -354,7 +395,11 @@ object Library {
                 .put("angle", settings.angle)
                 .put("battery", settings.battery)
                 .put("batteryLevel", settings.batteryLevel.coerceIn(0, 100))
-                .put("batteryCharging", settings.batteryCharging),
+                .put("batteryCharging", settings.batteryCharging)
+                .put("gps", settings.gps)
+                .put("gpsLat", settings.gpsLat.coerceIn(-90.0, 90.0))
+                .put("gpsLng", settings.gpsLng.coerceIn(-180.0, 180.0))
+                .put("gpsAlt", settings.gpsAlt.coerceIn(-1000.0, 20_000.0)),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

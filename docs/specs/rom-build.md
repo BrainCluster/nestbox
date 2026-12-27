@@ -74,9 +74,11 @@ framebuffer), so the emulator's HALs work unchanged.
 | Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
 
-Still the same as the emulator: the camera and GPS HALs (nothing serves
-them yet), `adbd` (it would start on `ro.kernel.qemu=1`; Nestbox hides the
-binary, as for any ROM), ueventd's coldboot (it runs under the shim).
+Still the same as the emulator: the camera HAL (nothing serves it yet) and
+the GPS HAL (the emulator's own: `qemud:gps` is answered with NMEA when a
+simulated position is set, gps.md), `adbd` (it would start on
+`ro.kernel.qemu=1`; Nestbox hides the binary, as for any ROM), ueventd's
+coldboot (it runs under the shim).
 
 Nestbox binds substitutes over some files of the emulator image (an
 audio HAL, a gralloc name); it skips a substitute that is not in the

@@ -21,11 +21,16 @@
 //!   renderer (`rcSetPuid`). Each connection gets a new id and is held
 //!   open. Android 12's library retries the read forever on end of file
 //!   (surfaceflinger never came up, card E11); 11's gave up.
-//! - `qemud:fingerprintlisten` and `qemud:gps`: their guest
-//!   clients are threads that wait for events from the host and retry at
-//!   once, forever, when the pipe closes (the fingerprint HAL in a tight loop that floods the log; the GPS HAL's
-//!   state thread in system_server, which then uses a whole core). These
-//!   connections are held open and never answered: no events.
+//! - `qemud:fingerprintlisten`: its guest client is a thread that waits for
+//!   events from the host and retries at once, forever, when the pipe closes
+//!   (a tight loop that floods the log). The connection is held open and
+//!   never answered: no events.
+//! - `qemud:gps`: handed to the simulated GPS (`gps`): with a simulated
+//!   position (`--gps LAT,LNG,ALT`) the connection gets NMEA sentences once
+//!   a second; without one it is held open and never answered, as before.
+//!   Its client is a thread that retries at once, forever, when the pipe
+//!   closes (the GPS HAL's state thread in system_server, which then uses a
+//!   whole core).
 //! - `qemud:sensors`: handed to the motion sensors (`sensors`, card D5).
 //!   Every connection is answered and held open, even without sensors
 //!   (card E9: on end of file Android 9's sensors HAL reports a count of
@@ -80,6 +85,8 @@ pub struct Hub {
     fuse: crate::appfuse::AppFuse,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
+    /// The simulated GPS position (`--gps`), if one was given.
+    pub gps: Option<crate::gps::Fix>,
     pub trace: bool,
 }
 
@@ -157,6 +164,7 @@ impl Hub {
             fuse: crate::appfuse::AppFuse::new(dir),
             clip: crate::clip::Clip::new(clip_listener, ep),
             sensors,
+            gps: None,
             trace: false,
         };
         h.watch(listener);
@@ -348,6 +356,12 @@ impl Hub {
                             "clipboard sharing"
                         } else if service == b"qemud:sensors" {
                             "motion sensors"
+                        } else if service == b"qemud:gps" {
+                            if self.gps.is_some() {
+                                "simulated GPS"
+                            } else {
+                                "held open"
+                            }
                         } else if service == b"refcount" && self.gl_listener >= 0 {
                             "color buffer reference"
                         } else if service == b"GLProcessPipe" {
@@ -405,6 +419,20 @@ impl Hub {
                     self.conns.remove(&fd);
                     self.sensors.attach_guest(fd);
                     break;
+                }
+                if service == b"qemud:gps"
+                    && let Some(fix) = self.gps
+                {
+                    // Still watched and held open; a thread of its own sends
+                    // the NMEA sentences on a duplicate of the descriptor.
+                    // SAFETY: dup of our own descriptor; closed when the
+                    // thread ends.
+                    let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+                    if dup >= 0 {
+                        crate::gps::stream(dup, fix);
+                    }
+                    self.conns.insert(fd, State::Sink);
+                    continue;
                 }
                 let greeting = match &service[..] {
                     BOOT_PROPERTIES => NO_MORE_PROPERTIES.to_vec(),

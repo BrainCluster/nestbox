@@ -102,6 +102,12 @@ class SettingsTest {
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("sensors-off").performScrollTo().performClick()
         rule.onNodeWithText("Save").performClick()
+        // Location: the GPS mode and its position fields.
+        rule.onNodeWithTag("gps-simulated").performScrollTo().performClick()
+        rule.onNodeWithTag("gps-lat").performScrollTo().performTextReplacement("-33.8688")
+        rule.onNodeWithTag("gps-lng").performScrollTo().performTextReplacement("-151.2093")
+        rule.onNodeWithTag("gps-alt").performScrollTo().performTextReplacement("58")
+        rule.onNodeWithText("Save").performScrollTo().performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
             listOf(
@@ -109,6 +115,7 @@ class SettingsTest {
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 720x1280@320",
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 1440x2560@560",
                 "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = Library.Settings.SENSORS_OFF)} 1440x2560@560",
+                "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = Library.Settings.SENSORS_OFF, gps = "simulated", gpsLat = -33.8688, gpsLng = -151.2093, gpsAlt = 58.0)} 1440x2560@560",
                 "export",
             ),
             calls,
