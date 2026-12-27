@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.FileObserver
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import java.io.File
 import java.io.IOException
@@ -19,97 +22,269 @@ import java.io.IOException
  * The battery's mode is the container's setting ([Library.Settings.battery]):
  * `host` follows this phone's `ACTION_BATTERY_CHANGED` broadcasts (as before),
  * `simulated` shows the chosen charge and charging state without reading the
- * phone's battery, and `off` means the guest has no battery. A change reaches
- * a running guest: the files are rewritten and the guest's BatteryService is
- * told with `cmd battery`, because healthd alone reads the files only on its
- * own schedule.
+ * phone's battery, and `off` means the guest has no battery.
+ *
+ * Everything is event-driven: the phone's battery broadcasts and a
+ * [FileObserver] on the container's folder (`container.json`). Nothing is
+ * polled. In `host` mode no command is sent to the guest at all: its healthd
+ * reads the files on its own schedule, as it always has, so temperature,
+ * voltage and health keep following the phone. A change of mode while the
+ * guest runs is told to the guest's BatteryService with a shell command
+ * (`cmd battery set` from Android 8.0, `dumpsys battery set` before that),
+ * and switching back to `host` sends one `reset` so it follows healthd again.
  */
 object BatterySync {
     private const val TAG = "NestboxBattery"
 
-    private var receiver: BroadcastReceiver? = null
+    /** Tries for one state before giving up (the files are already right). */
+    private const val MAX_ATTEMPTS = 3
+    private const val RETRY_MS = 2_000L
 
-    /** The last host battery broadcast; also the value used while the mode is host. */
-    @Volatile private var lastIntent: Intent? = null
+    /**
+     * Android 8.0 (API 26) is the first with `cmd battery`, and the first
+     * whose BatteryService can take `present` (`0`: no battery). Before it
+     * only `dumpsys battery set ac|usb|wireless|status|level|invalid` and
+     * `reset` exist: Android 4.4 and 5.1 have no `cmd` at all, and 7.1's
+     * `cmd battery set` prints "Unknown set option: present" (with exit
+     * code 0) and leaves the battery present.
+     */
+    private const val API_CMD_BATTERY = 26
 
-    /** The context and container of the polling thread that follows the setting. */
-    @Volatile private var poller: Thread? = null
-    @Volatile private var polling = false
-    @Volatile private var appContext: Context? = null
-    @Volatile private var containerDir: File? = null
+    private const val CONTAINER_JSON = "container.json"
 
-    /** What the guest's BatteryService was last told, so it is told only on a change. */
-    @Volatile private var lastGuestKey: String? = null
+    /** Output fragments of a shell command that did not do what was asked. */
+    private val FAILURE_WORDS = listOf(
+        "Unknown set option", "Unknown get option", "not found", "Bad value", "No property",
+        "No value specified", "Can't find service", "Exception",
+    )
+
+    @Volatile
+    private var session: Session? = null
 
     /** Writes the current values, then follows changes. Main thread. */
     fun connect(context: Context, containerDir: File) {
-        disconnect(context)
-        val dir = File(containerDir, "power_supply")
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
-                lastIntent = intent
-                write(dir, containerDir, intent)
-            }
-        }
-        // The broadcast is sticky: the current state comes back at once.
-        val now = context.applicationContext.registerReceiver(r, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        receiver = r
-        lastIntent = now
-        if (now != null) write(dir, containerDir, now) else write(dir, containerDir, null)
-        appContext = context.applicationContext
-        this.containerDir = containerDir
-        // Do not poke the guest at once: before it has booted there is no
-        // BatteryService yet, and its healthd reads the files above.
-        lastGuestKey = guestKey(Library.settings(containerDir), now)
-        polling = true
-        poller = Thread({
-            while (polling) {
-                try {
-                    Thread.sleep(2_000)
-                } catch (_: InterruptedException) {
-                    break
-                }
-                if (!polling) break
-                val ctx = appContext ?: break
-                val cdir = this.containerDir ?: break
-                write(dir, cdir, lastIntent)
-                val settings = Library.settings(cdir)
-                val key = guestKey(settings, lastIntent)
-                if (key != lastGuestKey && pokeGuest(ctx, cdir, settings, lastIntent)) lastGuestKey = key
-            }
-        }, "nb-battery").apply { isDaemon = true; start() }
+        disconnect()
+        val s = Session(context.applicationContext, containerDir)
+        session = s
+        s.start()
     }
 
     /** Main thread. The files keep the last values. */
-    fun disconnect(context: Context) {
-        polling = false
-        poller?.interrupt()
-        poller = null
-        appContext = null
-        containerDir = null
-        lastIntent = null
-        lastGuestKey = null
-        val r = receiver ?: return
-        receiver = null
-        try {
-            context.applicationContext.unregisterReceiver(r)
-        } catch (_: IllegalArgumentException) {
-        }
+    fun disconnect() {
+        val s = session
+        session = null
+        s?.close()
     }
 
-    /** The power supply files for [settings], reading the phone only in host mode. */
-    @Synchronized
-    private fun write(dir: File, containerDir: File, intent: Intent?) {
-        val settings = Library.settings(containerDir)
-        val files = when (settings.battery) {
-            Library.Settings.BATTERY_SIMULATED -> simulatedFiles(settings)
-            Library.Settings.BATTERY_OFF -> offFiles()
-            else -> if (intent != null) files(intent) else return
+    /**
+     * One connection to a container: its receiver, its file observer and its
+     * worker thread. A closed session is never reused, so a command still
+     * running for an old guest cannot touch a new one's state.
+     */
+    private class Session(private val app: Context, private val dir: File) {
+        private val thread = HandlerThread("nb-battery").apply { start() }
+        private val handler = Handler(thread.looper)
+
+        private val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                handler.post { onBatteryChanged(intent) }
+            }
         }
-        for ((supply, map) in files) {
-            val d = File(dir, supply)
-            d.mkdirs()
-            for ((name, value) in map) put(File(d, name), value)
+
+        private var observer: FileObserver? = null
+        private var lastIntent: Intent? = null
+
+        /** The mode and key of the values the guest's BatteryService reflects. */
+        private var appliedMode: String? = null
+        private var appliedKey: String? = null
+
+        /** The guest's BatteryService was frozen by our `set` commands and needs `reset`. */
+        private var frozen = false
+
+        /** A state tried [MAX_ATTEMPTS] times and given up, so it is not retried until it changes. */
+        private var givenUpMode: String? = null
+        private var givenUpKey: String? = null
+        private var attempts = 0
+        private var attemptKey: String? = null
+
+        fun start() {
+            // The broadcast is sticky: the current state comes back at once.
+            val sticky = app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            handler.post { initialize(sticky) }
+        }
+
+        fun close() {
+            handler.removeCallbacksAndMessages(null)
+            thread.quitSafely()
+            try {
+                observer?.stopWatching()
+            } catch (_: Exception) {
+            }
+            observer = null
+            try {
+                app.unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+
+        private fun initialize(sticky: Intent?) {
+            lastIntent = sticky
+            // The Settings screen writes container.json (a temporary file, then a rename).
+            val o = object : FileObserver(
+                dir,
+                FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or FileObserver.DELETE or FileObserver.MOVED_FROM,
+            ) {
+                override fun onEvent(event: Int, name: String?) {
+                    if (name == null || name == CONTAINER_JSON) handler.post { onSettingsChanged() }
+                }
+            }
+            observer = o
+            o.startWatching()
+            val settings = Library.settings(dir)
+            write(settings, sticky)
+            // Nothing is told to the guest yet: it is starting, and its healthd
+            // reads the files above at boot (this also covers a cold start in
+            // simulated or off mode).
+            appliedMode = settings.battery
+            appliedKey = guestKey(settings, sticky)
+        }
+
+        /** A phone battery broadcast. Only host mode uses it; the files follow the phone. */
+        private fun onBatteryChanged(intent: Intent) {
+            lastIntent = intent
+            val settings = Library.settings(dir)
+            if (settings.battery != Library.Settings.BATTERY_HOST) return
+            write(settings, intent)
+            if (appliedMode == Library.Settings.BATTERY_HOST) appliedKey = guestKey(settings, intent)
+        }
+
+        /** `container.json` changed: apply the battery setting if it changed. */
+        private fun onSettingsChanged() {
+            val settings = Library.settings(dir)
+            write(settings, lastIntent)
+            val key = guestKey(settings, lastIntent)
+            if (settings.battery == appliedMode) {
+                if (settings.battery == Library.Settings.BATTERY_HOST) {
+                    // Host follows healthd; the files already have the phone's values.
+                    appliedKey = key
+                    return
+                }
+                if (key == appliedKey) return
+            }
+            if (settings.battery == givenUpMode && key == givenUpKey) return
+            apply(settings, key)
+        }
+
+        /** Tells the running guest [settings]'s battery; retries a few times on failure. */
+        private fun apply(settings: Library.Settings, key: String) {
+            if (key != givenUpKey || settings.battery != givenUpMode) {
+                givenUpKey = null
+                givenUpMode = null
+            }
+            if (key != attemptKey) {
+                attemptKey = key
+                attempts = 0
+            }
+            val api = Library.containerApi(dir)
+            val mode = settings.battery
+            if (mode == Library.Settings.BATTERY_HOST) {
+                // Host sends no `set`: only let healthd deliver readings again if frozen.
+                if (!frozen) {
+                    applied(mode, key)
+                    return
+                }
+                if (runGuest(guestResetCommand(api))) {
+                    frozen = false
+                    applied(mode, key)
+                    Log.i(TAG, "battery host: following healthd again (reset)")
+                } else {
+                    failed(mode, key)
+                }
+                return
+            }
+            val commands = guestSetCommands(api, mode, settings.batteryLevel, settings.batteryCharging)
+            if (commands.isEmpty()) {
+                // A version that cannot take the battery away (off before Android 8.0):
+                // leave its level alone. If we had frozen it in another mode, let healthd
+                // deliver the files again.
+                if (!frozen) {
+                    applied(mode, key)
+                    return
+                }
+                if (runGuest(guestResetCommand(api))) {
+                    frozen = false
+                    applied(mode, key)
+                    Log.i(TAG, "battery $mode: not supported on API $api; left the level alone, reset")
+                } else {
+                    failed(mode, key)
+                }
+                return
+            }
+            // A `set` command freezes BatteryService; remember that even if the shell fails part way.
+            frozen = true
+            if (runGuest(commands.joinToString(" && "))) {
+                applied(mode, key)
+                Log.i(TAG, "battery $mode: told the guest (API $api)")
+            } else {
+                failed(mode, key)
+            }
+        }
+
+        private fun applied(mode: String, key: String) {
+            appliedMode = mode
+            appliedKey = key
+            attempts = 0
+            givenUpKey = null
+            givenUpMode = null
+        }
+
+        private fun failed(mode: String, key: String) {
+            attempts++
+            if (attempts >= MAX_ATTEMPTS) {
+                Log.w(TAG, "battery $mode: giving up after $attempts attempts")
+                givenUpMode = mode
+                givenUpKey = key
+                // Treated as handled for this state; a different state is tried again.
+                appliedMode = mode
+                appliedKey = key
+                attempts = 0
+            } else {
+                handler.postDelayed({ retry(key) }, RETRY_MS)
+            }
+        }
+
+        private fun retry(expectedKey: String) {
+            val settings = Library.settings(dir)
+            val key = guestKey(settings, lastIntent)
+            if (key != expectedKey) {
+                onSettingsChanged()
+                return
+            }
+            if (settings.battery == appliedMode && key == appliedKey) return
+            apply(settings, key)
+        }
+
+        /** Runs [command] in the guest; false if it failed or said it did not understand. */
+        private fun runGuest(command: String): Boolean {
+            val r = GuestShell.run(app, listOf("/system/bin/sh", "-c", command), 15, dir.name)
+            val bad = r.exitCode != 0 || FAILURE_WORDS.any { r.output.contains(it) }
+            if (bad) Log.w(TAG, "battery command failed (${r.exitCode}): ${r.output.trim().take(160)}")
+            return !bad
+        }
+
+        /** The power supply files for [settings], reading the phone only in host mode. */
+        private fun write(settings: Library.Settings, intent: Intent?) {
+            val files = when (settings.battery) {
+                Library.Settings.BATTERY_SIMULATED -> simulatedFiles(settings)
+                Library.Settings.BATTERY_OFF -> offFiles()
+                else -> if (intent != null) files(intent) else return
+            }
+            val root = File(dir, "power_supply")
+            for ((supply, map) in files) {
+                val d = File(root, supply)
+                d.mkdirs()
+                for ((name, value) in map) put(File(d, name), value)
+            }
         }
     }
 
@@ -126,67 +301,51 @@ object BatterySync {
 
     /**
      * A simulated battery's charge. A battery that is not charging never
-     * shows 0%: Android's BatteryService shuts a phone down when its battery
-     * is present, at 0% and not charging (`shouldShutdownLocked`).
+     * shows 0%: Android 13's BatteryService shuts a phone down when its
+     * battery is present, at 0% and not charging (`shouldShutdownLocked`).
      */
     internal fun simulatedCapacity(level: Int, charging: Boolean): Int =
         if (charging) level.coerceIn(0, 100) else level.coerceIn(1, 100)
 
     /**
-     * Tells the running guest's BatteryService with `cmd battery set`; sysfs
-     * alone is read by healthd on its own schedule. Every `cmd battery set`
-     * runs BatteryService's checks at once, so the commands are ordered to
-     * never pass through a state Android takes for a dead battery (present,
-     * 0%, not charging: `shutdown,battery`). The guest stays on mains power
-     * (`ac` 1) in every mode, as its files say: on battery its screen would
-     * turn off.
+     * The shell commands that force the guest's BatteryService to [mode]'s
+     * values, in the order they must run; empty when nothing can be told
+     * (`host`, which only follows healthd, and `off` on Android 7.1 and older,
+     * which cannot take the battery away).
+     *
+     * Every `set` runs BatteryService's checks at once. On Android 13
+     * (`shouldShutdownLocked`: present, level 0, not charging -> shutdown)
+     * the commands are ordered to never pass through that state: for a
+     * present battery `level` and `status` go before `present 1`, and a
+     * battery being removed goes `present 0` first. Before Android 8.0 the
+     * check is `level == 0 && !powered`, so mains power goes first there.
+     * The guest stays on mains power (`ac` 1, `usb` 0) in every mode, as its
+     * files say: on battery its screen would turn off.
      */
-    private fun pokeGuest(context: Context, containerDir: File, settings: Library.Settings, intent: Intent?): Boolean {
-        val cmds = ArrayList<String>()
-        val present: Int
-        val level: Int
-        val status: Int
-        when (settings.battery) {
-            Library.Settings.BATTERY_SIMULATED -> {
-                present = 1
-                level = simulatedCapacity(settings.batteryLevel, settings.batteryCharging)
-                // As the files say: a plugged-in battery that charges or does not charge.
-                status = if (settings.batteryCharging) 2 else 4
-            }
-            Library.Settings.BATTERY_OFF -> {
-                present = 0
-                level = 0
-                status = 1
-            }
-            else -> {
-                if (intent == null) return false
-                val b = files(intent)["battery"]!!
-                present = 1
-                level = b["capacity"]?.toIntOrNull() ?: 100
-                status = when (b["status"]) {
-                    "Charging" -> 2
-                    "Full" -> 5
-                    "Not charging" -> 4
-                    else -> 1
-                }
-            }
+    internal fun guestSetCommands(api: Int, mode: String, level: Int, charging: Boolean): List<String> {
+        if (mode == Library.Settings.BATTERY_HOST) return emptyList()
+        val modern = api >= API_CMD_BATTERY
+        val prefix = if (modern) "cmd battery set " else "dumpsys battery set "
+        if (mode == Library.Settings.BATTERY_OFF) {
+            // `present` is only settable from Android 8.0.
+            if (!modern) return emptyList()
+            return listOf("present 0", "level 0", "status 1", "ac 1", "usb 0").map { prefix + it }
         }
-        if (present == 0) {
-            // No battery: take it away first, so the rest cannot look like a dead one.
-            cmds += "present 0"; cmds += "level $level"; cmds += "status $status"
-        } else if (level > 0) {
-            // A real charge first (no shutdown at a level above 0), then the status, and present last.
-            cmds += "level $level"; cmds += "status $status"; cmds += "present 1"
+        val charge = simulatedCapacity(level, charging)
+        val status = if (charging) 2 else 4
+        val keys = if (modern) {
+            if (charge > 0) listOf("level $charge", "status $status", "present 1", "ac 1", "usb 0")
+            else listOf("status $status", "level $charge", "present 1", "ac 1", "usb 0")
         } else {
-            // 0% charging: charging first, then the level, present last.
-            cmds += "status $status"; cmds += "level $level"; cmds += "present 1"
+            // No `present` before Android 8.0; mains power first so 0% is never unpowered.
+            listOf("ac 1", "usb 0", "status $status", "level $charge")
         }
-        cmds += "ac 1"; cmds += "usb 0"
-        val cmd = cmds.joinToString("; ") { "cmd battery set $it" }
-        val r = GuestShell.run(context, listOf("/system/bin/sh", "-c", cmd), 15, containerDir.name)
-        Log.i(TAG, "battery ${settings.battery}: cmd battery exit ${r.exitCode}")
-        return r.exitCode == 0
+        return keys.map { prefix + it }
     }
+
+    /** The shell command that lets the guest's BatteryService follow healthd again. */
+    internal fun guestResetCommand(api: Int): String =
+        if (api >= API_CMD_BATTERY) "cmd battery reset" else "dumpsys battery reset"
 
     /** The virtual battery: the chosen charge and charging state; the guest stays on mains power. */
     internal fun simulatedFiles(level: Int, charging: Boolean): Map<String, Map<String, String>> = mapOf(

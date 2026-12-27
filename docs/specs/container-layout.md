@@ -234,18 +234,52 @@ The battery mode is a setting of the virtual phone (`battery` in
   mains power only.
 
 A change of the setting reaches a running guest: `BatterySync` rewrites the
-files and tells the guest's BatteryService with `cmd battery set present`,
-`level` and `status` (healthd alone reads the files only on its own
-schedule). Every `cmd battery set` makes Android 13's BatteryService run its
-shutdown check at once (`shouldShutdownLocked`: battery present, level 0 and
-not charging -> `shutdown,battery`), so the commands are ordered to never
-pass through that state: for a present battery `level` and `status` go
-before `present 1`, and a battery being removed goes `present 0` first. A
-simulated battery that is not charging shows at least 1% for the same
-reason. The guest stays on mains power in every mode (`ac` 1), as its files
+files and, for `simulated` and `off`, tells the guest's BatteryService with
+a shell command (healthd alone reads the files only on its own schedule).
+`BatterySync` is event-driven: it listens to the phone's battery broadcasts
+and to `container.json` (a `FileObserver` on the container's folder), and
+polls nothing.
+
+`host` sends no command at all: the guest's healthd delivers the phone's
+level, voltage, temperature and health as it always has. Switching from
+another mode back to `host` sends one `reset` (`cmd battery reset`, or
+`dumpsys battery reset` before Android 8.0), so healthd's readings reach
+the guest again after the frozen state of `set`; nothing else is sent.
+
+Which command, by the guest's Android version (its `rom.json`'s
+`android_api`, else `ro.build.version.sdk`):
+
+| Guest | Command | Notes |
+|---|---|---|
+| Android 8.0+ (API 26+) | `cmd battery set ac/usb/status/level/present ...`, `cmd battery reset` | `present` is settable: `off` takes the battery away |
+| Android 7.1 (API 25) | `dumpsys battery set ac/usb/status/level ...`, `dumpsys battery reset` | `cmd battery` exists but prints `Unknown set option: present` (exit code 0) and leaves the battery present, so `present` is never sent; `off` is done through the files only (healthd reads `present` 0 and `capacity` 0 together) |
+| Android 4.4, 5.1 (API 19, 22) | `dumpsys battery set ac/usb/status/level ...`, `dumpsys battery reset` | no `cmd` at all |
+
+Every `set` runs BatteryService's checks at once. On Android 13
+(`shouldShutdownLocked`: present, level 0, not charging -> shutdown) the
+commands are ordered to never pass through that state: for a present
+battery `level` and `status` go before `present 1`, and a battery being
+removed goes `present 0` first. Before Android 8.0 the check is
+`level == 0 && !powered`, so mains power goes first there. A simulated
+battery that is not charging shows at least 1% for the same reason. The
+guest stays on mains power in every mode (`ac` 1, `usb` 0), as its files
 say: on battery its screen would turn off as described above, and a
 simulated battery that does not charge is `Not charging` (status 4), as a
 plugged-in battery that does not charge.
+
+`off` cannot be told to a guest before Android 8.0 with a command (its
+BatteryService cannot take the battery away); the files say `present` 0
+and `capacity` 0 and healthd reads them on its own schedule, so the guest
+shows no battery within a minute, without its level ever being set to 0 by
+a command. On Android 8.0+ `off` sends `present 0`, `level 0` and
+`status 1` at once.
+
+A command that fails, or whose output says it was not understood
+(`Unknown set option`, `not found`, ...), is tried at most three times, two
+seconds apart; after that the state is given up until the setting or the
+phone's battery changes again (the files are already right). Switching
+mode back from a frozen `set` sends `reset`, so the guest is never left
+ignoring healthd.
 The reason is the guest's screen. The images keep it on while plugged in
 (`stay_on_while_plugged_in` 1, as on the emulator, and as healthd reports
 a device without a battery). On battery it turns off after a minute, and
