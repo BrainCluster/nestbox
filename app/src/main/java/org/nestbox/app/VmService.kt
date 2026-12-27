@@ -495,7 +495,7 @@ open class VmService : Service() {
             pb.start()
         } catch (e: Exception) {
             Log.e(Vm.TAG, "cannot start the supervisor", e)
-            BatterySync.disconnect(this)
+            BatterySync.disconnect()
             synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
             ContainerLock.release(id)
             publish()
@@ -568,7 +568,7 @@ open class VmService : Service() {
         AudioOut.disconnect()
         AudioIn.disconnect()
         ClipSync.disconnect()
-        BatterySync.disconnect(this)
+        BatterySync.disconnect()
         withMicrophone = false
     }
 

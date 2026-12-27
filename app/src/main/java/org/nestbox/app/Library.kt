@@ -202,7 +202,27 @@ object Library {
          * driver either way.
          */
         val angle: Boolean = true,
-    )
+        /**
+         * The guest's battery (container-layout.md section 2.3):
+         * [BATTERY_HOST] follows this phone, [BATTERY_SIMULATED] shows
+         * [batteryLevel] and [batteryCharging], [BATTERY_OFF] has no battery.
+         * Unknown values read as host.
+         */
+        val battery: String = BATTERY_HOST,
+        /** The simulated battery's charge, 0 to 100. */
+        val batteryLevel: Int = 75,
+        /** The simulated battery is charging. */
+        val batteryCharging: Boolean = false,
+    ) {
+        companion object {
+            const val BATTERY_HOST = "host"
+            const val BATTERY_SIMULATED = "simulated"
+            const val BATTERY_OFF = "off"
+        }
+    }
+
+    /** The battery modes: host (the phone's battery), simulated, off. */
+    val BATTERY_MODES = listOf(Settings.BATTERY_HOST, Settings.BATTERY_SIMULATED, Settings.BATTERY_OFF)
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
 
@@ -264,6 +284,9 @@ object Library {
             blockAds = s.optBoolean("blockAds", true),
             translate32 = s.optBoolean("translate32", false),
             angle = s.optBoolean("angle", true),
+            battery = s.optString("battery", Settings.BATTERY_HOST).takeIf { it in BATTERY_MODES } ?: Settings.BATTERY_HOST,
+            batteryLevel = s.optInt("batteryLevel", 75).coerceIn(0, 100),
+            batteryCharging = s.optBoolean("batteryCharging", false),
         )
     }
 
@@ -300,7 +323,10 @@ object Library {
                 .put("microphone", settings.microphone).put("sensors", settings.sensors)
                 .put("su", settings.rootForApps)
                 .put("blockAds", settings.blockAds).put("translate32", settings.translate32)
-                .put("angle", settings.angle),
+                .put("angle", settings.angle)
+                .put("battery", settings.battery)
+                .put("batteryLevel", settings.batteryLevel.coerceIn(0, 100))
+                .put("batteryCharging", settings.batteryCharging),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

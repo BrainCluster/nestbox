@@ -19,6 +19,9 @@ in `container.json` under `settings` (container-layout.md section 2):
 | `angle` | true | on a Mali GPU (the GL vendor/renderer string, from a throw-away EGL context) with a guest of Android 12 and later: `VmService` has the renderer draw through ANGLE on Vulkan instead of the phone's OpenGL ES driver, which draws the guest's layers wrongly there. Off: the phone's own driver. Other GPUs keep their own driver; without ANGLE's libraries, or when they cannot be loaded, the phone's driver is tried next and SwiftShader after that. One driver for the life of the `:vm` process, as with the GPU and CPU renderers |
 | `sensors` | true | the guest has the phone's accelerometer, gyroscope and compass, with readings while its display is shown (sensors.md); false: VmService does not pass `--sensors` and the guest lists no motion sensors |
 | `microphone` | false | guest apps record from the phone's microphone while they record (audio.md section 4); turning it on asks for the permission, and a refusal saves it off. False, or without the permission: the guest records silence |
+| `battery` | `host` | the guest's battery (container-layout.md section 2.3): `host` follows this phone's battery and sends the guest no command; `simulated` shows `batteryLevel` (0-100) and `batteryCharging`; `off` gives the guest no battery. A change reaches a running guest through its BatteryService (`cmd battery` from Android 8.0, `dumpsys battery` before; `off` before 8.0 through the files only) |
+| `batteryLevel` | 75 | the simulated battery's charge, 0 to 100 |
+| `batteryCharging` | false | the simulated battery is charging |
 
 The name can be changed too. Changes take effect at the next start. The
 UI process writes `container.json` directly (write to a temporary file,

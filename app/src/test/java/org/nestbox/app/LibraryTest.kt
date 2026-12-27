@@ -75,4 +75,58 @@ class LibraryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun batteryDefaultsToHostAndKeepsOlderContainers() {
+        val dir = Files.createTempDirectory("nb-lib-battery").toFile()
+        try {
+            // A container made before the setting existed: host, the phone's battery.
+            val old = dir.resolve("old").apply { mkdir() }
+            old.resolve("container.json").writeText("""{"settings":{"gpu":true}}""")
+            val s0 = Library.settings(old)
+            assertEquals("host", s0.battery)
+            assertEquals(75, s0.batteryLevel)
+            assertEquals(false, s0.batteryCharging)
+
+            val work = dir.resolve("work").apply { mkdir() }
+            Library.updateContainer(
+                work, "Work",
+                Library.Settings(battery = "simulated", batteryLevel = 42, batteryCharging = true),
+                Library.Screen.DEFAULT,
+            )
+            val s = Library.settings(work)
+            assertEquals("simulated", s.battery)
+            assertEquals(42, s.batteryLevel)
+            assertTrue(s.batteryCharging)
+            // Changing another setting leaves the battery mode as it was.
+            // (A fresh directory: on Windows renameTo does not replace a file.)
+            val work2 = dir.resolve("work2").apply { mkdir() }
+            Library.updateContainer(work2, "Work 2", s.copy(gpu = false), Library.Screen.DEFAULT)
+            assertEquals("simulated", Library.settings(work2).battery)
+            assertEquals(false, Library.settings(work2).gpu)
+
+            val off = dir.resolve("off").apply { mkdir() }
+            Library.updateContainer(off, "Off", Library.Settings(battery = "off"), Library.Screen.DEFAULT)
+            assertEquals("off", Library.settings(off).battery)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batteryModeValuesAreValidated() {
+        val dir = Files.createTempDirectory("nb-lib-battery2").toFile()
+        try {
+            // An unknown mode reads as host; the charge stays within 0..100.
+            dir.resolve("container.json").writeText("""{"settings":{"battery":"bogus","batteryLevel":150}}""")
+            val s = Library.settings(dir)
+            assertEquals("host", s.battery)
+            assertEquals(100, s.batteryLevel)
+            dir.resolve("container.json").writeText("""{"settings":{"battery":"simulated","batteryLevel":-3}}""")
+            assertEquals(0, Library.settings(dir).batteryLevel)
+            assertEquals(listOf("host", "simulated", "off"), Library.BATTERY_MODES)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
