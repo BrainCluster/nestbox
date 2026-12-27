@@ -240,10 +240,15 @@ says which mode a running guest uses. The display's Surface reaches the
 renderer in the `:vm` process through `IVmService.attachSurface`.
 
 On a Mali GPU (the GL vendor/renderer string of the phone's GL, read in a
-throw-away EGL context, contains "Mali") with a guest of Android 12 and
-later, the renderer can draw through ANGLE on Vulkan instead of the phone's
-OpenGL ES driver, which draws the guest's layers wrongly there: striped or
-black layers and a hidden wallpaper at boot (Redmi K70 Ultra, Android 13).
+throw-away EGL context, contains "Mali") the renderer can draw through ANGLE
+on Vulkan instead of the phone's OpenGL ES driver, which draws the guest's
+layers wrongly there: striped or black layers and a hidden wallpaper at boot
+(Redmi K70 Ultra, Mali-G720). That was seen for guests from Android 4.4 to
+11: Android 4.4 black and flickering, Android 5.1 with the launcher crashing,
+Android 7.1 faded then black, Android 11 with a black wallpaper and striped
+status bar, Android 12 and 13 with a hidden wallpaper. ANGLE on Vulkan drew
+each of them correctly, so the rule does not depend on the guest's Android
+version.
 The per-phone setting `angle` (default on; settings-logs.md) allows it.
 ANGLE is built from source at a pinned revision (`tools/nb.py`'s
 `build_angle()`; renderer/README.md) and packaged in the APK, so the phone
@@ -256,8 +261,8 @@ among the app's own library directory, `/system/lib64`, `/system_ext/lib64`,
 `/product/lib64`, `/vendor/lib64` and `/odm/lib64` is used (the app's own
 comes first, so a phone's copy is only a fallback); when ANGLE cannot be
 loaded or started the phone's own GL driver is tried before the start
-fails (then SwiftShader, as above). Other GPUs, guests before Android 12
-and virtual phones with ANGLE turned off keep the phone's GL driver.
+fails (then SwiftShader, as above). Other GPUs and virtual phones with ANGLE
+turned off keep the phone's GL driver.
 Turning the GPU off still selects software rendering.
 The choice of driver is per `:vm` process, like the GPU/CPU choice:
 `Renderer.fits` lets a start take a slot whose renderer already runs on the
