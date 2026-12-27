@@ -114,6 +114,33 @@ and the display always shows the guest in its own orientation
 tablet whose natural orientation is landscape would be wrong, as the
 display is.
 
+**Simulated readings.** The virtual phone's `sensors` setting
+(settings-logs.md section 1) is `host` (the default, as above), `simulated`
+or `off`; the older `true`/`false` values read as `host`/`off`. With
+`simulated`, `VmService` passes `--sensors accel,gyro,mag` whatever sensors
+the phone has, so the guest lists all three kinds; `SensorBridge` does not
+register the phone's `SensorManager` listeners and instead sends a fixed
+`Sample` for each kind the guest subscribes to, at the guest's period: a
+phone lying still on a table, facing magnetic north -
+
+| Kind | x | y | z |
+|---|---|---|---|
+| accelerometer | 0 | 0 | 9.81 m/s² |
+| gyroscope | 0 | 0 | 0 |
+| magnetometer | 0 | 42 | 0 µT |
+
+Each reading carries the current `SystemClock.elapsedRealtimeNanos()` as its
+timestamp, the clock of `CLOCK_BOOTTIME` that the phone's own sensor events
+use and apps compare it with (section 3); it does not stop while the phone
+sleeps. The values do not change, so tilt, shake and compass apps see a
+motionless phone. `off` passes no `--sensors`: the guest lists no motion sensors.
+
+`host` and `simulated` both pass `--sensors`, so the guest's sensor list is
+the same; the mode is read in `SensorBridge` when the display opens and the
+guest subscribes, so switching between them takes effect when the display
+is opened again. `off` changes the `--sensors` boot argument and therefore
+takes effect at the virtual phone's next start.
+
 ## 5. ROMs
 
 | ROM | HAL | sensors |
