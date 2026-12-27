@@ -25,6 +25,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <map>
@@ -75,6 +76,8 @@ std::vector<RenderThread*> s_threads;
 // When each guest process seen on a connection started (field 22 of
 // /proc/<pid>/stat), to tell it from a later process with the same pid.
 std::map<int, unsigned long long> s_procStart;
+// Set before a guest starts, read by the render threads (RenderControl.cpp).
+std::atomic<bool> s_noHostErrors{false};
 
 void logLine(const char* fmt, ...) {
     va_list ap;
@@ -204,6 +207,8 @@ void reapFinished() {
 }  // namespace
 
 extern "C" {
+
+bool nb_no_host_errors(void) { return s_noHostErrors; }
 
 void nb_frame_posted(void) {
     uint32_t* t = s_trailer;
@@ -367,6 +372,11 @@ Java_org_nestbox_app_Renderer_nativeSetSurface(JNIEnv* env, jobject, jobject sur
     s_surface = win;
     s_window->repaint();
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_nestbox_app_Renderer_nativeSetNoHostErrors(JNIEnv*, jobject, jboolean on) {
+    s_noHostErrors = on == JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL

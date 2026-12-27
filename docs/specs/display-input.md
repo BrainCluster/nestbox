@@ -347,6 +347,22 @@ extensions, EGL 1.4 with `EGL_KHR_image_base` and
 `renderer/README.md`. The 320 dpi no longer decides the guest's density:
 `qemu.sf.lcd_density` (section 10) overrides it.
 
+Android 9 is also told `ANDROID_EMU_gles_no_host_error` (2026-12-28, issue
+21). Its libhwui is built with `hwui_enable_opengl_validation`, as in AOSP:
+after every GL call it calls `glGetError`, about 190 times a frame, and each
+was a round trip to the renderer. With this feature the guest's
+`libGLESv2_enc` answers from the errors it finds itself. Scrolling Settings
+on the F3, two runs each on one running guest:
+
+| | without | with |
+|---|---|---|
+| median frame | 26, 26 ms | 12, 16 ms |
+| janky frames | 99, 99% | 31, 49% |
+
+An app on Android 9 then does not see errors that only the phone's driver
+finds. Android 13's library does not know the feature, and Android 11's
+libhwui asks once a frame and got no faster, so no other version is told.
+
 ### 9.6 Not done
 
 Vsync from the host; screenshots and the UI test's drawer check in this

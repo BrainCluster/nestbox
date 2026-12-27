@@ -449,6 +449,7 @@ open class VmService : Service() {
             Renderer.start(s.width, s.height, libDir = libDir, angle = angleFor(dir)) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
+        Renderer.setGuestApi(api)
         synchronized(lock) { machine.drawing(onGpu, rendered) }
         publish()
         val driver = when {

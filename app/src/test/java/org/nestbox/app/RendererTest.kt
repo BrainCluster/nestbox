@@ -76,4 +76,10 @@ class RendererTest {
         assertFalse(Renderer.angleWanted(angleSetting = false, mali = true))
         assertFalse(Renderer.angleWanted(angleSetting = false, mali = false))
     }
+
+    /** Issue 21: only Android 9 answers glGetError itself; the others keep the driver's errors. */
+    @Test
+    fun onlyAndroid9HidesHostErrors() {
+        assertEquals(listOf(28), (19..36).filter { Renderer.hidesHostErrors(it) })
+    }
 }

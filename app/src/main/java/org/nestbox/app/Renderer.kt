@@ -44,6 +44,7 @@ object Renderer {
         surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int,
     ): Boolean
     private external fun nativeRepaint()
+    private external fun nativeSetNoHostErrors(on: Boolean)
     private external fun nativeShot(path: String): Boolean
 
     /**
@@ -216,6 +217,20 @@ object Renderer {
         Os.unsetenv("ANDROID_GLESv2_LIB")
         Os.unsetenv("ANDROID_GLESv1_LIB")
         Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
+    }
+
+    /**
+     * Android 9's UI toolkit asks for GL errors after every call it makes,
+     * about 190 times a frame, and waited for this renderer each time. Its
+     * GL library can answer by itself (display-input.md section 9.5). Apps
+     * there then do not see the errors only the phone's driver finds, so
+     * the other versions, which gain nothing, keep asking.
+     */
+    internal fun hidesHostErrors(api: Int): Boolean = api == 28
+
+    /** Tells the started renderer the Android version (API level) of the guest that starts next. */
+    fun setGuestApi(api: Int) {
+        if (started) nativeSetNoHostErrors(hidesHostErrors(api))
     }
 
     /**
