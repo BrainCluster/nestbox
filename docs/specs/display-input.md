@@ -540,7 +540,9 @@ The card has the virtual phone's name at the top and three tabs:
   are copied and installed together in one package-manager session
   (`pm install-create`, `pm install-write` per APK, `pm install-commit`;
   `ApkInstaller.installPhoneApp`), so split apps go in whole. The list
-  needs `QUERY_ALL_PACKAGES` (Android 11+ hides other apps otherwise).
+  shows the apps with a launcher icon: on Android 11+ package visibility
+  needs the `<intent>` query for MAIN/LAUNCHER in the manifest (no
+  `QUERY_ALL_PACKAGES` permission is requested).
 - **Tools** - the former menu actions: **Install app...** (an APK file
   from the phone), **Capture screen** (a `PixelCopy` of the surface, the
   guest upright and without the panel, saved as a PNG in the phone's
