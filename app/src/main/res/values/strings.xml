@@ -1,4 +1,106 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nestbox</string>
+
+    <!-- The menu over a running virtual phone (DisplayMenu.kt). -->
+    <string name="menu_handle">Nestbox menu</string>
+    <string name="menu_virtual_phone">Virtual phone</string>
+    <string name="menu_android_version">Android %1$s</string>
+    <string name="menu_stop_title">Stop %1$s?</string>
+    <string name="menu_stop_text">Its apps are closed, as when a phone is switched off. Nothing is deleted.</string>
+    <string name="menu_stop_confirm">Stop</string>
+    <string name="menu_cancel">Cancel</string>
+    <string name="menu_install_failed_title">Could not install the app</string>
+    <string name="common_ok">OK</string>
+
+    <!-- The floating card inside the running virtual phone (InPhonePanel.kt). -->
+    <string name="panel_close">Close</string>
+    <string name="panel_tab_system">System</string>
+    <string name="panel_tab_apps">Apps</string>
+    <string name="panel_tab_tools">Tools</string>
+    <string name="panel_row_system">System</string>
+    <string name="panel_row_display">Display</string>
+    <string name="panel_row_rendering">Rendering</string>
+    <string name="panel_row_cpu_memory">Phone CPU · memory</string>
+    <string name="panel_row_live_fps">Live FPS</string>
+    <string name="panel_row_guest_memory">Guest memory</string>
+    <string name="panel_row_phone_temp">Phone temperature</string>
+    <string name="panel_row_phone">Phone</string>
+    <string name="panel_row_engine">Engine</string>
+    <string name="panel_display_value">%1$d×%2$d · %3$d dpi</string>
+    <string name="panel_render_gpu">Phone GPU</string>
+    <string name="panel_render_swiftshader">SwiftShader (CPU)</string>
+    <string name="panel_render_guest_software">Guest software rendering</string>
+    <string name="panel_cpu_memory_value">%1$d cores · %2$d GB</string>
+    <string name="panel_value_gb">%1$s GB</string>
+    <string name="panel_value_temp">%1$d°C</string>
+    <string name="panel_value_dash">—</string>
+    <string name="panel_console">Console</string>
+    <string name="panel_back">Back</string>
+    <string name="panel_home">Home</string>
+    <string name="panel_recents">Recents</string>
+    <string name="panel_stop">Stop</string>
+    <string name="panel_volume_up">Volume +</string>
+    <string name="panel_volume_down">Volume −</string>
+    <string name="panel_power">Power</string>
+
+    <!-- Apps tab: the phone's apps, installed into the running guest. -->
+    <string name="phone_apps_search">Search phone apps…</string>
+    <string name="phone_apps_loading">Loading…</string>
+    <string name="phone_apps_empty">No matching apps</string>
+    <string name="phone_apps_install">Install</string>
+    <string name="phone_apps_installing">Installing…</string>
+    <string name="phone_apps_installed">Installed</string>
+    <string name="phone_apps_installed_toast">Installed %1$s. It is in the virtual phone\'s app list.</string>
+    <string name="phone_apps_size_mb">%1$s MB</string>
+    <string name="install_phone_not_found">%1$s is not installed on this phone.</string>
+    <string name="install_phone_no_files">The app\'s APK files were not found on this phone.</string>
+    <string name="install_phone_read_failed">The app\'s files could not be read: %1$s</string>
+    <string name="install_phone_guest_not_running">The virtual phone is not running. Start it first.</string>
+    <string name="install_phone_no_guest">No virtual phone is running. Start one first.</string>
+
+    <!-- Tools tab. -->
+    <string name="tool_install_app">Install app…</string>
+    <string name="tool_install_detail">Choose an APK file on this phone</string>
+    <string name="tool_install_action">Choose</string>
+    <string name="tool_capture">Capture screen</string>
+    <string name="tool_capture_detail">Save the guest screen as a PNG</string>
+    <string name="tool_capture_action">Capture</string>
+    <string name="tool_stats">Stats</string>
+    <string name="tool_stats_detail">Memory, CPU and storage</string>
+    <string name="tool_view">View</string>
+    <string name="tool_fps">FPS display</string>
+    <string name="tool_fps_detail_on">Shown over the virtual phone</string>
+    <string name="tool_fps_detail_off">Hidden</string>
+    <string name="tool_settings">Settings</string>
+    <string name="tool_settings_detail">Virtual phone settings</string>
+    <string name="tool_toggle_on">ON</string>
+    <string name="tool_toggle_off">OFF</string>
+    <string name="tool_open">Open</string>
+    <string name="tool_clipboard">Clipboard sync</string>
+    <string name="tool_clipboard_detail">Phone → guest text</string>
+    <string name="tool_send">Send</string>
+    <string name="tool_clipboard_empty">The phone\'s clipboard is empty</string>
+    <string name="tool_clipboard_sent">Sent to the guest\'s clipboard</string>
+    <string name="tool_diagnostics">Guest diagnostics</string>
+    <string name="tool_diagnostics_detail">Engine log and kernel log</string>
+
+    <!-- Guest diagnostics view. -->
+    <string name="diag_title">Guest diagnostics</string>
+    <string name="diag_close">Close</string>
+    <string name="diag_copy">Copy</string>
+    <string name="diag_reload">Reload</string>
+    <string name="diag_clip_label">Nestbox diagnostics</string>
+    <string name="diag_none">(none)</string>
+    <string name="diag_header">== Nestbox diagnostics ==</string>
+    <string name="diag_uptime">uptime: %1$s</string>
+    <string name="diag_load">load: %1$s</string>
+    <string name="diag_na">n/a</string>
+    <string name="diag_engine">== Engine logs ==</string>
+    <string name="diag_kernel">== Kernel log (kmsg.log) ==</string>
+
+    <!-- FPS display over the guest, off by default (FpsHud.kt). -->
+    <string name="hud_fps">%1$d FPS • %2$s ms • %3$d%% CPU</string>
+    <string name="hud_fps_zero">0 FPS • — ms • %1$d%% CPU</string>
+    <string name="hud_connecting">Connecting • %1$d%% CPU</string>
 </resources>

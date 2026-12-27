@@ -4,20 +4,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.geometry.Offset
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** The menu over a virtual phone's screen (display-input.md section 13). */
+/** The floating panel over a virtual phone's screen (display-input.md section 13). */
 @RunWith(AndroidJUnit4::class)
 class DisplayMenuTest {
     @get:Rule
@@ -28,8 +28,10 @@ class DisplayMenuTest {
     private val actions = object : DisplayMenuActions {
         override fun guestKey(code: Int) { calls += "key $code" }
         override fun installApp() { calls += "install" }
+        override fun installPhoneApp(pkg: String) { calls += "phone $pkg" }
         override fun screenshot() { calls += "screenshot" }
         override fun stats() { calls += "stats" }
+        override fun toggleFpsHud() { calls += "fps" }
         override fun openSettings() { calls += "settings" }
         override fun backToNestbox() { calls += "back" }
         override fun stop() { calls += "stop" }
@@ -40,7 +42,7 @@ class DisplayMenuTest {
 
     private fun show() {
         rule.setContent {
-            MaterialTheme { DisplayMenu(open, { open = it }, DisplayMenuState("Games", api), actions) }
+            MaterialTheme { DisplayMenu(open, { open = it }, DisplayMenuState("Games", api, containerId = "games"), actions) }
         }
     }
 
@@ -49,13 +51,19 @@ class DisplayMenuTest {
         rule.onNodeWithTag("menu-panel").assertExists()
     }
 
+    private fun openTab(name: String) {
+        openMenu()
+        rule.onNodeWithTag("panel-tab-$name").performClick()
+    }
+
     @Test
     fun theHandleOpensItAndTheScrimClosesIt() {
         show()
         rule.onNodeWithTag("menu-panel").assertDoesNotExist()
         openMenu()
         rule.onNodeWithText("Games").assertExists()
-        rule.onNodeWithText("Android 5.1").assertExists()
+        // The first row names the Android version and the container id.
+        rule.onNodeWithText("Android 5.1 · games").assertExists()
         // The handle hides while the menu is open.
         rule.onNodeWithTag("menu-handle").assertDoesNotExist()
         // Beside the panel, which covers the scrim's middle.
@@ -66,36 +74,75 @@ class DisplayMenuTest {
     }
 
     @Test
-    fun eachItemDoesItsThingAndCloses() {
+    fun theSystemTabHasTheKeysAndControls() {
         show()
-        val items = listOf(
-            "key-Back" to "key ${GuestKeys.BACK}",
-            "key-Home" to "key ${GuestKeys.HOME}",
-            "key-Recent apps" to "key ${GuestKeys.APP_SWITCH}",
-            "menu-Install app…" to "install",
-            "menu-Take screenshot" to "screenshot",
-            "menu-Stats" to "stats",
-            "menu-Settings" to "settings",
-            "menu-Back to Nestbox" to "back",
+        openMenu()
+        // The card starts on the System tab.
+        rule.onNodeWithTag("panel-tab-system").assertExists()
+        rule.onNodeWithTag("panel-close").performClick()
+        rule.onNodeWithTag("menu-panel").assertDoesNotExist()
+        val keys = listOf(
+            "panel-back" to "key ${GuestKeys.BACK}",
+            "panel-home" to "key ${GuestKeys.HOME}",
+            "panel-recents" to "key ${GuestKeys.APP_SWITCH}",
         )
-        for ((tag, call) in items) {
+        for ((tag, call) in keys) {
             openMenu()
             rule.onNodeWithTag(tag).performClick()
             rule.onNodeWithTag("menu-panel").assertDoesNotExist()
             assertEquals(call, calls.last())
         }
-        assertEquals(items.size, calls.size)
+        openMenu()
+        rule.onNodeWithTag("panel-volume-up").performClick()
+        assertEquals("key 115", calls.last())
+        rule.onNodeWithTag("panel-volume-down").performClick()
+        assertEquals("key 114", calls.last())
+        rule.onNodeWithTag("panel-power").performClick()
+        assertEquals("key 116", calls.last())
+        rule.onNodeWithTag("panel-console").performClick()
+        rule.onNodeWithTag("menu-panel").assertDoesNotExist()
+        assertEquals("back", calls.last())
+    }
+
+    @Test
+    fun theToolsTabKeepsTheMenuActions() {
+        show()
+        val closing = listOf(
+            "tool-install-app" to "install",
+            "tool-capture" to "screenshot",
+            "tool-stats" to "stats",
+            "tool-settings" to "settings",
+        )
+        for ((tag, call) in closing) {
+            openTab("tools")
+            rule.onNodeWithTag(tag).performClick()
+            rule.onNodeWithTag("menu-panel").assertDoesNotExist()
+            assertEquals(call, calls.last())
+        }
+        // The FPS display switch keeps the card open.
+        openTab("tools")
+        rule.onNodeWithTag("tool-fps").performClick()
+        assertEquals("fps", calls.last())
+        rule.onNodeWithTag("menu-panel").assertExists()
+        assertEquals(closing.size + 1, calls.size)
+    }
+
+    @Test
+    fun theAppsTabListsThePhonesApps() {
+        show()
+        openTab("apps")
+        rule.onNodeWithTag("phone-apps-search").assertExists()
     }
 
     @Test
     fun stoppingAsksFirst() {
         show()
         openMenu()
-        rule.onNodeWithTag("menu-Stop virtual phone").performClick()
+        rule.onNodeWithTag("panel-stop").performClick()
         rule.onNodeWithText("Stop Games?").assertExists()
         rule.onNodeWithText("Cancel").performClick()
         assertEquals(emptyList<String>(), calls)
-        rule.onNodeWithTag("menu-Stop virtual phone").performClick()
+        rule.onNodeWithTag("panel-stop").performClick()
         rule.onNodeWithTag("confirm-stop").performClick()
         assertEquals(listOf("stop"), calls)
         rule.onNodeWithTag("menu-panel").assertDoesNotExist()
@@ -107,7 +154,7 @@ class DisplayMenuTest {
         api = 19
         show()
         openMenu()
-        rule.onNodeWithTag("key-Home").assertExists()
-        rule.onNodeWithTag("key-Recent apps").assertDoesNotExist()
+        rule.onNodeWithTag("panel-home").assertExists()
+        rule.onNodeWithTag("panel-recents").assertDoesNotExist()
     }
 }

@@ -17,6 +17,14 @@
     <queries>
         <!-- Shizuku, for the phone check's fixes. -->
         <package android:name="moe.shizuku.privileged.api" />
+        <!-- The Apps tab of the in-phone panel lists the launcher apps on this
+             phone so one can be installed into the running virtual phone. On
+             Android 11 and later package visibility hides other apps; this
+             intent query makes the apps with a launcher icon visible. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

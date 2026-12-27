@@ -13,11 +13,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +36,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
@@ -121,11 +128,28 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** Nestbox's menu over the guest. */
     private var menuOpen by mutableStateOf(false)
+
+    /** Opens or closes the card; FPS is sampled while it is open (or the HUD is on). */
+    private fun showMenu(open: Boolean) {
+        menuOpen = open
+        startHudSampling()
+    }
     private var menuState by mutableStateOf(DisplayMenuState())
     private var statsOpen by mutableStateOf(false)
 
+    /** The FPS display over the guest (FpsHud): off unless turned on in the menu. */
+    private var hudEnabled by mutableStateOf(false)
+    private var hudFps by mutableIntStateOf(-1)
+    private var hudCpu by mutableIntStateOf(-1)
+    private var hudJob: Job? = null
+
     /** Why the last install failed, shown until dismissed. */
     private var installFailure by mutableStateOf<String?>(null)
+
+    /** The phone app being installed into the guest from the panel's Apps tab, or null. */
+    private var phoneInstalling by mutableStateOf<String?>(null)
+    /** The phone apps installed into the guest from the panel's Apps tab. */
+    private var phoneInstalled by mutableStateOf<Set<String>>(emptySet())
 
     private val pickApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -154,10 +178,40 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         override fun installApp() =
             pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
 
+        override fun installPhoneApp(packageName: String) {
+            if (phoneInstalling != null) return
+            phoneInstalling = packageName
+            val id = shown?.containerId ?: containerId
+            // Installing blocks (guest shell, pm): off the main thread. Run by the activity, not
+            // the card's composition, so closing the card does not cancel it or lose its result.
+            thread(name = "nb-phone-install") {
+                val o = ApkInstaller.installPhoneApp(this@DisplayActivity, packageName, id)
+                runOnUiThread {
+                    phoneInstalling = null
+                    when (o) {
+                        is ApkInstaller.Outcome.Installed -> {
+                            phoneInstalled = phoneInstalled + packageName
+                            Toast.makeText(
+                                this@DisplayActivity, getString(R.string.phone_apps_installed_toast, o.label), Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        is ApkInstaller.Outcome.Failed -> installFailure = o.reason
+                    }
+                }
+            }
+        }
+
         override fun screenshot() = this@DisplayActivity.screenshot()
 
         override fun stats() {
             statsOpen = true
+        }
+
+        override fun toggleFpsHud() {
+            hudEnabled = !hudEnabled
+            FpsHud.setEnabled(this@DisplayActivity, hudEnabled)
+            menuState = menuState.copy(fpsHud = hudEnabled)
+            startHudSampling()
         }
 
         override fun openSettings() {
@@ -213,6 +267,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }
 
+        hudEnabled = FpsHud.isEnabled(this)
         surface = SurfaceView(this)
         surface.holder.addCallback(this)
         surface.setOnTouchListener { _, e -> onGuestTouch(e); true }
@@ -221,12 +276,13 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         root.addView(surface, FrameLayout.LayoutParams(0, 0))
         root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ -> layoutGuest(r - l, b - t) }
         setContentView(root)
+        thread(name = "nb-apps-warm") { PanelAppsCache.warm(applicationContext) }
         // Where Android hands Back to the back dispatcher rather than as a
         // key (targetSdk 36 on Android 16 and later), it is the guest's Back
         // too, or closes the menu; never this activity's own finish.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (menuOpen) menuOpen = false else menuActions.guestKey(GuestKeys.BACK)
+                if (menuOpen) showMenu(false) else menuActions.guestKey(GuestKeys.BACK)
             }
         })
         // Over the guest; touches outside the handle and the open menu go through.
@@ -234,7 +290,16 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             ComposeView(this).apply {
                 setContent {
                     NestboxTheme {
-                        DisplayMenu(menuOpen, { menuOpen = it }, menuState, menuActions)
+                        if (hudEnabled && shown != null) FpsDisplayOverlay(hudFps, hudCpu)
+                        DisplayMenu(
+                            menuOpen, { open -> showMenu(open) },
+                            menuState.copy(
+                                fps = hudFps, gpu = shown?.gpu == true, rendered = shown?.rendered == true,
+                                containerId = containerId ?: "",
+                                installingApp = phoneInstalling, installedApps = phoneInstalled,
+                            ),
+                            menuActions,
+                        )
                         if (statsOpen) {
                             val s = shown
                             VmStatsDialog(
@@ -324,6 +389,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             guestWidth = s.width
             guestHeight = s.height
             loadMenuState(id)
+            startHudSampling()
             // Readings only while the guest is shown (sensors.md).
             sensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
             rotation = 0
@@ -348,6 +414,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onStop() {
         main.removeCallbacks(pollRotation)
+        hudJob?.cancel()
+        hudJob = null
+        hudFps = -1
+        hudCpu = -1
         orientationListener?.disable()
         orientationListener = null
         unpresent()
@@ -516,10 +586,54 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         thread(name = "nb-menu") {
             val c = Library.containers(filesDir).firstOrNull { it.id == id } ?: return@thread
             runOnUiThread {
-                menuState = DisplayMenuState(c.name, c.androidApi, c.screen)
+                val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
+                menuState = DisplayMenuState(c.name, c.androidApi, c.screen, fpsHud = hudEnabled, appVersion = version)
                 // The phone's name in the recent apps.
                 @Suppress("DEPRECATION")
                 setTaskDescription(ActivityManager.TaskDescription(c.name))
+            }
+        }
+    }
+
+    /**
+     * Samples the guest's frame counter (the same counter for the GPU and
+     * the software renderer: docs/specs/display-input.md section 2) and
+     * the guest's CPU once a second: for the FPS display over the guest,
+     * and for the Live FPS row while the card is open. Does nothing while
+     * the display is off or when neither is needed.
+     */
+    private fun startHudSampling() {
+        hudJob?.cancel()
+        hudJob = null
+        if (!hudEnabled && !menuOpen) {
+            hudFps = -1
+            hudCpu = -1
+            return
+        }
+        hudJob = lifecycleScope.launch {
+            val sampler = FpsHud.CpuSampler()
+            var lastFrames = link?.frames() ?: 0
+            var lastAt = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(1000)
+                val l = link ?: continue
+                val frames = runCatching { l.frames() }.getOrNull() ?: continue
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = now - lastAt
+                if (elapsed > 0) {
+                    hudFps = (((frames - lastFrames).toLong() * 1000 / elapsed).toInt()).coerceAtLeast(0)
+                }
+                lastFrames = frames
+                lastAt = now
+                val id = containerId ?: continue
+                val slot = VmClient.slotOf(id) ?: 0
+                val sample = withContext(Dispatchers.IO) {
+                    runCatching { VmStats.sample(this@DisplayActivity, slot) }.getOrNull()
+                }
+                if (sample != null) {
+                    val pct = sampler.sample(sample)
+                    if (pct >= 0) hudCpu = pct
+                }
             }
         }
     }
@@ -631,10 +745,14 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
      * pasted.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // With the menu open, the phone's Back closes it.
-        if (menuOpen && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) menuOpen = false
-            return true
+        // With the menu open, the phone's Back closes it, and every other key
+        // belongs to the card (the search box), never to the guest behind it.
+        if (menuOpen) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP) showMenu(false)
+                return true
+            }
+            return super.dispatchKeyEvent(event)
         }
         val l = link ?: return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_MULTIPLE && event.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
