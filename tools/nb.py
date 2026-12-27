@@ -3051,8 +3051,8 @@ The APK is built by CI from tag `{tag}` (commit `{commit[:12]}`) and can be rebu
 from source byte for byte, apart from its signature: `python tools/nb.py release verify {v}`
 (docs/specs/release.md).
 
-The ROMs are built from AOSP with the patches and device files under `guest/` at
-this commit:
+The ROMs are built from AOSP with the patches and device files under `guest/`, each as at
+the release it first came with (docs/specs/release.md lists them):
 
 - {man['name']}: AOSP `{aosp.group(1) if aosp else '?'}` (fingerprint `{b.get('fingerprint', '?')}`)
 {extra_src}""", encoding="utf-8", newline="\n")
