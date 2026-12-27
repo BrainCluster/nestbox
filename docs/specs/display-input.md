@@ -524,8 +524,7 @@ handle on the left edge (22 x 72 dp), which turns faint after 3 s and can
 be dragged up and down; touches anywhere else go through to the guest, as
 the Compose view handles only what lands on its own elements. A tap on the
 handle opens the one floating card over a dimmed guest, vertically centred
-at the left edge. Its text is in resources (`values/strings.xml` English by
-default, `values-zh/strings.xml` Chinese).
+at the left edge. Its text is in resources (`values/strings.xml`, English).
 
 The card has the virtual phone's name at the top and three tabs:
 

@@ -74,7 +74,7 @@ import java.util.Locale
  * guest. The Tools tab keeps the old menu's actions: install an APK file,
  * capture the screen, stats, the FPS display (off by default), settings,
  * clipboard sync and guest diagnostics. All text is in resources
- * (values/strings.xml, values-zh/strings.xml).
+ * (values/strings.xml, English).
  */
 private enum class PanelTab { System, Apps, Tools }
 
