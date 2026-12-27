@@ -1,0 +1,1078 @@
+One code cache for all Jits of a process (docs/specs/arm32-translation.md 9.10):
+SharedCode. Blocks are translated without a lock into a buffer of the thread,
+then copied, linked and registered under one. Invalidated blocks lose their
+links but keep their fastmem fallbacks; a full cache is retired, not cleared.
+Each Jit has its fast dispatch table and coprocessor words in A32JitState.
+
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index e34a007e..2411138e 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -170,9 +170,10 @@ static void* EmitWrappedExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code
+     return target;
+ }
+ 
+-A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
++A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf, bool is_shared)
+         : AddressSpace(conf.code_cache_size)
+         , conf(conf) {
++    shared = is_shared;
+     // Their registers hold pinned guest registers.
+     ASSERT(!conf.page_table && !conf.enable_cycle_counting);
+     EmitPrelude();
+@@ -201,7 +202,27 @@ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+     return ir_block;
+ }
+ 
++bool A32AddressSpace::InvalidatedSince(u64 count, IR::LocationDescriptor location, IR::LocationDescriptor end_location) const {
++    if (invalidations - count > RECENT) {
++        return true;
++    }
++    // Every instruction read, and the halfword after: a 32-bit one's.
++    const u32 first = A32::LocationDescriptor{location}.PC();
++    const u32 last = A32::LocationDescriptor{end_location}.PC() + 1;
++    for (; count != invalidations; count++) {
++        const auto& [start, end] = recent[count % RECENT];
++        if (start <= last && first <= end) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ void A32AddressSpace::InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges) {
++    std::lock_guard g{lock};
++    for (const auto& range : ranges) {
++        recent[invalidations++ % RECENT] = {boost::icl::first(range), boost::icl::last(range)};
++    }
+     InvalidateBasicBlocks(block_ranges.InvalidateRanges(ranges));
+ }
+ 
+@@ -350,9 +371,7 @@ void A32AddressSpace::EmitPrelude() {
+ 
+         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
+             const IR::LocationDescriptor descriptor = context.GetLocationDescriptor();
+-            const CodePtr ptr = self.GetOrEmit(descriptor);
+-            self.FastDispatchRecord(descriptor, ptr);
+-            return ptr;
++            return self.GetOrEmit(descriptor, context.fast_dispatch_table);
+         };
+ 
+         code.align(8);
+@@ -415,7 +434,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+ 
+         .check_halt_on_memory_access = conf.check_halt_on_memory_access,
+ 
+-        .fast_dispatch_table_pointer = mcl::bit_cast<u64>(fast_dispatch_table.get()),
++        .shared_code = shared,
+ 
+         .page_table_pointer = mcl::bit_cast<u64>(conf.page_table),
+         .page_table_address_space_bits = 32,
+@@ -453,9 +472,9 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+     };
+ }
+ 
+-void A32AddressSpace::RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo&) {
+-    const A32::LocationDescriptor descriptor{block.Location()};
+-    const A32::LocationDescriptor end_location{block.EndLocation()};
++void A32AddressSpace::RegisterNewBasicBlock(IR::LocationDescriptor location, IR::LocationDescriptor end) {
++    const A32::LocationDescriptor descriptor{location};
++    const A32::LocationDescriptor end_location{end};
+     const auto range = boost::icl::discrete_interval<u32>::closed(descriptor.PC(), end_location.PC() - 1);
+     block_ranges.AddRange(range, descriptor);
+ }
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.h b/src/dynarmic/backend/arm64/a32_address_space.h
+index 3b9e9fb2..c233a7d1 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.h
++++ b/src/dynarmic/backend/arm64/a32_address_space.h
+@@ -5,6 +5,10 @@
+ 
+ #pragma once
+ 
++#include <array>
++#include <mutex>
++#include <utility>
++
+ #include "dynarmic/backend/arm64/address_space.h"
+ #include "dynarmic/backend/block_range_information.h"
+ #include "dynarmic/interface/A32/config.h"
+@@ -15,21 +19,31 @@ struct EmittedBlockInfo;
+ 
+ class A32AddressSpace final : public AddressSpace {
+ public:
+-    explicit A32AddressSpace(const A32::UserConfig& conf);
++    explicit A32AddressSpace(const A32::UserConfig& conf, bool is_shared = false);
+ 
+     IR::Block GenerateIR(IR::LocationDescriptor) const override;
+ 
+     void InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
+ 
++    void ClearCache() {
++        std::lock_guard g{lock};
++        AddressSpace::ClearCache();
++    }
++
+ protected:
+     friend class A32Core;
+ 
+     void EmitPrelude();
+     EmitConfig GetEmitConfig() override;
+-    void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) override;
++    void RegisterNewBasicBlock(IR::LocationDescriptor location, IR::LocationDescriptor end) override;
+ 
+     const A32::UserConfig conf;
+     BlockRangeInformation<u32> block_ranges;
++
++    // Nestbox: the last invalidated ranges, for InvalidatedSince.
++    bool InvalidatedSince(u64 count, IR::LocationDescriptor location, IR::LocationDescriptor end) const override;
++    static constexpr size_t RECENT = 64;
++    std::array<std::pair<u32, u32>, RECENT> recent{};  // first and last address
+ };
+ 
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/arm64/a32_interface.cpp b/src/dynarmic/backend/arm64/a32_interface.cpp
+index f0132c52..7a5d61e4 100644
+--- a/src/dynarmic/backend/arm64/a32_interface.cpp
++++ b/src/dynarmic/backend/arm64/a32_interface.cpp
+@@ -3,8 +3,10 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <algorithm>
+ #include <memory>
+ #include <mutex>
++#include <vector>
+ 
+ #include <boost/icl/interval_set.hpp>
+ #include <mcl/assert.hpp>
+@@ -14,6 +16,7 @@
+ #include "dynarmic/backend/arm64/a32_address_space.h"
+ #include "dynarmic/backend/arm64/a32_core.h"
+ #include "dynarmic/backend/arm64/a32_jitstate.h"
++#include "dynarmic/backend/exception_handler.h"
+ #include "dynarmic/common/atomic.h"
+ #include "dynarmic/interface/A32/a32.h"
+ 
+@@ -46,15 +49,97 @@ void WriteHostFpsr(u32 value) {
+ 
+ }  // namespace
+ 
++// Nestbox: the code cache of one process's Jits. When it is full, new code goes
++// into another one: every Jit moves to that at its next Run, and the old one
++// goes with the last.
++class SharedCode {
++public:
++    explicit SharedCode(const UserConfig& c)
++            : conf(c) {
++        conf.shared_code = nullptr;
++    }
++
++    std::shared_ptr<A32AddressSpace> Current() {
++        std::lock_guard g{mutex};
++        if (!current || current->Retired()) {
++            current = std::make_shared<A32AddressSpace>(conf, true);
++            all.push_back(current);
++        }
++        return current;
++    }
++
++    std::vector<std::shared_ptr<A32AddressSpace>> Live() {
++        std::lock_guard g{mutex};
++        return LiveLocked();
++    }
++
++    void Lock() {
++        // As a faulting thread takes them: the handler's first.
++        Backend::LockFaultHandler();
++        mutex.lock();
++        locked = LiveLocked();
++        for (const auto& s : locked) {
++            s->lock.lock();
++        }
++    }
++
++    void Unlock() {
++        for (const auto& s : locked) {
++            s->lock.unlock();
++        }
++        auto drop = std::move(locked);
++        locked.clear();
++        mutex.unlock();
++        Backend::UnlockFaultHandler();
++        // `drop` may be the last user of one, whose end takes the handler's.
++    }
++
++    void KeepOnly(AddressSpace::FastDispatchEntry* table) {
++        for (const auto& s : locked) {
++            s->KeepOnlyFastDispatchTable(table);
++        }
++    }
++
++private:
++    std::vector<std::shared_ptr<A32AddressSpace>> LiveLocked() {
++        std::vector<std::shared_ptr<A32AddressSpace>> live;
++        size_t kept = 0;
++        for (size_t i = 0; i < all.size(); i++) {
++            if (auto s = all[i].lock()) {
++                live.push_back(std::move(s));
++                all[kept++] = all[i];
++            }
++        }
++        all.resize(kept);
++        return live;
++    }
++
++    std::mutex mutex;
++    UserConfig conf;
++    std::shared_ptr<A32AddressSpace> current;
++    std::vector<std::weak_ptr<A32AddressSpace>> all;
++    std::vector<std::shared_ptr<A32AddressSpace>> locked;
++};
++
+ struct Jit::Impl final {
+     Impl(Jit* jit_interface, A32::UserConfig conf)
+             : jit_interface(jit_interface)
+             , conf(conf)
+-            , current_address_space(conf)
+-            , core(conf) {}
++            , shared(conf.shared_code)
++            , address_space(shared ? shared->Current() : std::make_shared<A32AddressSpace>(conf))
++            , fast_dispatch_table(std::make_unique<AddressSpace::FastDispatchEntry[]>(AddressSpace::fast_dispatch_table_size))
++            , core(conf) {
++        current_state.fast_dispatch_table = reinterpret_cast<u64>(fast_dispatch_table.get());
++        address_space->AddFastDispatchTable(fast_dispatch_table.get());
++    }
++
++    ~Impl() {
++        address_space->RemoveFastDispatchTable(fast_dispatch_table.get());
++    }
+ 
+     HaltReason Run() {
+         ASSERT(!jit_interface->is_executing);
++        MoveIfRetired();
+         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&halt_reason)));
+ 
+         jit_interface->is_executing = true;
+@@ -69,7 +154,7 @@ struct Jit::Impl final {
+             WriteHostFpsr(saved_host_fpsr);
+         };
+ 
+-        HaltReason hr = core.Run(current_address_space, current_state, &halt_reason);
++        HaltReason hr = core.Run(*address_space, current_state, &halt_reason);
+ 
+         PerformRequestedCacheInvalidation(hr);
+ 
+@@ -78,6 +163,7 @@ struct Jit::Impl final {
+ 
+     HaltReason Step() {
+         ASSERT(!jit_interface->is_executing);
++        MoveIfRetired();
+         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&halt_reason)));
+ 
+         jit_interface->is_executing = true;
+@@ -92,7 +178,7 @@ struct Jit::Impl final {
+             WriteHostFpsr(saved_host_fpsr);
+         };
+ 
+-        HaltReason hr = core.Step(current_address_space, current_state, &halt_reason);
++        HaltReason hr = core.Step(*address_space, current_state, &halt_reason);
+ 
+         PerformRequestedCacheInvalidation(hr);
+ 
+@@ -100,12 +186,22 @@ struct Jit::Impl final {
+     }
+ 
+     void ClearCache() {
++        if (shared) {
++            address_space->ClearCache();
++            HaltExecution(HaltReason::CacheInvalidation);
++            return;
++        }
+         std::unique_lock lock{invalidation_mutex};
+         invalidate_entire_cache = true;
+         HaltExecution(HaltReason::CacheInvalidation);
+     }
+ 
+     void InvalidateCacheRange(std::uint32_t start_address, std::size_t length) {
++        if (shared) {
++            InvalidateSharedCode(*shared, start_address, length);
++            HaltExecution(HaltReason::CacheInvalidation);
++            return;
++        }
+         std::unique_lock lock{invalidation_mutex};
+         invalid_cache_ranges.add(boost::icl::discrete_interval<u32>::closed(start_address, static_cast<u32>(start_address + length - 1)));
+         HaltExecution(HaltReason::CacheInvalidation);
+@@ -113,14 +209,24 @@ struct Jit::Impl final {
+ 
+     void Reset() {
+         current_state = {};
++        current_state.fast_dispatch_table = reinterpret_cast<u64>(fast_dispatch_table.get());
++    }
++
++    std::array<std::uint32_t, 4>& CoprocUser() {
++        return current_state.coproc_user;
++    }
++
++    AddressSpace::FastDispatchEntry* FastDispatchTable() {
++        return fast_dispatch_table.get();
+     }
+ 
+     bool Precompile(u64 location) {
+         // Emit clears the cache below 1 MiB left; stay well clear of that.
+-        if (current_address_space.RemainingCodeSize() < 16 * 1024 * 1024) {
++        MoveIfRetired();
++        if (conf.code_cache_size - address_space->CodeSize() < 16 * 1024 * 1024) {
+             return false;
+         }
+-        current_address_space.GetOrEmit(IR::LocationDescriptor{location});
++        address_space->GetOrEmit(IR::LocationDescriptor{location});
+         return true;
+     }
+ 
+@@ -182,7 +288,7 @@ private:
+             ClearHalt(HaltReason::CacheInvalidation);
+ 
+             if (invalidate_entire_cache) {
+-                current_address_space.ClearCache();
++                address_space->ClearCache();
+ 
+                 invalidate_entire_cache = false;
+                 invalid_cache_ranges.clear();
+@@ -190,7 +296,7 @@ private:
+             }
+ 
+             if (!invalid_cache_ranges.empty()) {
+-                current_address_space.InvalidateCacheRanges(invalid_cache_ranges);
++                address_space->InvalidateCacheRanges(invalid_cache_ranges);
+ 
+                 invalid_cache_ranges.clear();
+                 return;
+@@ -198,10 +304,24 @@ private:
+         }
+     }
+ 
++    // Nestbox: a full shared cache's Jits go on in the current one.
++    void MoveIfRetired() {
++        if (!shared || !address_space->Retired()) {
++            return;
++        }
++        auto* table = fast_dispatch_table.get();
++        address_space->RemoveFastDispatchTable(table);
++        std::fill_n(table, AddressSpace::fast_dispatch_table_size, AddressSpace::FastDispatchEntry{});
++        address_space = shared->Current();
++        address_space->AddFastDispatchTable(table);
++    }
++
+     Jit* jit_interface;
+     A32::UserConfig conf;
+     A32JitState current_state{};
+-    A32AddressSpace current_address_space;
++    std::shared_ptr<SharedCode> shared;
++    std::shared_ptr<A32AddressSpace> address_space;
++    std::unique_ptr<AddressSpace::FastDispatchEntry[]> fast_dispatch_table;
+     A32Core core;
+ 
+     volatile u32 halt_reason = 0;
+@@ -216,6 +336,36 @@ Jit::Jit(UserConfig conf)
+ 
+ Jit::~Jit() = default;
+ 
++std::shared_ptr<SharedCode> MakeSharedCode(const UserConfig& conf) {
++    return std::make_shared<SharedCode>(conf);
++}
++
++void InvalidateSharedCode(SharedCode& code, std::uint32_t start_address, std::size_t length) {
++    boost::icl::interval_set<u32> ranges;
++    ranges.add(boost::icl::discrete_interval<u32>::closed(start_address, static_cast<u32>(start_address + length - 1)));
++    for (const auto& s : code.Live()) {
++        s->InvalidateCacheRanges(ranges);
++    }
++}
++
++void LockSharedCode(SharedCode& code) {
++    code.Lock();
++}
++
++void UnlockSharedCode(SharedCode& code) {
++    code.Unlock();
++}
++
++void SharedCodeForked(SharedCode& code, Jit* survivor) {
++    code.KeepOnly(survivor ? survivor->impl->FastDispatchTable() : nullptr);
++    code.Unlock();
++}
++
++std::pair<std::size_t, std::size_t> SharedCodeSize(SharedCode& code) {
++    const size_t n = code.Live().size();
++    return {n, code.Current()->CodeSize()};
++}
++
+ HaltReason Jit::Run() {
+     return impl->Run();
+ }
+@@ -281,6 +431,10 @@ void Jit::SetFpscr(std::uint32_t value) {
+     impl->SetFpscr(value);
+ }
+ 
++std::array<std::uint32_t, 4>& Jit::CoprocUser() {
++    return impl->CoprocUser();
++}
++
+ void Jit::ClearExclusiveState() {
+     impl->ClearExclusiveState();
+ }
+diff --git a/src/dynarmic/backend/arm64/a32_jitstate.h b/src/dynarmic/backend/arm64/a32_jitstate.h
+index 4ce9145d..efa05462 100644
+--- a/src/dynarmic/backend/arm64/a32_jitstate.h
++++ b/src/dynarmic/backend/arm64/a32_jitstate.h
+@@ -34,6 +34,11 @@ struct A32JitState {
+     u32 exclusive_addr = 0;
+     alignas(8) u64 exclusive_value = 0;
+ 
++    // Nestbox: this Jit's AddressSpace::FastDispatchEntry table.
++    u64 fast_dispatch_table = 0;
++    // Nestbox: Jit::CoprocUser.
++    std::array<u32, 4> coproc_user{};
++
+     u32 Cpsr() const;
+     void SetCpsr(u32 cpsr);
+ 
+diff --git a/src/dynarmic/backend/arm64/a64_address_space.cpp b/src/dynarmic/backend/arm64/a64_address_space.cpp
+index d4fe9a9c..63f8d89d 100644
+--- a/src/dynarmic/backend/arm64/a64_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a64_address_space.cpp
+@@ -590,9 +590,9 @@ EmitConfig A64AddressSpace::GetEmitConfig() {
+     };
+ }
+ 
+-void A64AddressSpace::RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo&) {
+-    const A64::LocationDescriptor descriptor{block.Location()};
+-    const A64::LocationDescriptor end_location{block.EndLocation()};
++void A64AddressSpace::RegisterNewBasicBlock(IR::LocationDescriptor location, IR::LocationDescriptor end) {
++    const A64::LocationDescriptor descriptor{location};
++    const A64::LocationDescriptor end_location{end};
+     const auto range = boost::icl::discrete_interval<u64>::closed(descriptor.PC(), end_location.PC() - 1);
+     block_ranges.AddRange(range, descriptor);
+ }
+diff --git a/src/dynarmic/backend/arm64/a64_address_space.h b/src/dynarmic/backend/arm64/a64_address_space.h
+index 86eae4dd..ec6db2c9 100644
+--- a/src/dynarmic/backend/arm64/a64_address_space.h
++++ b/src/dynarmic/backend/arm64/a64_address_space.h
+@@ -26,7 +26,7 @@ protected:
+ 
+     void EmitPrelude();
+     EmitConfig GetEmitConfig() override;
+-    void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) override;
++    void RegisterNewBasicBlock(IR::LocationDescriptor location, IR::LocationDescriptor end) override;
+ 
+     const A64::UserConfig conf;
+     BlockRangeInformation<u64> block_ranges;
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index caea0a90..340eadbf 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstring>
+ 
+ #include <mcl/bit_cast.hpp>
+ 
+@@ -60,6 +61,7 @@ AddressSpace::BlockRecord* AddressSpace::FindBlock(CodePtr host_pc) {
+ }
+ 
+ std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr host_pc) {
++    std::lock_guard g{lock};
+     if (const BlockRecord* b = FindBlock(host_pc)) {
+         return b->location;
+     }
+@@ -67,6 +69,7 @@ std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr h
+ }
+ 
+ CodePtr AddressSpace::ReverseGetEntryPoint(CodePtr host_pc) {
++    std::lock_guard g{lock};
+     const BlockRecord* b = FindBlock(host_pc);
+     return b ? EntryPoint(*b) : nullptr;
+ }
+@@ -105,31 +108,78 @@ void AddressSpace::Referrers::Remove(u32 offset) {
+     }
+ }
+ 
+-CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
+-    if (CodePtr block_entry = Get(descriptor)) {
+-        return block_entry;
++CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor, u64 fast_dispatch_table) {
++    std::unique_lock g{lock};
++    CodePtr entry_point;
++    while (!(entry_point = Get(descriptor))) {
++        if (shared && (retired || GetRemainingSize() < 1024 * 1024)) {
++            retired = true;
++            return reinterpret_cast<CodePtr>(prelude_info.return_from_run_code);
++        }
++        if (!emit_config) {
++            emit_config = std::make_unique<const EmitConfig>(GetEmitConfig());
++        }
++        if (!shared) {
++            entry_point = Emit(GenerateIR(descriptor)).entry_point;
++            break;
++        }
++        // Nestbox: translated without the lock, into this thread's buffer, so
++        // that threads do it at the same time.
++        const u64 before = invalidations;
++        g.unlock();
++        thread_local const std::unique_ptr<u32[]> buffer{new u32[256 * 1024]};
++        IR::Block ir_block = GenerateIR(descriptor);
++        const IR::LocationDescriptor location = ir_block.Location(), end = ir_block.EndLocation();
++        oaknut::CodeGenerator generator{buffer.get(), buffer.get()};
++        EmittedBlockInfo block_info = EmitArm64(generator, std::move(ir_block), *emit_config, fastmem_manager);
++        g.lock();
++        if (Get(descriptor) || InvalidatedSince(before, location, end) || retired || GetRemainingSize() < 1024 * 1024) {
++            continue;
++        }
++        UnprotectCodeMemory();
++        entry_point = Place(location, end, std::move(block_info)).entry_point;
++        break;
++    }
++    if (fast_dispatch_table) {
++        // Only the calling thread reads or fills this table; others remove
++        // entries, with the lock and one store.
++        auto& e = reinterpret_cast<FastDispatchEntry*>(fast_dispatch_table)[FastDispatchIndex(descriptor.Value())];
++        e.code_ptr = entry_point;
++        __atomic_store_n(&e.location_descriptor, descriptor.Value(), __ATOMIC_RELEASE);
+     }
++    return entry_point;
++}
++
++void AddressSpace::AddFastDispatchTable(FastDispatchEntry* table) {
++    std::lock_guard g{lock};
++    fast_dispatch_tables.push_back(table);
++}
+ 
+-    IR::Block ir_block = GenerateIR(descriptor);
+-    const EmittedBlockInfo block_info = Emit(std::move(ir_block));
+-    return block_info.entry_point;
++void AddressSpace::RemoveFastDispatchTable(FastDispatchEntry* table) {
++    std::lock_guard g{lock};
++    fast_dispatch_tables.erase(std::remove(fast_dispatch_tables.begin(), fast_dispatch_tables.end(), table), fast_dispatch_tables.end());
+ }
+ 
+-void AddressSpace::FastDispatchRecord(IR::LocationDescriptor descriptor, CodePtr ptr) {
+-    auto& e = fast_dispatch_table[FastDispatchIndex(descriptor.Value())];
+-    e.location_descriptor = descriptor.Value();
+-    e.code_ptr = ptr;
++void AddressSpace::KeepOnlyFastDispatchTable(FastDispatchEntry* table) {
++    fast_dispatch_tables.erase(std::remove_if(fast_dispatch_tables.begin(), fast_dispatch_tables.end(), [&](auto* t) { return t != table; }), fast_dispatch_tables.end());
+ }
+ 
+ void AddressSpace::FastDispatchClear() {
+-    for (size_t i = 0; i < fast_dispatch_table_size; i++) {
+-        fast_dispatch_table[i] = FastDispatchEntry{};
++    for (FastDispatchEntry* table : fast_dispatch_tables) {
++        for (size_t i = 0; i < fast_dispatch_table_size; i++) {
++            __atomic_store_n(&table[i].location_descriptor, ~u64{0}, __ATOMIC_RELAXED);
++        }
+     }
+ }
+ 
+ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors, bool free_now) {
+     UnprotectCodeMemory();
+-    FastDispatchClear();
++    if (shared) {
++        // Nestbox: per descriptor below: there may be many tables.
++        free_now = false;
++    } else {
++        FastDispatchClear();
++    }
+ 
+     if (free_now) {
+         for (const CodePtr entry_point : deferred_free) {
+@@ -157,7 +207,15 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+         // be running, and fault again: its bookkeeping waits.
+         const CodePtr entry_point = iter->second;
+         block_entries.erase(iter);
+-        if (free_now) {
++        if (shared) {
++            for (FastDispatchEntry* table : fast_dispatch_tables) {
++                auto& e = table[FastDispatchIndex(descriptor.Value())];
++                if (__atomic_load_n(&e.location_descriptor, __ATOMIC_RELAXED) == descriptor.Value()) {
++                    __atomic_store_n(&e.location_descriptor, ~u64{0}, __ATOMIC_RELAXED);
++                }
++            }
++            UnlinkDeadBlock(entry_point);
++        } else if (free_now) {
+             FreeBlockInfo(entry_point);
+         } else {
+             deferred_free.push_back(entry_point);
+@@ -172,6 +230,33 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+     ProtectCodeMemory();
+ }
+ 
++// Nestbox: an invalidated block of a shared cache. Another thread may be in it
++// (waiting in a syscall, say), or have it on its return stack: it leaves
++// through the dispatcher, and its fastmem accesses still have their fallbacks.
++void AddressSpace::UnlinkDeadBlock(CodePtr entry_point) {
++    BlockRecord* b = FindBlock(entry_point);
++    if (!b || EntryPoint(*b) != entry_point || b->n_links == 0) {
++        return;
++    }
++    for (size_t i = 0; i < b->n_links; i++) {
++        if (auto refs = block_references.find(b->LinkTargetOf(i)); refs != block_references.end()) {
++            refs.value().Remove(b->offset);
++            if (refs->second.Empty()) {
++                block_references.erase(refs);
++            }
++        }
++        LinkBlockLink(entry_point, nullptr, b->LinkOf(i));
++    }
++    mem.invalidate(reinterpret_cast<u32*>(entry_point), b->size);
++    std::unique_ptr<u32[]> patches;
++    if (b->n_patches) {
++        patches.reset(new u32[3 * b->n_patches]);
++        std::copy_n(b->Patch(0), 3 * b->n_patches, patches.get());
++    }
++    b->words = std::move(patches);
++    b->n_links = 0;
++}
++
+ void AddressSpace::FreeBlockInfo(CodePtr entry_point) {
+     BlockRecord* b = FindBlock(entry_point);
+     if (!b || EntryPoint(*b) != entry_point) {
+@@ -192,6 +277,10 @@ void AddressSpace::FreeBlockInfo(CodePtr entry_point) {
+ }
+ 
+ void AddressSpace::ClearCache() {
++    if (shared) {
++        retired = true;
++        return;
++    }
+     FastDispatchClear();
+     block_entries.clear();
+     block_references.clear();
+@@ -218,11 +307,27 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+ 
+     UnprotectCodeMemory();
+ 
+-    EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager);
+-    const CodePtr entry_point = block_info.entry_point;
++    if (!emit_config) {
++        emit_config = std::make_unique<const EmitConfig>(GetEmitConfig());
++    }
++    const IR::LocationDescriptor location = block.Location(), end = block.EndLocation();
++    return Place(location, end, EmitArm64(code, std::move(block), *emit_config, fastmem_manager));
++}
++
++EmittedBlockInfo AddressSpace::Place(IR::LocationDescriptor location, IR::LocationDescriptor end, EmittedBlockInfo block_info) {
++    const CodePtr generated = block_info.entry_point;
+     const size_t size = block_info.size;
++    if (generated < reinterpret_cast<CodePtr>(mem.ptr()) || generated >= reinterpret_cast<CodePtr>(mem.ptr()) + code_cache_size) {
++        // As the generator's buffer: its literals are aligned to 8.
++        const std::ptrdiff_t offset = (code.offset() + 15) & ~std::ptrdiff_t{15};
++        code.set_offset(offset);
++        block_info.entry_point = code.xptr<CodePtr>();
++        std::memcpy(code.wptr<void*>(), generated, size);
++        code.set_offset(offset + static_cast<std::ptrdiff_t>(size));
++    }
++    const CodePtr entry_point = block_info.entry_point;
+ 
+-    ASSERT(block_entries.insert({block.Location(), entry_point}).second);
++    ASSERT(block_entries.insert({location, entry_point}).second);
+ 
+     Link(block_info);
+ 
+@@ -231,7 +336,7 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+     auto& patches = block_info.fastmem_patch_info;
+     std::sort(patches.begin(), patches.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+     BlockRecord record{
+-        .location = block.Location(),
++        .location = location,
+         .offset = static_cast<u32>(entry_point - reinterpret_cast<CodePtr>(mem.ptr())),
+         .size = static_cast<u32>(size),
+         .n_links = static_cast<u32>(block_info.block_relocations.size()),
+@@ -250,18 +355,19 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+         for (const auto& [offset, patch] : patches) {
+             ASSERT(std::get<0>(patch.marker) == record.location);
+             *w++ = static_cast<u32>(offset);
+-            *w++ = static_cast<u32>(patch.fc.call_pc - mcl::bit_cast<u64>(entry_point));
++            *w++ = static_cast<u32>(patch.fc.call_pc - mcl::bit_cast<u64>(generated));
+             *w++ = static_cast<u32>(std::get<1>(patch.marker)) << 1 | static_cast<u32>(patch.recompile);
+         }
+     }
+     blocks.push_back(std::move(record));
+ 
+-    RelinkForDescriptor(block.Location(), entry_point);
+-
++    // Nestbox: before other blocks, which may be running, link to it.
+     mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
++    RelinkForDescriptor(location, entry_point);
++
+     ProtectCodeMemory();
+ 
+-    RegisterNewBasicBlock(block, block_info);
++    RegisterNewBasicBlock(location, end);
+ 
+     EmittedBlockInfo result;
+     result.entry_point = entry_point;
+@@ -439,7 +545,10 @@ void AddressSpace::LinkBlockLink(const CodePtr entry_point, const CodePtr target
+             }
+             break;
+         case BlockRelocationType::MoveToScratch1:
+-            if (target_ptr) {
++            if (shared) {
++                const u64 target = target_ptr ? mcl::bit_cast<u64>(target_ptr) : mcl::bit_cast<u64>(prelude_info.return_to_dispatcher);
++                __atomic_store_n(reinterpret_cast<u64*>(entry_point + ptr_offset), target, __ATOMIC_RELEASE);
++            } else if (target_ptr) {
+                 c.ADRL(Xscratch1, (void*)target_ptr);
+             } else {
+                 c.ADRL(Xscratch1, prelude_info.return_to_dispatcher);
+@@ -472,6 +581,7 @@ void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor,
+ }
+ 
+ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
++    std::lock_guard g{lock};
+     {
+         const auto host_ptr = mcl::bit_cast<CodePtr>(host_pc);
+ 
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 568cafdd..7aebb3cb 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -6,7 +6,9 @@
+ #pragma once
+ 
+ #include <deque>
++#include <mutex>
+ #include <optional>
++#include <vector>
+ 
+ #include <mcl/stdint.hpp>
+ #include <oaknut/code_block.hpp>
+@@ -39,7 +41,10 @@ public:
+     // Returns "most likely" entry_point associated with the emitted code at that location
+     CodePtr ReverseGetEntryPoint(CodePtr host_pc);
+ 
+-    CodePtr GetOrEmit(IR::LocationDescriptor descriptor);
++    /// Nestbox: fast_dispatch_table: the calling Jit's, to record the block in.
++    /// A full shared cache gives the way out of the generated code instead,
++    /// and is Retired().
++    CodePtr GetOrEmit(IR::LocationDescriptor descriptor, u64 fast_dispatch_table = 0);
+     size_t RemainingCodeSize() { return GetRemainingSize(); }
+ 
+     // free_now false (Nestbox): from FastmemCallback, where the block may
+@@ -55,12 +60,26 @@ public:
+         u64 location_descriptor = 0xFFFF'FFFF'FFFF'FFFFull;
+         CodePtr code_ptr = nullptr;
+     };
++    /// Each Jit has a table of its own (A32JitState::fast_dispatch_table).
+     static constexpr size_t fast_dispatch_table_size = 0x1000;
+     static constexpr u64 FastDispatchIndex(u64 descriptor) {
+         return ((descriptor ^ (descriptor >> 32)) >> 1) & (fast_dispatch_table_size - 1);
+     }
+-    void FastDispatchRecord(IR::LocationDescriptor descriptor, CodePtr ptr);
+-    void FastDispatchClear();
++    void AddFastDispatchTable(FastDispatchEntry* table);
++    void RemoveFastDispatchTable(FastDispatchEntry* table);
++    void KeepOnlyFastDispatchTable(FastDispatchEntry* table);  // lock held
++
++    // Nestbox: one lock for everything but running the code. The innermost
++    // one: nothing else is locked, and no callback made, while it is held.
++    std::mutex lock;
++    bool Retired() {
++        std::lock_guard g{lock};
++        return retired;
++    }
++    size_t CodeSize() {
++        std::lock_guard g{lock};
++        return static_cast<size_t>(code.offset());
++    }
+ 
+     void DumpDisassembly() const;
+ 
+@@ -131,7 +150,7 @@ protected:
+     };
+ 
+     virtual EmitConfig GetEmitConfig() = 0;
+-    virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
++    virtual void RegisterNewBasicBlock(IR::LocationDescriptor location, IR::LocationDescriptor end) = 0;
+ 
+     void ProtectCodeMemory() {
+ #if defined(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT) || defined(__APPLE__) || defined(__OpenBSD__)
+@@ -147,9 +166,19 @@ protected:
+ 
+     size_t GetRemainingSize();
+     EmittedBlockInfo Emit(IR::Block ir_block);
++    // Nestbox: Emit's second half: the block's code, generated at
++    // block_info.entry_point, copied (unless it is there), linked and kept.
++    EmittedBlockInfo Place(IR::LocationDescriptor location, IR::LocationDescriptor end, EmittedBlockInfo block_info);
++    std::unique_ptr<const EmitConfig> emit_config;  // GetEmitConfig(), made once
+     void Link(EmittedBlockInfo& block);
+     void LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const BlockRelocation relocation);
+     void FreeBlockInfo(CodePtr entry_point);
++    void UnlinkDeadBlock(CodePtr entry_point);
++    void FastDispatchClear();
++    // Whether the guest's code for this block was invalidated since
++    // `invalidations` had this value (a block read without the lock).
++    virtual bool InvalidatedSince(u64 /*count*/, IR::LocationDescriptor /*location*/, IR::LocationDescriptor /*end*/) const { return false; }
++    u64 invalidations = 0;
+     std::vector<CodePtr> deferred_free;  // Nestbox, see InvalidateBasicBlocks
+ 
+     void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
+@@ -171,7 +200,12 @@ protected:
+     CodePtr EntryPoint(const BlockRecord& b) const { return reinterpret_cast<CodePtr>(mem.ptr()) + b.offset; }
+     // The blocks that link to a block.
+     tsl::robin_map<IR::LocationDescriptor, Referrers, LocationHash> block_references;
+-    std::unique_ptr<FastDispatchEntry[]> fast_dispatch_table = std::make_unique<FastDispatchEntry[]>(fast_dispatch_table_size);
++    std::vector<FastDispatchEntry*> fast_dispatch_tables;
++
++    // Nestbox: several threads run this code. Then a full cache is retired
++    // instead of cleared: its Jits move to a new one.
++    bool shared = false;
++    bool retired = false;
+ 
+     ExceptionHandler exception_handler;
+     FastmemManager fastmem_manager;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.cpp b/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 45af0d9b..8c829eff 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -69,7 +69,18 @@ void EmitIR<IR::Opcode::PushRSB>(oaknut::CodeGenerator& code, EmitContext& ctx,
+     code.ADD(Xscratch2, SP, Xscratch2);
+ 
+     code.MOV(Xscratch0, target.Value());
+-    EmitBlockLinkRelocation(code, ctx, target, BlockRelocationType::MoveToScratch1);
++    if (ctx.conf.shared_code) {
++        // Nestbox: from a literal after the block, which one store changes.
++        SharedLabel literal = GenSharedLabel();
++        code.LDR(Xscratch1, *literal);
++        ctx.deferred_emits.emplace_back([&code, &ctx, target, literal] {
++            code.align(8);
++            code.l(*literal);
++            EmitBlockLinkRelocation(code, ctx, target, BlockRelocationType::MoveToScratch1);
++        });
++    } else {
++        EmitBlockLinkRelocation(code, ctx, target, BlockRelocationType::MoveToScratch1);
++    }
+     code.STP(Xscratch0, Xscratch1, Xscratch2, offsetof(StackLayout, rsb));
+ }
+ 
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.h b/src/dynarmic/backend/arm64/emit_arm64.h
+index 404ce18d..7837531f 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.h
++++ b/src/dynarmic/backend/arm64/emit_arm64.h
+@@ -128,8 +128,9 @@ struct EmitConfig {
+     // Memory
+     bool check_halt_on_memory_access;
+ 
+-    // FastDispatchHint's table (AddressSpace::fast_dispatch_table); 0: none
+-    u64 fast_dispatch_table_pointer;
++    // Nestbox: the code is run by several threads: words of it that change
++    // must do so with one store.
++    bool shared_code;
+ 
+     // Page table
+     u64 page_table_pointer;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index f15555bb..b8164f9e 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -133,10 +133,10 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+ 
+ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::FastDispatchHint, IR::LocationDescriptor, bool is_single_step) {
+     EmitNeedUpper(code, ctx, true);
+-    // Nestbox: look the next block up in AddressSpace's direct-mapped table
++    // Nestbox: look the next block up in the Jit's direct-mapped table
+     // (filled by the dispatcher) instead of always returning to it: indirect
+     // branches (computed gotos, virtual calls) stay in generated code.
+-    if (ctx.conf.HasOptimization(OptimizationFlag::FastDispatch) && !is_single_step && ctx.conf.fast_dispatch_table_pointer) {
++    if (ctx.conf.HasOptimization(OptimizationFlag::FastDispatch) && !is_single_step) {
+         oaknut::Label fail;
+ 
+         // A chain of indirect branches never reaches the dispatcher, which
+@@ -149,7 +149,7 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Fa
+         code.EOR(X1, X0, X0, LSR, 32);
+         code.UBFX(X1, X1, 1, 12);
+         static_assert(AddressSpace::fast_dispatch_table_size == 1 << 12 && sizeof(AddressSpace::FastDispatchEntry) == 16);
+-        code.MOV(X2, ctx.conf.fast_dispatch_table_pointer);
++        code.LDR(X2, Xstate, offsetof(A32JitState, fast_dispatch_table));
+         code.ADD(X2, X2, X1, LSL, 4);
+         code.LDP(Xscratch0, Xscratch1, X2);
+         code.CMP(X0, Xscratch0);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
+index 7949c8fe..395f074e 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32_coprocessor.cpp
+@@ -99,6 +99,10 @@ void EmitIR<IR::Opcode::A32CoprocSendOneWord>(oaknut::CodeGenerator& code, EmitC
+         auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
+         RegAlloc::Realize(Wvalue);
+ 
++        if (const u64 word = reinterpret_cast<u64>(*destination_ptr); word < 4) {
++            code.STR(Wvalue, Xstate, offsetof(A32JitState, coproc_user) + word * sizeof(u32));
++            return;
++        }
+         code.MOV(Xscratch0, reinterpret_cast<u64>(*destination_ptr));
+         code.STR(Wvalue, Xscratch0);
+ 
+@@ -185,6 +189,10 @@ void EmitIR<IR::Opcode::A32CoprocGetOneWord>(oaknut::CodeGenerator& code, EmitCo
+         auto Wvalue = ctx.reg_alloc.WriteW(inst);
+         RegAlloc::Realize(Wvalue);
+ 
++        if (const u64 word = reinterpret_cast<u64>(*source_ptr); word < 4) {
++            code.LDR(Wvalue, Xstate, offsetof(A32JitState, coproc_user) + word * sizeof(u32));
++            return;
++        }
+         code.MOV(Xscratch0, reinterpret_cast<u64>(*source_ptr));
+         code.LDR(Wvalue, Xscratch0);
+ 
+diff --git a/src/dynarmic/backend/arm64/fastmem.h b/src/dynarmic/backend/arm64/fastmem.h
+index 8ed686ae..e9cb7fa8 100644
+--- a/src/dynarmic/backend/arm64/fastmem.h
++++ b/src/dynarmic/backend/arm64/fastmem.h
+@@ -5,7 +5,10 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <cstddef>
++#include <mutex>
++#include <shared_mutex>
+ #include <tuple>
+ 
+ #include <mcl/hash/xmrx.hpp>
+@@ -41,16 +44,25 @@ public:
+     }
+ 
+     bool ShouldFastmem(DoNotFastmemMarker marker) const {
++        // Nestbox: threads generate code while another one's fault adds a mark.
++        if (!any.load(std::memory_order_acquire)) {
++            return true;
++        }
++        std::shared_lock g{lock};
+         return do_not_fastmem.count(marker) == 0;
+     }
+ 
+     void MarkDoNotFastmem(DoNotFastmemMarker marker) {
++        std::lock_guard g{lock};
+         do_not_fastmem.insert(marker);
++        any.store(true, std::memory_order_release);
+     }
+ 
+ private:
+     ExceptionHandler& exception_handler;
+     tsl::robin_set<DoNotFastmemMarker, DoNotFastmemMarkerHash> do_not_fastmem;
++    mutable std::shared_mutex lock;
++    std::atomic<bool> any{false};
+ };
+ 
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/exception_handler.h b/src/dynarmic/backend/exception_handler.h
+index ed5c41c7..f3ef60ff 100644
+--- a/src/dynarmic/backend/exception_handler.h
++++ b/src/dynarmic/backend/exception_handler.h
+@@ -69,4 +69,9 @@ private:
+     std::unique_ptr<Impl> impl;
+ };
+ 
++/// Nestbox: the lock the fault handler holds while it looks a fault up, for a
++/// fork (its child must not find it taken).
++void LockFaultHandler();
++void UnlockFaultHandler();
++
+ }  // namespace Dynarmic::Backend
+diff --git a/src/dynarmic/backend/exception_handler_posix.cpp b/src/dynarmic/backend/exception_handler_posix.cpp
+index 4aeb9ca0..bce8d495 100644
+--- a/src/dynarmic/backend/exception_handler_posix.cpp
++++ b/src/dynarmic/backend/exception_handler_posix.cpp
+@@ -54,6 +54,8 @@ public:
+ 
+     void AddCodeBlock(CodeBlockInfo info);
+     void RemoveCodeBlock(u64 host_pc);
++    void Lock() { code_block_infos_mutex.lock(); }
++    void Unlock() { code_block_infos_mutex.unlock(); }
+ 
+     bool SupportsFastmem() const { return supports_fast_mem; }
+ 
+@@ -275,6 +277,18 @@ void SigHandler::SigAction(int sig, siginfo_t* info, void* raw_context) {
+ 
+ }  // anonymous namespace
+ 
++void LockFaultHandler() {
++    if (sig_handler) {
++        sig_handler->Lock();
++    }
++}
++
++void UnlockFaultHandler() {
++    if (sig_handler) {
++        sig_handler->Unlock();
++    }
++}
++
+ struct ExceptionHandler::Impl final {
+     Impl(u64 code_begin_, u64 code_end_)
+             : code_begin(code_begin_)
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index 70119a40..ef7f5f34 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -87,6 +87,10 @@ public:
+     std::uint32_t Fpscr() const;
+     void SetFpscr(std::uint32_t value);
+ 
++    /// Nestbox: words for a coprocessor's registers (the thread pointers). One
++    /// that returns the pointer value n < 4 for a word means word n.
++    std::array<std::uint32_t, 4>& CoprocUser();
++
+     /// Clears exclusive state for this core.
+     void ClearExclusiveState();
+ 
+@@ -112,7 +116,24 @@ private:
+ 
+     struct Impl;
+     std::unique_ptr<Impl> impl;
++    friend void SharedCodeForked(SharedCode&, Jit*);
+ };
+ 
++/// Nestbox: a code cache for the Jits of one process (UserConfig::shared_code):
++/// what one thread translated the others run.
++std::shared_ptr<SharedCode> MakeSharedCode(const UserConfig& conf);
++/// Drops the translations of a range from it, at once. Threads that may be
++/// running them (every Jit using the cache) have to be halted after.
++void InvalidateSharedCode(SharedCode& code, std::uint32_t start_address, std::size_t length);
++/// Around fork: holds every lock a thread translating or faulting takes, so
++/// that the child finds none taken. In the child, SharedCodeForked releases
++/// them, and of the Jits keeps only the calling thread's.
++void LockSharedCode(SharedCode& code);
++void UnlockSharedCode(SharedCode& code);
++void SharedCodeForked(SharedCode& code, Jit* survivor);
++/// Code caches in use (more than one: some filled up), and the bytes of code
++/// in the current one.
++std::pair<std::size_t, std::size_t> SharedCodeSize(SharedCode& code);
++
+ }  // namespace A32
+ }  // namespace Dynarmic
+diff --git a/src/dynarmic/interface/A32/config.h b/src/dynarmic/interface/A32/config.h
+index ef18425f..ee0862bd 100644
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -124,12 +124,21 @@ struct UserCallbacks : public TranslateCallbacks {
+     std::uint64_t GetTicksForCode(bool /*is_thumb*/, VAddr /*vaddr*/, std::uint32_t /*instruction*/) override { return 1; }
+ };
+ 
++/// Nestbox: a code cache that several Jits share (MakeSharedCode).
++class SharedCode;
++
+ struct UserConfig {
+     UserCallbacks* callbacks;
+ 
+     size_t processor_id = 0;
+     ExclusiveMonitor* global_monitor = nullptr;
+ 
++    /// Nestbox: the code cache shared with other Jits. The UserConfig it was
++    /// made with must not depend on a thread: its callbacks find the calling
++    /// thread themselves, and its coprocessors give A32JitState's words
++    /// (Jit::CoprocUser) as pointers below 16.
++    std::shared_ptr<SharedCode> shared_code;
++
+     /// Select the architecture version to use.
+     /// There are minor behavioural differences between versions.
+     ArchVersion arch_version = ArchVersion::v8;

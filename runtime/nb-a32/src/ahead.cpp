@@ -306,6 +306,7 @@ constexpr size_t AHEAD_MAX = 130'000;  // blocks in all
 // with each new app started.
 constexpr size_t AHEAD_TOTAL = 160'000;
 constexpr size_t MAIN_MAX = 35'000;   // for the main threads
+constexpr size_t SHARED_MAX = 60'000;  // in all, with one code cache per process
 constexpr size_t SPARE_MAX = 15'000;  // per spare
 // Start spares: a zygote child's first new threads start in one, with the
 // threads' start code translated (their own spare comes when they name
@@ -474,6 +475,18 @@ void load_finish(Thread* me) {
         for (auto& [n, loc] : v) todo.locs.emplace_back(t, loc);
         return v.size();
     };
+    if (shared_code) {
+        // One code cache: every thread of every app starts with all of it, so
+        // the blocks most missed, whichever threads ran them.
+        std::unordered_map<uint64_t, uint32_t> all;
+        for (auto& [role, c] : count)
+            for (auto& [loc, n] : c) all[loc] += n;
+        size_t n = add(me, all, SHARED_MAX);
+        logf("ahead: zygote %s: %zu apps; %zu of %zu blocks for the shared cache; read in %lld ms of steps\n", wall().c_str(),
+             loader.apps, n, all.size(), static_cast<long long>(loader.spent_ns / 1'000'000));
+        loader = Loader{};
+        return;
+    }
     size_t main_n = count.count("main") ? add(me, count["main"], MAIN_MAX) : 0;
     size_t budget = AHEAD_MAX - main_n;
     // By how many apps have the role (RenderThread: every app with a
