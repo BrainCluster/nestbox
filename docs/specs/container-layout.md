@@ -221,6 +221,31 @@ replaced whole (a renamed temporary file).
 The guest is always on mains power (`ac/online` 1, `usb/online` 0); only
 the battery follows the phone: level, health, temperature, voltage, and
 status `Charging` or `Full` as the phone's, otherwise `Not charging`.
+
+The battery mode is a setting of the virtual phone (`battery` in
+`container.json`, settings-logs.md section 1), default `host`:
+
+- `host`: as described above, the battery follows the phone.
+- `simulated`: the battery shows the chosen charge (`batteryLevel`, 0-100)
+  and charging state (`batteryCharging`: `Charging` on mains power, else
+  `Not charging`); the phone's battery is not read. Voltage 3800000 µV,
+  temperature 25 °C, health `Good`.
+- `off`: the guest has no battery (`present` 0, `capacity` 0); it is on
+  mains power only.
+
+A change of the setting reaches a running guest: `BatterySync` rewrites the
+files and tells the guest's BatteryService with `cmd battery set present`,
+`level` and `status` (healthd alone reads the files only on its own
+schedule). Every `cmd battery set` makes Android 13's BatteryService run its
+shutdown check at once (`shouldShutdownLocked`: battery present, level 0 and
+not charging -> `shutdown,battery`), so the commands are ordered to never
+pass through that state: for a present battery `level` and `status` go
+before `present 1`, and a battery being removed goes `present 0` first. A
+simulated battery that is not charging shows at least 1% for the same
+reason. The guest stays on mains power in every mode (`ac` 1), as its files
+say: on battery its screen would turn off as described above, and a
+simulated battery that does not charge is `Not charging` (status 4), as a
+plugged-in battery that does not charge.
 The reason is the guest's screen. The images keep it on while plugged in
 (`stay_on_while_plugged_in` 1, as on the emulator, and as healthd reports
 a device without a battery). On battery it turns off after a minute, and

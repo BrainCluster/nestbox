@@ -3,22 +3,30 @@ package org.nestbox.app
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.KeyboardType
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,12 +71,16 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var blockAds by remember(c.id) { mutableStateOf(c.settings.blockAds) }
     var translate32 by remember(c.id) { mutableStateOf(c.settings.translate32) }
     var angle by remember(c.id) { mutableStateOf(c.settings.angle) }
+    var battery by remember(c.id) { mutableStateOf(c.settings.battery) }
+    var batteryLevel by remember(c.id) { mutableStateOf(c.settings.batteryLevel) }
+    var batteryCharging by remember(c.id) { mutableStateOf(c.settings.batteryCharging) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
         gpu = gpu, clipboard = clipboard, microphone = microphone, sensors = sensors, rootForApps = rootForApps,
         blockAds = blockAds,
         translate32 = translate32,
         angle = angle,
+        battery = battery, batteryLevel = batteryLevel, batteryCharging = batteryCharging,
     )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
@@ -137,6 +149,42 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                     "screen is shown, for games steered by tilting. Off: it has no motion sensors.",
                 sensors, "settings-sensors",
             ) { sensors = it }
+
+            SectionHeading("Battery")
+            Text(
+                "What the virtual phone reports as its battery. A change reaches a running virtual phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            BatteryChoice(battery, { battery = it })
+            if (battery == Library.Settings.BATTERY_SIMULATED) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Charge", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(72.dp))
+                    Slider(
+                        value = batteryLevel.toFloat(),
+                        onValueChange = { batteryLevel = it.roundToInt().coerceIn(0, 100) },
+                        valueRange = 0f..100f,
+                        steps = 0,
+                        modifier = Modifier.weight(1f).testTag("battery-level"),
+                    )
+                    OutlinedTextField(
+                        value = batteryLevel.toString(),
+                        onValueChange = { v ->
+                            v.filter { it.isDigit() }.take(3).toIntOrNull()?.let { batteryLevel = it.coerceIn(0, 100) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(76.dp).testTag("battery-level-field"),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("%", style = MaterialTheme.typography.bodyLarge)
+                }
+                SwitchRow(
+                    "Charging",
+                    "The simulated battery is plugged in and charging.",
+                    batteryCharging, "battery-charging",
+                ) { batteryCharging = it }
+            }
 
             SectionHeading("Apps")
             SwitchRow(
@@ -209,5 +257,36 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, tag: Stri
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
+    }
+}
+
+/**
+ * The battery mode as radio buttons, tagged `battery-host`, `battery-simulated`
+ * and `battery-off`: the phone's battery (as before), a simulated one with a
+ * chosen charge and charging state, or no battery.
+ */
+@Composable
+private fun BatteryChoice(selected: String, onSelect: (String) -> Unit) {
+    val options = listOf(
+        Library.Settings.BATTERY_HOST to ("Use the phone's battery" to "The virtual phone's charge and charging state follow this phone."),
+        Library.Settings.BATTERY_SIMULATED to ("Simulated battery" to "The virtual phone shows the charge and charging state set here."),
+        Library.Settings.BATTERY_OFF to ("No battery" to "The virtual phone has no battery."),
+    )
+    Column {
+        for ((mode, labels) in options) {
+            val (title, detail) = labels
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = mode == selected, onClick = { onSelect(mode) })
+                    .testTag("battery-$mode"),
+            ) {
+                RadioButton(selected = mode == selected, onClick = { onSelect(mode) })
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }
