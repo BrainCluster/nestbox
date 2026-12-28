@@ -28,6 +28,15 @@ sealed interface PairState {
 }
 
 /**
+ * The state discovery starts in. After a failure that happened after pairing,
+ * discovery is started again for the next pairing code: the failure has to
+ * stay on screen until a new pairing screen is found, or its reason would be
+ * replaced by [PairState.Searching] at once.
+ */
+internal fun discoveryStartState(current: PairState): PairState =
+    if (current is PairState.Failed) current else PairState.Searching
+
+/**
  * Android 12+ kills an app's child processes past 32, and a booted guest runs
  * 60+. The limit is a global setting only the shell user can change, so
  * Nestbox pairs with the phone's own Wireless debugging (like LADB, no PC)
@@ -55,7 +64,7 @@ object ProcessLimit {
 
     fun startDiscovery(context: Context) {
         if (mdns?.isRunning == true) return
-        _state.value = PairState.Searching
+        _state.value = discoveryStartState(_state.value)
         mdns = AdbMdns(context.applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { addr: InetAddress?, port: Int ->
             Log.i(TAG, "pairing service: $addr:$port")
             if (port > 0) {

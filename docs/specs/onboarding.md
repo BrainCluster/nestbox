@@ -92,12 +92,19 @@ commands, with a copy button, for phones without root or Shizuku.
   the attempt's job as well as the service, close its ADB connection so
   blocked socket calls return, and check for cancellation before each
   command. After a successful pairing a failed connection or command
-  starts discovery again: the dialog goes back to waiting for "Pair device
-  with pairing code", so its code can be entered without reopening the
-  dialog. The five-minute limit looks at `ProcessLimit.state`, not a
+  starts discovery again: the dialog keeps the failure message while
+  discovery runs, then switches to the new pairing screen so its code can
+  be entered without reopening the dialog. The five-minute limit looks at
+  `ProcessLimit.state`, not a
   per-service flag: a code from the dialog and a code from the
   notification both count as an attempt, and a failed attempt can time
   out again.
+
+  On the Samsung SM-F926N (Android 14), turning Wireless debugging off
+  after "Pairing succeeded" made connect time out. The notification
+  said "Could not finish setup" with "Timed out while trying to find a
+  valid host address and port", and still said so two seconds later
+  instead of returning to "Looking for the pairing screen".
 
 The wireless-debugging libraries are pinned, not fetched from JitPack:
 
