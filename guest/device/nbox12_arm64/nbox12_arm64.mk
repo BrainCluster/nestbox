@@ -18,6 +18,11 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/telephony_system_ext.mk)
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_product.mk)
 
+# The GPS service that reads the emulator's qemud:gps pipe, as in 11 and 13:
+# 12's vendor.mk takes AOSP's example instead, which reports a fixed position.
+EMULATOR_VENDOR_NO_GNSS := true
+PRODUCT_PACKAGES += android.hardware.gnss@2.0-service.ranchu
+
 $(call inherit-product-if-exists, device/generic/goldfish/arm64-vendor.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/emulator_vendor.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/board/emulator_arm64/device.mk)

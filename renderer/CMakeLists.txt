@@ -57,6 +57,7 @@ add_library(nbrender SHARED
     ${E}/host/libs/libOpenglRender/RenderWindow.cpp
     ${E}/host/libs/libOpenglRender/SocketStream.cpp
     ${E}/host/libs/libOpenglRender/TextureDraw.cpp
+    ${E}/host/libs/libOpenglRender/FrameFence.cpp
     ${E}/host/libs/libOpenglRender/TextureResize.cpp
     ${E}/host/libs/libOpenglRender/TimeUtils.cpp
     ${E}/host/libs/libOpenglRender/UnixStream.cpp

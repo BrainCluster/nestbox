@@ -63,7 +63,10 @@ PRODUCT_COPY_FILES += \
 # No voice or SMS, and the home screen's default icons (card R7).
 PRODUCT_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay
 
-$(call inherit-product-if-exists, frameworks/native/build/tablet-dalvik-heap.mk)
+# Apps' memory, as the emulator's phones with this much RAM have it: the
+# tablet settings allow 48 MB, too little for a phone's dense screen (5.1's
+# home screen ran out of it at its first start).
+$(call inherit-product, frameworks/native/build/phone-xhdpi-1024-dalvik-heap.mk)
 
 PRODUCT_NAME := nbox5_arm64
 PRODUCT_DEVICE := nbox5_arm64

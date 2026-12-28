@@ -16,6 +16,7 @@
 #include "RenderThread.h"
 
 #include "FrameBuffer.h"
+#include "FrameFence.h"
 #include "DispatchTables.h"
 #include "ReadBuffer.h"
 #include "RenderControl.h"
@@ -63,6 +64,14 @@ static void imageTargetRenderbuffer(GLenum target, GLeglImageOES handle) {
     if (image != EGL_NO_IMAGE_KHR) gl->glEGLImageTargetRenderbufferStorageOES(target, image);
 }
 
+// Nestbox: the end of a guest's frame, and its glFinish: a fence instead of
+// waiting for the GPU with the lock held (FrameFence.cpp).
+template <typename Dispatch, Dispatch* gl>
+static int finishRoundTrip(void*) {
+    if (!nbFencePublish()) gl->glFinish();
+    return 0;
+}
+
 intptr_t RenderThread::main() {
     RenderThreadInfo tInfo;
     ChecksumCalculatorThreadInfo tChecksumInfo;
@@ -79,6 +88,8 @@ intptr_t RenderThread::main() {
     tInfo.m_gl2Dec.glEGLImageTargetTexture2DOES = imageTargetTexture<GLESv2Dispatch, &s_gles2>;
     tInfo.m_gl2Dec.glEGLImageTargetRenderbufferStorageOES =
             imageTargetRenderbuffer<GLESv2Dispatch, &s_gles2>;
+    tInfo.m_glDec.glFinishRoundTrip = finishRoundTrip<GLESv1Dispatch, &s_gles1>;
+    tInfo.m_gl2Dec.glFinishRoundTrip = finishRoundTrip<GLESv2Dispatch, &s_gles2>;
     initRenderControlContext(&tInfo.m_rcDec);
 
     ReadBuffer readBuf(STREAM_BUFFER_SIZE);
@@ -144,6 +155,9 @@ intptr_t RenderThread::main() {
             progress = false;
 
             m_lock->lock();
+            // Nestbox: a buffer this program was told about may still be
+            // drawn by another. What it draws now comes after that.
+            nbFenceWait();
             //
             // try to process some of the command buffer using the GLESv1 decoder
             //

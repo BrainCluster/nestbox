@@ -368,6 +368,47 @@ libhwui asks once a frame and got no faster, so no other version is told.
 Vsync from the host; screenshots and the UI test's drawer check in this
 mode (card G11); GLES 1 (G9); GLES 3; parallel decoding (G14).
 
+### 9.7 The end of a frame
+
+The guest's EGL ends each frame, and `eglCreateSyncKHR`, with a `glFinish`
+that waits for the renderer's answer: without the emulator's native sync it
+has no other way to know that the buffer it hands on is drawn. The renderer
+did what it was asked and waited for the GPU, with the lock of all render
+threads held. A frame of one program so stopped the compositor and every
+other program for as long as the GPU took (1.9 ms on average for the
+compositor's own frames on the F3).
+
+Every user of a buffer is a GL context of the renderer's process, so the
+order can be left to the GPU (2026-12-28, `FrameFence.cpp`):
+
+- `glFinish` leaves an EGL fence behind the context's drawing, submits both
+  and answers. So does the renderer after each copy into a color buffer and
+  after showing one.
+- Before a render thread decodes what has arrived, its context waits for all
+  fences of other contexts it has not waited for yet (`eglWaitSyncKHR`: the
+  GPU waits, not the thread). So do the renderer's own two contexts. A program
+  learns of a buffer only after the answer to its `glFinish`, so the fence is
+  always there in time.
+- At most 16 fences are kept. The oldest is waited for before a seventeenth
+  is added, so no program gets far ahead of the GPU.
+- Without `EGL_KHR_fence_sync` and `EGL_KHR_wait_sync`, or in a context that
+  gets no fence, `glFinish` is one again.
+
+A program that times its drawing with `glFinish` now measures the time to
+submit it.
+
+Android 9 on the F3, one running guest, the two ways in turn, three times
+each (scrolling Settings; the third column is the slowest tenth of frames):
+
+| | late frames | 90th percentile |
+|---|---|---|
+| waiting | 13, 33, 27% | 18, 20, 20 ms |
+| fences | 1.8, 2.4, 0.5% | 12, 13, 13 ms |
+
+Opening and closing the app list there runs at the display's 60 Hz either
+way. Android 11 and 13 changed little (two runs each: late frames in the app
+list 71-73 to 67-71% on 11, 14-20 to 12-16% on 13).
+
 ## 10. Display mode (card K8)
 
 Each container has its own mode, `nb_abi::devipc::Display`: width and
