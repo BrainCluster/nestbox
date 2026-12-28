@@ -110,7 +110,7 @@ class SettingsTest {
         rule.onNodeWithTag("gps-lat").performScrollTo().performTextReplacement("-33.8688")
         rule.onNodeWithTag("gps-lng").performScrollTo().performTextReplacement("-151.2093")
         rule.onNodeWithTag("gps-alt").performScrollTo().performTextReplacement("58")
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
             listOf(
@@ -134,7 +134,7 @@ class SettingsTest {
         rule.onNodeWithTag("gps-lng").performScrollTo().performTextClearance()
         for (ch in "-0.1278") rule.onNodeWithTag("gps-lng").performTextInput(ch.toString())
         rule.onNodeWithTag("gps-lng").assertTextContains("-0.1278")
-        rule.onNodeWithText("Save").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
         assertEquals(
             listOf("save Work ${Library.Settings(gps = "simulated", gpsLng = -0.1278)} 720x1280@320"),
             calls,
