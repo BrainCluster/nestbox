@@ -296,7 +296,9 @@ struct Thread {
     // rec_n when the thread first named itself: the blocks before are its
     // start (bionic's and ART's thread start), recorded as role "+start".
     uint32_t rec_named = UINT32_MAX;
-    uint32_t tpidruro = 0, tpidrurw = 0;
+    // CP15's thread registers, in the Jit's state (Cp15 in thread.cpp).
+    uint32_t& tpidruro() const { return jit->CoprocUser()[0]; }
+    uint32_t& tpidrurw() const { return jit->CoprocUser()[1]; }
     uint32_t clear_tid = 0;           // set_tid_address / CLONE_CHILD_CLEARTID
     uint32_t robust_list = 0;
     uint64_t mask = 0;                // the guest's blocked signals (bit n-1 = signal n)
@@ -314,6 +316,12 @@ struct Thread {
 };
 
 extern thread_local Thread* self;
+
+// The process's code cache, which all its threads' Jits run (spec 9.10):
+// null with NB_A32_PRIVATE set (one per thread, to compare). Then there are
+// no spares and no idle threads either: a new thread starts with everything
+// the process has translated.
+extern std::shared_ptr<Dynarmic::A32::SharedCode> shared_code;
 
 // Translating ahead (ahead.cpp, spec section 9.4).
 extern bool is_zygote;                    // this process is a zygote (`--zygote`)

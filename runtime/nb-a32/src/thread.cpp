@@ -47,7 +47,10 @@ Process& proc() {
 
 class Cp15 final : public Dynarmic::A32::Coprocessor {
     using Reg = Dynarmic::A32::CoprocReg;
-    Thread* t;
+    // A word of the running Jit's state (Jit::CoprocUser), by number: the
+    // code is not one thread's.
+    static uint32_t* word(uintptr_t n) { return reinterpret_cast<uint32_t*>(n); }
+    static constexpr uintptr_t URO = 0, URW = 1;  // Thread::tpidruro, tpidrurw
     static uint64_t barrier(void*, uint32_t, uint32_t) {
         asm volatile("dmb ish" ::: "memory");
         return 0;
@@ -59,7 +62,6 @@ class Cp15 final : public Dynarmic::A32::Coprocessor {
     }
 
 public:
-    explicit Cp15(Thread* thread) : t(thread) {}
     std::optional<Callback> CompileInternalOperation(bool, unsigned, Reg, Reg, Reg, unsigned) override { return std::nullopt; }
     CallbackOrAccessOneWord CompileSendOneWord(bool two, unsigned opc1, Reg n, Reg m, unsigned opc2) override {
         if (two || opc1 != 0) return std::monostate{};
@@ -70,14 +72,14 @@ public:
         // order (Temple Run's data came out corrupt on 8-core phones).
         if (n == Reg::C7 && ((m == Reg::C10 && (opc2 == 4 || opc2 == 5)) || (m == Reg::C5 && opc2 == 4)))
             return Callback{&barrier, std::nullopt};
-        if (n == Reg::C13 && m == Reg::C0 && opc2 == 2) return &t->tpidrurw;
+        if (n == Reg::C13 && m == Reg::C0 && opc2 == 2) return word(URW);
         return std::monostate{};
     }
     CallbackOrAccessTwoWords CompileSendTwoWords(bool, unsigned, Reg) override { return std::monostate{}; }
     CallbackOrAccessOneWord CompileGetOneWord(bool two, unsigned opc1, Reg n, Reg m, unsigned opc2) override {
         if (two || opc1 != 0 || n != Reg::C13 || m != Reg::C0) return std::monostate{};
-        if (opc2 == 3) return &t->tpidruro;
-        if (opc2 == 2) return &t->tpidrurw;
+        if (opc2 == 3) return word(URO);
+        if (opc2 == 2) return word(URW);
         return std::monostate{};
     }
     CallbackOrAccessTwoWords CompileGetTwoWords(bool two, unsigned opc, Reg m) override {
@@ -88,7 +90,32 @@ public:
     std::optional<Callback> CompileStoreWords(bool, bool, Reg, std::optional<uint8_t>) override { return std::nullopt; }
 };
 
+// The shared code cache's callbacks: the calling thread's own.
+struct SharedEnv final : Dynarmic::A32::UserCallbacks {
+    std::optional<uint32_t> MemoryReadCode(uint32_t a) override { return self->env.MemoryReadCode(a); }
+    uint8_t MemoryRead8(uint32_t a) override { return self->env.MemoryRead8(a); }
+    uint16_t MemoryRead16(uint32_t a) override { return self->env.MemoryRead16(a); }
+    uint32_t MemoryRead32(uint32_t a) override { return self->env.MemoryRead32(a); }
+    uint64_t MemoryRead64(uint32_t a) override { return self->env.MemoryRead64(a); }
+    void MemoryWrite8(uint32_t a, uint8_t v) override { self->env.MemoryWrite8(a, v); }
+    void MemoryWrite16(uint32_t a, uint16_t v) override { self->env.MemoryWrite16(a, v); }
+    void MemoryWrite32(uint32_t a, uint32_t v) override { self->env.MemoryWrite32(a, v); }
+    void MemoryWrite64(uint32_t a, uint64_t v) override { self->env.MemoryWrite64(a, v); }
+    bool MemoryWriteExclusive8(uint32_t a, uint8_t v, uint8_t e) override { return self->env.MemoryWriteExclusive8(a, v, e); }
+    bool MemoryWriteExclusive16(uint32_t a, uint16_t v, uint16_t e) override { return self->env.MemoryWriteExclusive16(a, v, e); }
+    bool MemoryWriteExclusive32(uint32_t a, uint32_t v, uint32_t e) override { return self->env.MemoryWriteExclusive32(a, v, e); }
+    bool MemoryWriteExclusive64(uint32_t a, uint64_t v, uint64_t e) override { return self->env.MemoryWriteExclusive64(a, v, e); }
+    void InterpreterFallback(uint32_t pc, size_t n) override { self->env.InterpreterFallback(pc, n); }
+    void CallSVC(uint32_t s) override { self->env.CallSVC(s); }
+    void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception e) override { self->env.ExceptionRaised(pc, e); }
+    void BlockTranslated(uint64_t location) override { self->env.BlockTranslated(location); }
+    void AddTicks(uint64_t) override {}
+    uint64_t GetTicksRemaining() override { return UINT64_MAX / 2; }
+};
+
 }  // namespace
+
+std::shared_ptr<Dynarmic::A32::SharedCode> shared_code;
 
 void process_lock() { proc().lock.lock(); }
 void process_unlock() { proc().lock.unlock(); }
@@ -345,7 +372,7 @@ namespace {
 Thread* make_thread() {
     auto* t = new Thread;
     t->env.t = t;
-    t->cp15 = std::make_shared<Cp15>(t);
+    t->cp15 = std::make_shared<Cp15>();
     {
         std::lock_guard g(proc().lock);
         if (proc().free_cpus.empty()) die("more than %zu threads", MAX_THREADS);
@@ -365,6 +392,15 @@ Thread* make_thread() {
     // with 32 MB (zygote keeps more of what its preloading translated), for
     // 26 MB more in zygote (card Y9, spec section 9).
     cfg.code_cache_size = 128u << 20;
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        if (getenv("NB_A32_PRIVATE")) return;
+        static SharedEnv* env = new SharedEnv;
+        Dynarmic::A32::UserConfig all = cfg;
+        all.callbacks = env;
+        shared_code = Dynarmic::A32::MakeSharedCode(all);
+    });
+    cfg.shared_code = shared_code;
     t->jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
     return t;
 }
@@ -390,8 +426,8 @@ Thread* new_thread(const std::array<uint32_t, 16>& regs, uint32_t cpsr, const Th
     if (parent) {
         t->jit->ExtRegs() = parent->jit->ExtRegs();
         t->jit->SetFpscr(parent->jit->Fpscr());
-        t->tpidruro = parent->tpidruro;
-        t->tpidrurw = parent->tpidrurw;
+        t->tpidruro() = parent->tpidruro();
+        t->tpidrurw() = parent->tpidrurw();
         t->mask = parent->mask;
     }
     std::lock_guard g(proc().lock);
@@ -446,7 +482,7 @@ Thread* adopt_spare(Thread* old, Thread* s) {
         old->rec = nullptr;
         s->rec_n.store(old->rec_n.load(std::memory_order_relaxed), std::memory_order_relaxed);
         s->rec_named = old->rec_named;
-        s->tpidruro = old->tpidruro, s->tpidrurw = old->tpidrurw;
+        s->tpidruro() = old->tpidruro(), s->tpidrurw() = old->tpidrurw();
         s->clear_tid = old->clear_tid;
         s->robust_list = old->robust_list;
         s->mask = old->mask;
@@ -602,7 +638,7 @@ void reap_threads() {
         ahead_free(t);
         {
             std::lock_guard g(proc().lock);
-            if (proc().idle.size() < IDLE_MAX) {
+            if (!shared_code && proc().idle.size() < IDLE_MAX) {
                 recycle(t);
                 proc().idle.push_back(t);
                 continue;
@@ -651,7 +687,7 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
         long pid = sys_fork(flags & CLONE_VFORK);
         if (pid == 0) {
             if (stack) parent->jit->Regs()[13] = stack;
-            if (flags & CLONE_SETTLS) parent->tpidruro = tls;
+            if (flags & CLONE_SETTLS) parent->tpidruro() = tls;
             if (flags & CLONE_CHILD_SETTID) wr<uint32_t>(ctid, parent->tid);
             if (flags & CLONE_CHILD_CLEARTID) parent->clear_tid = ctid;
         } else if (pid > 0 && (flags & CLONE_PARENT_SETTID)) {
@@ -664,7 +700,7 @@ long sys_clone(uint32_t flags, uint32_t stack, uint32_t ptid, uint32_t tls, uint
     regs[0] = 0;
     if (stack) regs[13] = stack;
     Thread* t = new_thread(regs, parent->jit->Cpsr(), parent);
-    if (flags & CLONE_SETTLS) t->tpidruro = tls;
+    if (flags & CLONE_SETTLS) t->tpidruro() = tls;
     // A new thread does not inherit the alternate signal stack.
     t->altstack = GuestAltStack{};
     Start s{t, flags, ptid, ctid, {}};
@@ -696,7 +732,12 @@ long sys_fork(bool /*vfork: runs as fork, as in the shim*/) {
     // a thread it does not have.
     process_lock();
     space.lock.lock();
+    if (shared_code) LockSharedCode(*shared_code);
     pid_t pid = fork();
+    if (shared_code) {
+        if (pid == 0) SharedCodeForked(*shared_code, self->jit.get());
+        else UnlockSharedCode(*shared_code);
+    }
     space.lock.unlock();
     process_unlock();
     if (pid < 0) return -errno;

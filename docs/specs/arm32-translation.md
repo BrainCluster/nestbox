@@ -1101,6 +1101,63 @@ the guest processes' and the `:vm` process's PSS):
 of the growth is `system_server` translating the same code in more of its
 threads: 4 MB a game. Only one code cache per process (9.2) would end that.
 
+### 9.10 One code cache per process: second version (2026-12-27)
+
+9.9 left one cost: each of a process's threads keeps its own translation of
+the same framework code. This is the design of 9.2 (Dynarmic patch 0015)
+without what made its first version slow (9.3).
+
+**Generated without the lock.** A thread translates a block and generates its
+code into a buffer of its own (1 MB). Only then does it take the cache's
+lock, to copy the code into place, link it and register it (`Place`). Two
+threads that translate the same block keep the first. If the block's memory
+was invalidated since the thread began, the block is thrown away and
+translated again. With generation still under the lock, the browser's start
+took 3.0-3.3 s; without, 1.3-1.8 s.
+
+**Invalidation.** Other threads may be running the code, so it is never
+overwritten: an invalidated block loses its links and its entries in every
+thread's dispatch table, then all threads are halted once. It keeps its
+fastmem fallbacks, because a thread may still be in it. A full cache is
+retired in the same way (9.2, point 6).
+
+**Fork.** nb-a32 holds the cache's locks across `fork`; the child makes them
+anew.
+
+**Translating ahead.** Zygote has one list, not one a role: the 120 000
+blocks most often missed by any thread of any app. There are no spares and no
+idle Jits. With 60 000 blocks, one large app's records pushed small apps'
+blocks off the list, and small apps started 100-200 ms later.
+
+`NB_A32_PRIVATE=1` in nb-a32's environment gives each thread its own cache
+again, for comparing.
+
+Measured on the F3 with Android 4.4 fully translated. Memory is the sum of
+the guest processes' and the `:vm` process's PSS; starts are the sum of six
+of the system's apps, over four rounds (the first follows the boot):
+
+| | a cache per thread | one per process |
+|---|---|---|
+| all processes, after the boot | 780 MB | 540-557 MB |
+| all processes, after the app starts | 834 MB | 544-565 MB |
+| `system_server`, after the boot | 169 MB | 55 MB |
+| `system_server`, after the app starts | 233 MB | 82 MB |
+| boot | 23 s | 22-23 s |
+| six app starts, first round | 5.5 s | 4.2-4.5 s |
+| six app starts, later rounds | 5.3-5.9 s | 5.6-5.9 s |
+
+`test a32bench` gives the same times for both, within 3%. On 7.1, where only
+the 32-bit apps are translated, hello32 starts in 1.0-1.4 s (1.4 s before)
+and its frame time is the same.
+
+`test a32` passes, with a new test, `t_share`: threads run small functions
+while another rewrites them, and the process forks meanwhile. `m4` (7.1) and `app32test`
+pass translated; `e4` (4.4) fails only the three checks that need a network.
+24 games with native code, one after the other on Android 4.4, ran without a
+crash, a hang or a stop for low memory; the phone always had more than 1.7 GB
+free. Two of them, run twice with each kind of cache, had the same frame rate
+in one and 56 instead of 58 frames a second in the other.
+
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
 Old JITs (Unity's Mono before 2017) write code into writable and

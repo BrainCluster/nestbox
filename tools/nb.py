@@ -1918,7 +1918,7 @@ def cmd_guest_sh(_args) -> int:
 
 
 A32_TESTS = ["t_files", "t_signals", "t_threads", "t_proc", "t_selfmod", "t_acqrel", "t_cond", "t_fpmode",
-             "t_excl", "t_swp", "t_crc32"]
+             "t_excl", "t_swp", "t_crc32", "t_share"]
 # Built for ARMv8 AArch32 (load-acquire, store-release, CRC32); the others for ARMv7.
 A32_V8 = {"t_acqrel", "t_crc32"}
 # Behaviour a real CPU does not define (code changed without cacheflush,

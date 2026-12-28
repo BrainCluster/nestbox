@@ -117,6 +117,15 @@ void invalidate_all(uint32_t start, uint32_t len) {
     // Jit is changed here (from a callback too: it applies it when it stops),
     // the others get the range queued and a halt, and apply it themselves
     // before they run guest code again (apply_invalidations).
+    // With one code cache for all (shared_code) the range is dropped from it
+    // at once, and every thread leaves the code it is in.
+    if (shared_code) {
+        InvalidateSharedCode(*shared_code, start, len);
+        for_each_thread([](Thread* t, void*) {
+            if (t->jit) t->jit->HaltExecution(HALT_INVAL);
+        }, nullptr);
+        return;
+    }
     struct Range {
         uint32_t start, len;
         Thread* me;

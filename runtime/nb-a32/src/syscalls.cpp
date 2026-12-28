@@ -789,8 +789,8 @@ long syscall32(Thread* t, uint32_t nr, std::array<uint32_t, 16>& R) {
     case 0xf0002:  // cacheflush(start, end, flags)
         if (b > a) invalidate_all(a, b - a);
         return 0;
-    case 0xf0005: t->tpidruro = a; return 0;  // set_tls
-    case 0xf0006: return t->tpidruro;        // get_tls
+    case 0xf0005: t->tpidruro() = a; return 0;  // set_tls
+    case 0xf0006: return t->tpidruro();        // get_tls
     case 0xf0001: {                          // breakpoint
         t->fault_sig = SIGTRAP;
         t->fault_code = 1;
