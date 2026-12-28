@@ -1005,8 +1005,8 @@ fn listen_at(path: &Path, kind: libc::c_int) -> Result<RawFd, String> {
 /// (`nb_abi::devipc::sensors` kinds; 0 without the app), and how the
 /// guest's sensors HAL numbers them.
 ///
-/// `gps`: a simulated position for the guest's `qemud:gps` pipe (`gps`),
-/// `None` without one.
+/// `gps`: a simulated position and the guest's API level for the guest's
+/// `qemud:gps` pipe (`gps`), `None` without a position.
 #[allow(clippy::too_many_arguments)]
 pub fn supervise(
     dir: &Path,
@@ -1019,7 +1019,7 @@ pub fn supervise(
     block_ads: bool,
     sensors: u32,
     sensor_layout: crate::sensors::Layout,
-    gps: Option<crate::gps::Fix>,
+    gps: Option<crate::gps::Gps>,
 ) -> Result<(), String> {
     let run = dir.join("run");
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;

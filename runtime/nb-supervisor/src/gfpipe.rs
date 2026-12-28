@@ -85,8 +85,8 @@ pub struct Hub {
     fuse: crate::appfuse::AppFuse,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
-    /// The simulated GPS position (`--gps`), if one was given.
-    pub gps: Option<crate::gps::Fix>,
+    /// The simulated GPS position (`--gps`) and the guest's API level, if one was given.
+    pub gps: Option<crate::gps::Gps>,
     pub trace: bool,
 }
 
@@ -421,7 +421,7 @@ impl Hub {
                     break;
                 }
                 if service == b"qemud:gps"
-                    && let Some(fix) = self.gps
+                    && let Some(gps) = self.gps
                 {
                     // Still watched and held open; a thread of its own sends
                     // the NMEA sentences on a duplicate of the descriptor.
@@ -429,7 +429,7 @@ impl Hub {
                     // thread ends.
                     let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
                     if dup >= 0 {
-                        crate::gps::stream(dup, fix);
+                        crate::gps::stream(dup, gps.fix, gps.api);
                     }
                     self.conns.insert(fd, State::Sink);
                     continue;

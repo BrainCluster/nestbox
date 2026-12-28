@@ -1,8 +1,8 @@
 //! Simulated GPS (docs/specs/gps.md): a guest's `qemud:gps` pipe connection
 //! is answered with NMEA 0183 sentences built from one fixed position, as the
 //! emulator's GPS does. The guest's GNSS HAL reads the pipe: `gps_qemu.c` up
-//! to Android 10 and the goldfish `GnssHwConn` from Android 11 on. Both
-//! understand `$GPGGA` and `$GPRMC`.
+//! to Android 10 wants `$GPGGA` only, the goldfish `GnssHwConn` from Android
+//! 11 on needs `$GPRMC` as well (see [sentences]).
 //!
 //! The fix comes from `nb-run run --gps LAT,LNG,ALT` (the virtual phone's
 //! `gpsLat`, `gpsLng` and `gpsAlt` settings). Without the flag no sentences
@@ -16,6 +16,17 @@ pub struct Fix {
     pub lng: f64,
     pub alt: f64,
 }
+
+/// A simulated GPS as the supervisor gets it: the fixed position and the
+/// guest's Android API level, which picks the sentences ([sentences]).
+#[derive(Clone, Copy, Debug)]
+pub struct Gps {
+    pub fix: Fix,
+    pub api: u32,
+}
+
+/// From this Android API level on the guest's GNSS HAL needs `$GPRMC` too.
+pub const BOTH_SENTENCES_FROM_API: u32 = 30;
 
 /// The ranges the settings allow, checked again here.
 const LAT_RANGE: std::ops::RangeInclusive<f64> = -90.0..=90.0;
@@ -113,15 +124,23 @@ fn ddmm(degrees: f64, width: usize) -> String {
     format!("{:0width$}{:07.4}", d, m, width = width)
 }
 
-/// The two NMEA sentences for one reading, each ending in CR LF: `$GPGGA`
-/// (time, position, fix quality, satellites, HDOP, altitude) and `$GPRMC`
-/// (time, validity, position, speed, course, date, variation).
+/// The NMEA sentences for one reading, each ending in CR LF: `$GPGGA`
+/// (time, position, fix quality, satellites, HDOP, altitude) and, from
+/// Android 11 on, `$GPRMC` (time, validity, position, speed, course, date,
+/// variation).
+///
+/// The guest's HAL decides which sentences make sense. Up to Android 10
+/// (API 29) `gps_qemu.c` reports a fix for every sentence it parses: with
+/// both sentences apps get two fixes a second, the `$GPRMC` one without an
+/// altitude. From Android 11 (API 30) `gnss_hw_listener.cpp` needs
+/// `$GPRMC`: a `$GPGGA` alone gives no fix. So `api` picks: `$GPGGA` only
+/// below API 30, both from API 30 on.
 ///
 /// The goldfish HALs are strict about two fields (found on Android 13, and
 /// the same parser rules are in Android 11 and 12): the time is six digits
 /// without a decimal point (`%06d` followed by `,`), and `$GPRMC` carries
 /// the magnetic variation (`0.0,W`) so its `sscanf` gets all thirteen fields.
-pub fn sentences(fix: &Fix, utc: Utc) -> String {
+pub fn sentences(fix: &Fix, utc: Utc, api: u32) -> String {
     let ns = if fix.lat >= 0.0 { 'N' } else { 'S' };
     let ew = if fix.lng >= 0.0 { 'E' } else { 'W' };
     let lat = ddmm(fix.lat, 2);
@@ -137,7 +156,9 @@ pub fn sentences(fix: &Fix, utc: Utc) -> String {
     let rmc = format!("GPRMC,{time},A,{lat},{ns},{lng},{ew},0.0,0.0,{date},0.0,W");
     let mut out = String::new();
     out.push_str(&sentence(&gga));
-    out.push_str(&sentence(&rmc));
+    if api >= BOTH_SENTENCES_FROM_API {
+        out.push_str(&sentence(&rmc));
+    }
     out
 }
 
@@ -149,7 +170,7 @@ const PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 /// `qemud:gps` connection) once a second until the guest closes it. Runs on
 /// a thread of its own; the connection is closed when the thread ends.
 #[cfg(unix)]
-pub fn stream(fd: std::os::fd::RawFd, fix: Fix) {
+pub fn stream(fd: std::os::fd::RawFd, fix: Fix, api: u32) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     // SAFETY: the caller passes a descriptor it owns (a dup of the socket).
     let sock = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -157,7 +178,7 @@ pub fn stream(fd: std::os::fd::RawFd, fix: Fix) {
         .name("nb-gps".into())
         .spawn(move || {
             loop {
-                let text = sentences(&fix, Utc::now());
+                let text = sentences(&fix, Utc::now(), api);
                 let mut off = 0;
                 while off < text.len() {
                     // SAFETY: valid buffer of the remaining bytes; our own socket.
@@ -222,7 +243,7 @@ mod tests {
 
     #[test]
     fn beijing_fix_sentences() {
-        let s = sentences(&BEIJING, UTC);
+        let s = sentences(&BEIJING, UTC, 33);
         let lines: Vec<&str> = s.split("\r\n").filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2);
         // $GPGGA,hhmmss,ddmm.mmmm,N,dddmm.mmmm,E,quality,satellites,hdop,alt,M,...
@@ -239,8 +260,29 @@ mod tests {
     }
 
     #[test]
+    fn old_hal_gets_only_gga() {
+        // gps_qemu.c (Android 10 and older) reports a fix for every sentence:
+        // $GPRMC would be a second one, without altitude.
+        let s = sentences(&BEIJING, UTC, 29);
+        assert_eq!(s.lines().count(), 1, "{s}");
+        assert!(
+            s.starts_with("$GPGGA,123456,3954.2520,N,11624.4440,E,1,08,0.9,43.5,M,0.0,M,,*4C"),
+            "{s}"
+        );
+        assert!(!s.contains("GPRMC"), "{s}");
+    }
+
+    #[test]
+    fn new_hal_gets_both_sentences() {
+        // gnss_hw_listener.cpp (Android 11 and later) needs $GPRMC too.
+        let s = sentences(&BEIJING, UTC, 30);
+        assert_eq!(s.lines().count(), 2, "{s}");
+        assert!(s.contains("$GPRMC,"), "{s}");
+    }
+
+    #[test]
     fn checksums_match_the_fields() {
-        let s = sentences(&BEIJING, UTC);
+        let s = sentences(&BEIJING, UTC, 33);
         for line in s.lines() {
             let line = line.trim_end_matches('\r');
             let (body, given) = line[1..].split_once('*').expect("checksum marker");
@@ -258,6 +300,7 @@ mod tests {
                 alt: 58.0,
             },
             UTC,
+            33,
         );
         assert!(
             s.contains("$GPGGA,123456,3352.1280,S,15112.5580,W,1,08,"),
@@ -281,6 +324,7 @@ mod tests {
                 alt: 0.0,
             },
             UTC,
+            33,
         );
         assert!(s.contains(",0505.1234,N,00505.1234,E,"), "{s}");
     }
@@ -297,6 +341,7 @@ mod tests {
                 month: 1,
                 year: 2025,
             },
+            33,
         );
         // `%06d` then `,` in the goldfish HAL: leading zeros, no point.
         assert!(s.contains("$GPGGA,000005,"), "{s}");
@@ -314,6 +359,7 @@ mod tests {
                     alt,
                 },
                 UTC,
+                33,
             );
             assert!(s.contains(&format!(",0.9,{alt:.1},M,0.0,M,,")), "{s}");
         }

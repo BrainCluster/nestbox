@@ -473,6 +473,7 @@ open class VmService : Service() {
             val list = if (sensors == Library.Settings.SENSORS_SIMULATED) SensorBridge.SIMULATED_NAMES
             else SensorBridge.available(this)
             list?.let { command += listOf("--sensors", it) }
+        }
         // The simulated GPS position (gps.md): the guest's GNSS HAL gets
         // NMEA sentences for it. Off: no --gps, its pipe is never answered.
         val location = Library.settings(dir)

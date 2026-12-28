@@ -1362,7 +1362,10 @@ mod android {
                 } else {
                     nb_supervisor::sensors::Layout::Gyro
                 },
-                gps,
+                gps.map(|fix| nb_supervisor::gps::Gps {
+                    fix,
+                    api: rom.android_api,
+                }),
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.

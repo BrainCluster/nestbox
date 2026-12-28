@@ -21,12 +21,16 @@ NMEA 0183 sentences to the pipe once a second instead.
 
 The guest's own HAL parses them; Nestbox changes no ROM for this:
 
-- **Android 9 and 10**: `device/generic/goldfish/gps/gps_qemu.c`
+- **Android 4.4 to 10**: `device/generic/goldfish/gps/gps_qemu.c`
   (`gps.goldfish`/`gps.ranchu`). It tokenizes `$GPGGA` and `$GPRMC` by
   commas and reads latitude, longitude, altitude, time, speed and course.
   It ignores HDOP and reports its own accuracy (20 m). The date in
-  `$GPRMC` is used for the fix's UTC time.
-- **Android 11, 12 and 13**: `device/generic/goldfish/gnss/gnss_hw_conn.cpp`
+  `$GPRMC` is used for the fix's UTC time. It reports a fix for **every**
+  sentence it parses: sent both, apps get two fixes a second, the
+  `$GPRMC` one without an altitude (`hasAltitude()` is false). So below
+  API 30 the supervisor sends `$GPGGA` only: one fix a second, always
+  with the altitude. Tested on Android 9, 7.1, 5.1 and 4.4.
+- **Android 11, 12 and 13** (API 30 and later): `device/generic/goldfish/gnss/gnss_hw_conn.cpp`
   and `gnss_hw_listener.cpp` (`android.hardware.gnss@2.0-service.ranchu`).
   `GnssHwConn` reads the same pipe. `parseGPRMC` is an `sscanf` of
   `%06d,%c,%d.%n%d%n,%c,%d.%n%d%n,%c,%lf,%lf,%d,%lf,%c*` with 13
@@ -39,8 +43,10 @@ The guest's own HAL parses them; Nestbox changes no ROM for this:
   - `$GPRMC` must include the **magnetic variation** field (`0.0,W`), or
     the 13th conversion never happens.
   With both, every sentence parses (no `failed to parse an NMEA message`
-  in logcat) and a location arrives. The HAL reports horizontal accuracy
-  5 m and vertical 0.5 m on these versions, whatever the sentence says.
+  in logcat) and a location arrives; these HALs need `$GPRMC` as well
+  (with `$GPGGA` alone they report no fix), so from API 30 on the
+  supervisor sends both. The HAL reports horizontal accuracy 5 m and
+  vertical 0.5 m on these versions, whatever the sentence says.
   The HAL only consumes sentences while its session is running (a guest app
   has asked for location); the supervisor sends them once a second
   regardless, and the pipe's buffer holds the few that arrive before then.
@@ -70,8 +76,8 @@ arguments).
 
 ## 3. Sentences
 
-`gps.rs` builds two sentences per reading from the fix and the phone's UTC
-time (`CLOCK_REALTIME`, read at each reading):
+`gps.rs` builds its sentences per reading from the fix and the phone's UTC
+time (`CLOCK_REALTIME`, read at each reading). From API 30 on there are two:
 
 ```
 $GPGGA,hhmmss,ddmm.mmmm,N,dddmm.mmmm,E,1,08,0.9,43.5,M,0.0,M,,*4C
@@ -88,10 +94,13 @@ $GPRMC,hhmmss,A,ddmm.mmmm,N,dddmm.mmmm,E,0.0,0.0,ddmmyy,0.0,W*6B
 - Each sentence ends `*XX` with the XOR checksum of the bytes between `$`
   and `*`, then CR LF.
 
+Below API 30 only the `$GPGGA` sentence is sent (section 1). `nb-run`
+passes the guest's API level (`rom.android_api`) along with the fix.
+
 `gps.rs` has unit tests for the checksums (including a documented example),
 the Beijing default, the southern and western hemispheres, leading zeros of
-single-digit degrees, the `%06d` time and the variation field, altitude, and
-what `--gps` accepts and rejects.
+single-digit degrees, the `%06d` time and the variation field, altitude, the
+API level's choice of sentences, and what `--gps` accepts and rejects.
 
 ## 4. Verification (Redmi K70 Ultra, Android 16 host, Android 13 guest `1236`)
 
