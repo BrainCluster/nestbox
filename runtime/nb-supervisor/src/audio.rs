@@ -45,6 +45,11 @@ const PLAYER: Open = Open {
     channels: OUT_CHANNELS as u32,
 };
 
+/// The send buffer towards the app's player, about 43 ms of sound, as on the
+/// guest's side. With the socket's default size, sound piled up here
+/// whenever the guest's HAL leaves its pace to the player.
+const PLAYER_QUEUE: libc::c_int = 8192;
+
 /// How long a recording waits for the app's microphone before it fills the
 /// gap with silence.
 const MIC_TIMEOUT_MS: u32 = 100;
@@ -61,6 +66,20 @@ fn set_blocking(fd: RawFd) {
         let fl = libc::fcntl(fd, libc::F_GETFL);
         libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK);
     }
+}
+
+/// Limits what may wait in `fd`'s socket for the other side.
+fn set_send_buffer(fd: RawFd, size: libc::c_int) {
+    // SAFETY: valid option buffer.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
 }
 
 /// `ms` 0: no timeout.
@@ -98,7 +117,8 @@ fn recv(fd: RawFd, buf: &mut [u8]) -> Result<usize, std::io::Error> {
 
 /// Accepts connections on `listener` into `slot`, on a thread of its own.
 /// A new connection replaces the old one, which is closed.
-fn accept_into(listener: RawFd, slot: Slot, name: &str) {
+/// `send_buffer`: how much this side may have on its way, if limited.
+fn accept_into(listener: RawFd, slot: Slot, name: &str, send_buffer: Option<libc::c_int>) {
     set_blocking(listener);
     let _ = std::thread::Builder::new()
         .name(name.into())
@@ -120,7 +140,11 @@ fn accept_into(listener: RawFd, slot: Slot, name: &str) {
                     break;
                 }
                 // SAFETY: a new descriptor we own.
-                *slot.lock().unwrap() = Some(unsafe { OwnedFd::from_raw_fd(c) });
+                let c = unsafe { OwnedFd::from_raw_fd(c) };
+                if let Some(size) = send_buffer {
+                    set_send_buffer(c.as_raw_fd(), size);
+                }
+                *slot.lock().unwrap() = Some(c);
             }
         });
 }
@@ -134,8 +158,13 @@ impl Audio {
             mic: Arc::new(Mutex::new(None)),
             eac_rate,
         };
-        accept_into(player, a.player.clone(), "nb-audio-accept");
-        accept_into(mic, a.mic.clone(), "nb-mic-accept");
+        accept_into(
+            player,
+            a.player.clone(),
+            "nb-audio-accept",
+            Some(PLAYER_QUEUE),
+        );
+        accept_into(mic, a.mic.clone(), "nb-mic-accept", None);
         a
     }
 
@@ -311,18 +340,9 @@ fn silence(guest: RawFd, fmt: Open) {
 /// 3 s at 16 kHz in 0.86 s). The smallest send buffer keeps the queue to a
 /// few packets, like a sound card's FIFO.
 fn eac_microphone(guest: OwnedFd) {
-    let size: libc::c_int = 1;
-    // SAFETY: valid option buffer. It only limits what the supervisor sends;
-    // the guest's own buffer (the shim's, for output) is separate.
-    unsafe {
-        libc::setsockopt(
-            guest.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_SNDBUF,
-            (&size as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
+    // It only limits what the supervisor sends; the guest's own buffer (the
+    // shim's, for output) is separate.
+    set_send_buffer(guest.as_raw_fd(), 1);
     let chunk = vec![0u8; IN_CHUNK];
     let period = Duration::from_micros(in_duration_us(IN_CHUNK));
     while send_all(guest.as_raw_fd(), &chunk) {

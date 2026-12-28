@@ -172,10 +172,19 @@ object Library {
          */
         val microphone: Boolean = false,
         /**
-         * The guest gets the phone's accelerometer, gyroscope and compass
-         * while its display is shown (sensors.md). Off: it has no sensors.
+         * The guest's sound plays beside other apps' (audio.md section 4.1).
+         * Off: like a phone app's, it pauses their music, and is silent
+         * during calls and when the user starts music elsewhere.
          */
-        val sensors: Boolean = true,
+        val mixSound: Boolean = false,
+        /**
+         * The guest's motion sensors (accelerometer, gyroscope and compass;
+         * sensors.md): [SENSORS_HOST] reads this phone's while the display is
+         * shown, [SENSORS_SIMULATED] sends fixed readings without touching
+         * the phone's sensors, [SENSORS_OFF] gives the guest none. Unknown
+         * values read as host.
+         */
+        val sensors: String = SENSORS_HOST,
         /**
          * Apps in the guest may use `su` (card R7, rom-build.md section 7).
          * Only Nestbox's own ROM has a `su` that apps can use; off, it is
@@ -213,16 +222,40 @@ object Library {
         val batteryLevel: Int = 75,
         /** The simulated battery is charging. */
         val batteryCharging: Boolean = false,
+        /**
+         * The guest's GPS (gps.md): [GPS_OFF] gives it no position (the
+         * default, as before), [GPS_SIMULATED] answers its GNSS HAL with
+         * NMEA sentences for [gpsLat], [gpsLng] and [gpsAlt]. Unknown values
+         * read as off.
+         */
+        val gps: String = GPS_OFF,
+        /** The simulated position's latitude in degrees, -90 to 90. */
+        val gpsLat: Double = 39.9042,
+        /** The simulated position's longitude in degrees, -180 to 180. */
+        val gpsLng: Double = 116.4074,
+        /** The simulated position's altitude in metres, -1000 to 20000. */
+        val gpsAlt: Double = 43.5,
     ) {
         companion object {
             const val BATTERY_HOST = "host"
             const val BATTERY_SIMULATED = "simulated"
             const val BATTERY_OFF = "off"
+            const val SENSORS_HOST = "host"
+            const val SENSORS_SIMULATED = "simulated"
+            const val SENSORS_OFF = "off"
+            const val GPS_OFF = "off"
+            const val GPS_SIMULATED = "simulated"
         }
     }
 
     /** The battery modes: host (the phone's battery), simulated, off. */
     val BATTERY_MODES = listOf(Settings.BATTERY_HOST, Settings.BATTERY_SIMULATED, Settings.BATTERY_OFF)
+
+    /** The motion-sensor modes: host (the phone's), simulated (fixed readings), off. */
+    val SENSORS_MODES = listOf(Settings.SENSORS_HOST, Settings.SENSORS_SIMULATED, Settings.SENSORS_OFF)
+
+    /** The GPS modes for now: simulated, off (host GPS comes later). */
+    val GPS_MODES = listOf(Settings.GPS_SIMULATED, Settings.GPS_OFF)
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
 
@@ -279,7 +312,8 @@ object Library {
             gpu = s.optBoolean("gpu", true),
             clipboard = s.optBoolean("clipboard", true),
             microphone = s.optBoolean("microphone", false),
-            sensors = s.optBoolean("sensors", true),
+            mixSound = s.optBoolean("mixSound", false),
+            sensors = parseSensorsMode(s.opt("sensors")),
             rootForApps = s.optBoolean("su", false),
             blockAds = s.optBoolean("blockAds", true),
             translate32 = s.optBoolean("translate32", false),
@@ -287,9 +321,43 @@ object Library {
             battery = s.optString("battery", Settings.BATTERY_HOST).takeIf { it in BATTERY_MODES } ?: Settings.BATTERY_HOST,
             batteryLevel = s.optInt("batteryLevel", 75).coerceIn(0, 100),
             batteryCharging = s.optBoolean("batteryCharging", false),
+            gps = parseGpsMode(s.opt("gps")),
+            gpsLat = parseCoordinate(s.opt("gpsLat"), 39.9042, -90.0, 90.0),
+            gpsLng = parseCoordinate(s.opt("gpsLng"), 116.4074, -180.0, 180.0),
+            gpsAlt = parseCoordinate(s.opt("gpsAlt"), 43.5, -1000.0, 20_000.0),
         )
     }
 
+    /**
+     * `sensors` in `container.json`: a mode string, or the older true/false
+     * (true -> host, false -> off). Anything else reads as host, the default.
+     */
+    internal fun parseSensorsMode(value: Any?): String = when (value) {
+        null -> Settings.SENSORS_HOST
+        is Boolean -> if (value) Settings.SENSORS_HOST else Settings.SENSORS_OFF
+        is String -> value.takeIf { it in SENSORS_MODES } ?: Settings.SENSORS_HOST
+        else -> Settings.SENSORS_HOST
+    }
+
+    /**
+     * `gps` in `container.json`: [Settings.GPS_SIMULATED] or [Settings.GPS_OFF].
+     * Anything else reads as off, the default. An older true/false value is
+     * not a mode here: true is not a position, so both read as off.
+     */
+    internal fun parseGpsMode(value: Any?): String {
+        val v = when (value) {
+            is String -> value
+            else -> return Settings.GPS_OFF
+        }
+        return if (v == Settings.GPS_SIMULATED) Settings.GPS_SIMULATED else Settings.GPS_OFF
+    }
+
+    /**
+     * A coordinate from `container.json`: a finite number within [min]..[max];
+     * anything else reads as [default].
+     */
+    internal fun parseCoordinate(value: Any?, default: Double, min: Double, max: Double): Double =
+        (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it in min..max } ?: default
     private fun parseScreen(j: JSONObject?): Screen {
         val d = j?.optJSONObject("display") ?: return Screen.DEFAULT
         val s = Screen(d.optInt("width"), d.optInt("height"), d.optInt("dpi"))
@@ -321,12 +389,17 @@ object Library {
             "settings",
             JSONObject().put("gpu", settings.gpu).put("clipboard", settings.clipboard)
                 .put("microphone", settings.microphone).put("sensors", settings.sensors)
+                .put("mixSound", settings.mixSound)
                 .put("su", settings.rootForApps)
                 .put("blockAds", settings.blockAds).put("translate32", settings.translate32)
                 .put("angle", settings.angle)
                 .put("battery", settings.battery)
                 .put("batteryLevel", settings.batteryLevel.coerceIn(0, 100))
-                .put("batteryCharging", settings.batteryCharging),
+                .put("batteryCharging", settings.batteryCharging)
+                .put("gps", settings.gps)
+                .put("gpsLat", settings.gpsLat.coerceIn(-90.0, 90.0))
+                .put("gpsLng", settings.gpsLng.coerceIn(-180.0, 180.0))
+                .put("gpsAlt", settings.gpsAlt.coerceIn(-1000.0, 20_000.0)),
         )
         j.put("display", displayJson(screen))
         writeJson(dir, j)

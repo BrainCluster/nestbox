@@ -2,7 +2,7 @@
 //!
 //!   nb-run extract <rootfs.tar> <container-dir> [--rom <rom.json>]
 //!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su] [--block-ads] [--sensors accel,gyro,mag]
-//!              [--display WxH@DPI] -- <guest program> [args...]
+//!              [--gps LAT,LNG,ALT] [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
 //!   nb-run fbinfo <container-dir> [SECONDS]
@@ -729,7 +729,12 @@ mod android {
     ///
     /// The ROM's boot properties that are not on the kernel command line
     /// (card E0) come before them.
-    fn write_default_prop(dir: &Path, d: &Display, props: &[(String, String)]) -> Res<()> {
+    fn write_default_prop(
+        dir: &Path,
+        d: &Display,
+        props: &[(String, String)],
+        api: u32,
+    ) -> Res<()> {
         const OURS: [&str; 2] = ["qemu.sf.lcd_density=", "qemu.hw.mainkeys="];
         let image = fs::read_to_string(dir.join("root/default.prop")).unwrap_or_default();
         let mut text: String = image
@@ -750,6 +755,12 @@ mod android {
             for (k, v) in mine {
                 text.push_str(&format!("{k}={v}\n"));
             }
+        }
+        if api <= 19 {
+            // Android 4.4's Ethernet tracker stops a DHCP client that was
+            // never there when the network goes, and waits 5 s for init to
+            // say so (network.md section 11).
+            text.push_str("init.svc.dhcpcd_eth0=stopped\n");
         }
         text.push_str(&format!(
             "# Nestbox: the container's screen\nqemu.sf.lcd_density={}\nqemu.hw.mainkeys=0\n",
@@ -1163,6 +1174,7 @@ mod android {
         let mut translate32 = false;
         let mut block_ads = false;
         let mut sensors = 0u32;
+        let mut gps: Option<nb_supervisor::gps::Fix> = None;
         let mut display = None;
         let mut i = 1;
         while i < sep {
@@ -1198,6 +1210,18 @@ mod android {
                     let v = args.get(i).map(String::as_str).unwrap_or("");
                     sensors = parse_sensors(v)
                         .ok_or_else(|| format!("--sensors needs accel,gyro,mag (got {v:?})"))?;
+                }
+                // A simulated GPS position for the guest's GNSS HAL
+                // (gps.md): latitude, longitude in degrees and altitude in
+                // metres, e.g. 39.9042,116.4074,43.5. Without it the guest's
+                // qemud:gps pipe is held open and never answered.
+                "--gps" => {
+                    i += 1;
+                    let v = args.get(i).map(String::as_str).unwrap_or("");
+                    gps = Some(
+                        nb_supervisor::gps::Fix::parse(v)
+                            .ok_or_else(|| format!("--gps needs LAT,LNG,ALT (got {v:?})"))?,
+                    );
                 }
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
@@ -1289,7 +1313,7 @@ mod android {
             let d = display.unwrap_or(Display::DEFAULT);
             let text = format!("{}x{}@{}\n", d.width, d.height, d.dpi);
             ctx(fs::write(&display_file, text), "write", &display_file)?;
-            write_default_prop(&dir, &d, &prof.props)?;
+            write_default_prop(&dir, &d, &prof.props, rom.android_api)?;
             write_vendor_build_prop(&dir, &d, &prof.props, rom.android_api >= 31)?;
             d
         } else {
@@ -1338,6 +1362,10 @@ mod android {
                 } else {
                     nb_supervisor::sensors::Layout::Gyro
                 },
+                gps.map(|fix| nb_supervisor::gps::Gps {
+                    fix,
+                    api: rom.android_api,
+                }),
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.
@@ -1655,6 +1683,7 @@ mod android {
             ] {
                 put(boot, &d.join(file), format!("{value}\n"))?;
             }
+            // `eth0/nestbox`, the phone's network, is the app's (NetworkSync).
         }
         let if_inet6 = dir.join("if_inet6");
         put(
@@ -1956,6 +1985,20 @@ done
                 "/vendor/lib64/hw/audio.primary.goldfish.so".into(),
                 dir.join("root/vendor/lib64/hw/audio.primary.goldfish_legacy.so"),
             ));
+        }
+        // Android 11 to 13: the HAL drives an ALSA card through tinyalsa,
+        // which is Nestbox's own here (audio.md section 2.3). Bound at the
+        // one path the HAL loads it from: the linker asks for a file's guest
+        // path, and that is the first one the file is bound at.
+        if let Some(lib) = pick(&["libnb_tinyalsa.so"]).filter(|_| rom.android_api >= 30) {
+            let vndk = format!("com.android.vndk.v{}", rom.android_api);
+            let paths = [
+                "vendor/lib64/libtinyalsav2.so".to_string(),
+                format!("apex/{vndk}/lib64/libtinyalsa.so"),
+            ];
+            if let Some(g) = paths.iter().find(|g| dir.join("root").join(g).exists()) {
+                bound.push((format!("/{g}"), lib));
+            }
         }
         for (g, h) in &bound {
             // A substitute from the image itself only where the image has

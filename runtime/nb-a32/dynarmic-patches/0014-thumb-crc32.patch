@@ -1,0 +1,40 @@
+diff --git a/src/dynarmic/frontend/A32/decoder/thumb32.inc b/src/dynarmic/frontend/A32/decoder/thumb32.inc
+index b9978d7e..3c8d0777 100644
+--- a/src/dynarmic/frontend/A32/decoder/thumb32.inc
++++ b/src/dynarmic/frontend/A32/decoder/thumb32.inc
+@@ -204,6 +204,8 @@ INST(thumb32_SXTH,           "SXTH",                     "11111010000011111111dd
+ INST(thumb32_SXTAH,          "SXTAH",                    "111110100000nnnn1111dddd10rrmmmm")
+ INST(thumb32_UXTH,           "UXTH",                     "11111010000111111111dddd10rrmmmm")
+ INST(thumb32_UXTAH,          "UXTAH",                    "111110100001nnnn1111dddd10rrmmmm")
++// CRC32 (ARMv8): CRC32{B,H,W} and CRC32C{B,H,W} (T1)
++INST(thumb32_CRC32,          "CRC32",                    "11111010110Cnnnn1111dddd10zzmmmm")
+ INST(thumb32_SXTB16,         "SXTB16",                   "11111010001011111111dddd10rrmmmm")
+ INST(thumb32_SXTAB16,        "SXTAB16",                  "111110100010nnnn1111dddd10rrmmmm")
+ INST(thumb32_UXTB16,         "UXTB16",                   "11111010001111111111dddd10rrmmmm")
+diff --git a/src/dynarmic/frontend/A32/translate/impl/a32_crc32.cpp b/src/dynarmic/frontend/A32/translate/impl/a32_crc32.cpp
+index 8ee54410..ef7ff067 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/a32_crc32.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/a32_crc32.cpp
+@@ -92,4 +92,10 @@ bool TranslatorVisitor::arm_CRC32C(Cond cond, Imm<2> sz, Reg n, Reg d, Reg m) {
+     return CRC32Variant(*this, cond, sz, n, d, m, CRCType::Castagnoli);
+ }
+ 
++// CRC32{B,H,W} and CRC32C{B,H,W} in Thumb (T1): the C bit picks Castagnoli.
++// There is no condition code; a size of 0b11 is unpredictable, as in ARM.
++bool TranslatorVisitor::thumb32_CRC32(bool C, Reg n, Reg d, Imm<2> sz, Reg m) {
++    return CRC32Variant(*this, Cond::AL, sz, n, d, m, C ? CRCType::Castagnoli : CRCType::ISO);
++}
++
+ }  // namespace Dynarmic::A32
+diff --git a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
+index 5b1820f3..069ea632 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
++++ b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.h
+@@ -690,6 +690,7 @@ struct TranslatorVisitor final {
+ 
+     // thumb32 miscellaneous instructions
+     bool thumb32_CLZ(Reg n, Reg d, Reg m);
++    bool thumb32_CRC32(bool C, Reg n, Reg d, Imm<2> sz, Reg m);
+     bool thumb32_QADD(Reg n, Reg d, Reg m);
+     bool thumb32_QDADD(Reg n, Reg d, Reg m);
+     bool thumb32_QDSUB(Reg n, Reg d, Reg m);

@@ -420,10 +420,13 @@ write names the service. Without a supervisor the open fails with `ENOENT`.
 The send buffer is set to 4 MiB, so that a whole video frame fits.
 
 `opengles` goes to the GPU renderer when the guest runs in GPU mode
-(display-input.md section 9). `clipboard`, `qemud:fingerprintlisten` and
-`qemud:gps` connections are held open and never answered: their clients
-reconnect or reread in a tight loop on end of file (the GPS one kept a
-core busy in system_server). `GLProcessPipe` is answered: the guest's GL
+(display-input.md section 9). `clipboard` and `qemud:fingerprintlisten`
+connections are held open and never answered: their clients reconnect or
+reread in a tight loop on end of file. `qemud:gps` is held open as well;
+with a simulated position (`nb-run --gps`, gps.md) the supervisor writes
+NMEA sentences to it once a second, otherwise it is never answered (the
+GPS HAL's state thread rereads at once on end of file and kept a core busy
+in system_server). `GLProcessPipe` is answered: the guest's GL
 library writes a 32-bit confirmation and gets a 64-bit id for its process,
 new for each connection, which is then held open (Android 12's library
 retries its read forever on end of file, and surfaceflinger never came up;

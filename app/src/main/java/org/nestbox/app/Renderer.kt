@@ -44,6 +44,7 @@ object Renderer {
         surface: Surface?, width: Int, height: Int, fbWidth: Int, fbHeight: Int, rotation: Int,
     ): Boolean
     private external fun nativeRepaint()
+    private external fun nativeSetNoHostErrors(on: Boolean)
     private external fun nativeShot(path: String): Boolean
 
     /**
@@ -158,6 +159,19 @@ object Renderer {
     /** Match the GPU, not the maker of the SoC. */
     fun isMali(gl: String = gpuIdentity()): Boolean = gl.contains("Mali", ignoreCase = true)
 
+    /**
+     * Whether a guest should draw through ANGLE on Vulkan: on a Mali GPU while
+     * the per-phone setting [angleSetting] is on. Not limited by the guest's
+     * Android version: on the Mali-G720 the phone's GL driver drew the layers
+     * wrongly for every guest from Android 4.4 to 11 (Android 4.4 black and
+     * flickering, Android 5.1 with the launcher crashing, Android 7.1 faded
+     * then black, Android 11 with a black wallpaper and striped status bar),
+     * and ANGLE on Vulkan drew all of them correctly. When ANGLE cannot be
+     * loaded or started, [start] falls back to the phone's GL driver, then
+     * SwiftShader, as before.
+     */
+    internal fun angleWanted(angleSetting: Boolean, mali: Boolean): Boolean = angleSetting && mali
+
     /** Whether a start in this process can still draw on the CPU ([cpu]) or the phone's GPU, as asked. */
     fun fits(cpu: Boolean, angle: Boolean = false): Boolean =
         fits(cpu, angle, started, onCpu, onAngle, gpuFailed, angleFailed)
@@ -203,6 +217,20 @@ object Renderer {
         Os.unsetenv("ANDROID_GLESv2_LIB")
         Os.unsetenv("ANDROID_GLESv1_LIB")
         Os.unsetenv("ANGLE_DEFAULT_PLATFORM")
+    }
+
+    /**
+     * Android 9's UI toolkit asks for GL errors after every call it makes,
+     * about 190 times a frame, and waited for this renderer each time. Its
+     * GL library can answer by itself (display-input.md section 9.5). Apps
+     * there then do not see the errors only the phone's driver finds, so
+     * the other versions, which gain nothing, keep asking.
+     */
+    internal fun hidesHostErrors(api: Int): Boolean = api == 28
+
+    /** Tells the started renderer the Android version (API level) of the guest that starts next. */
+    fun setGuestApi(api: Int) {
+        if (started) nativeSetNoHostErrors(hidesHostErrors(api))
     }
 
     /**

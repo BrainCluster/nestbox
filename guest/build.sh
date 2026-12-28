@@ -154,6 +154,7 @@ patches() {
     git -C "$AOSP/packages/apps/Music" checkout -q -- src/com/android/music/MediaPlaybackService.java
     python3.8 "$HERE/patches/packages_apps_Music/prefs7.py" "$AOSP/packages/apps/Music"
     no_bluetooth 5
+    sound
 }
 
 build() {
@@ -271,6 +272,7 @@ patches10() {
     case "$(cat "$AOSP/.nestbox-tag")" in
         android-12.*|android-13.*) no_bluetooth 12 ;;
     esac
+    sound
 }
 
 # Nestbox's Android 9 device tree, network app and patches (card E9).
@@ -349,6 +351,16 @@ patches4() {
     encoders "$AOSP/device/generic/goldfish/opengl/system"
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
+    sound
+}
+
+# Sound fixes for all versions: OpenSL ES's end-of-sound callback without the
+# player's lock, and two threads writing to one AudioTrack.
+sound() {
+    git -C "$AOSP/frameworks/av" checkout -q -- 'media/lib*/AudioTrackShared.cpp'
+    python3.8 "$HERE/patches/frameworks_av/writers.py" "$AOSP/frameworks/av"
+    git -C "$AOSP/frameworks/wilhelm" checkout -q -- src/android/AudioPlayer_to_android.cpp
+    python3.8 "$HERE/patches/frameworks_wilhelm/headatend.py" "$AOSP/frameworks/wilhelm"
 }
 
 # A device number for apps, without a phone.
@@ -393,6 +405,7 @@ patches5() {
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
     encoders "$AOSP/device/generic/goldfish/opengl/system"
     no_bluetooth 5
+    sound
 }
 
 # Android 9's versions of the 7.1 patches: the libc fast path (R4) and su
@@ -406,6 +419,7 @@ patches9() {
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.cpp
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     no_bluetooth 9
+    sound
 }
 
 # The boot animation (drawn by the 7.1 device's make.py; the format is the

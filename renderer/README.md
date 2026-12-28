@@ -44,7 +44,7 @@ Every change is marked with a `Nestbox:` comment.
 | `host/libs/libOpenglRender/FrameBuffer.cpp`, `.h`, `RenderThread.cpp`, `.h`, `RenderThreadInfo.h` | color buffer references are counted per guest process (each render thread knows its connection's pid); `releaseProcess` drops what a dead process still holds (see Glue) |
 | `host/libs/libOpenglRender/RenderThread.cpp` | a command that has not arrived whole does not go to the decoders: each piece of a video frame or texture waited for the lock of all render threads for nothing |
 | `host/libs/libOpenglRender/FbConfig.cpp` | configs do not claim `EGL_OPENGL_ES3_BIT_KHR`: Android 11's compositor asks for an ES 3 context when they do, and the guest's EGL refuses it (card E11) |
-| `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist; `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi; the calls emu-2.4 added (opcodes 10029 to 10035, `renderControl.in`) for Android 11's guest: `rcCreateColorBufferDMA` creates a buffer (`GL_RGB` there means RGBX_8888), the fence and DMA calls, which the guest uses only when the host offers them, are stubs (card E11); the later calls (opcodes 10036 to 10067, as in Android 13's guest): Android 13's composer creates the primary display with `rcCreateDisplayById` and `rcSetDisplayPoseDpi` at start whatever the host offers, so they answer success for display 0; the asynchronous forms do what their synchronous ones do; host composition, other displays, Vulkan, buffers and DMA reads are refused or ignored. `ColorBuffer.cpp`: half-float and 10-bit buffers (Android 12's surfaceflinger) are kept as RGBA8 |
+| `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist, `ANDROID_EMU_gles_no_host_error` for Android 9 only (display-input.md section 9.5); `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi; the calls emu-2.4 added (opcodes 10029 to 10035, `renderControl.in`) for Android 11's guest: `rcCreateColorBufferDMA` creates a buffer (`GL_RGB` there means RGBX_8888), the fence and DMA calls, which the guest uses only when the host offers them, are stubs (card E11); the later calls (opcodes 10036 to 10067, as in Android 13's guest): Android 13's composer creates the primary display with `rcCreateDisplayById` and `rcSetDisplayPoseDpi` at start whatever the host offers, so they answer success for display 0; the asynchronous forms do what their synchronous ones do; host composition, other displays, Vulkan, buffers and DMA reads are refused or ignored. `ColorBuffer.cpp`: half-float and 10-bit buffers (Android 12's surfaceflinger) are kept as RGBA8 |
 | `host/libs/libOpenglRender/ColorBuffer.*`, `TextureDraw.*`, `FrameBuffer.*`, `RenderControl.cpp` | YUV buffers (Android 11 to 13's video): a color buffer created with the framework format YV12 or YUV_420_888 is RGBA here, and its content comes as one block of planes, which `drawYuv` converts (BT.709 from 1280 pixels up, else BT.601, as Android assumes). The guest's patched encoder (`nb-run.rs`, `PATCHES`) sends every whole buffer as an `rcUpdateColorBuffer` of `GL_LUMINANCE` bytes, height 1, with the real format and type in `x` and `y`. `ANDROID_EMU_YUV_Cache` is advertised, so that the guest leaves the conversion to the host |
 
 Why the string changes matter (each cost a debugging session):
@@ -123,10 +123,13 @@ draw at all without the GPU.
 
 ## On the GPU through ANGLE
 
-On a Mali GPU with an Android 12 or later guest, the phone's OpenGL ES
-driver draws the guest's layers wrongly (striped or black layers, the
-wallpaper hidden at boot). There the renderer draws through ANGLE on
-Vulkan instead.
+On a Mali GPU, the phone's OpenGL ES driver draws the guest's layers wrongly
+(striped or black layers, the wallpaper hidden at boot). That was seen for
+guests from Android 4.4 to 13 on the Mali-G720: Android 4.4 black and
+flickering, 5.1 with the launcher crashing, 7.1 faded then black, 11 with a
+black wallpaper and a striped status bar, 12 and 13 with a hidden wallpaper.
+There the renderer draws through ANGLE on Vulkan instead, for any guest's
+Android version.
 
 - The source: ANGLE at `1166eec4` (March 2025), the revision the Redmi
   K70 Ultra (Mali-G720) ships, so the same build was first tried against
@@ -155,7 +158,7 @@ Vulkan instead.
   `f16280dcfa3b87960a46ddd57f019f0f6a66c683` and set
   `DEPOT_TOOLS_UPDATE=0`, so it does not update itself.
 - The choice: `VmService` asks for ANGLE only with the GPU, on a Mali GPU,
-  for an Android 12+ guest and when the per-phone setting `angle` is on
+  and when the per-phone setting `angle` is on
   (default on). `Renderer.start(angle=true)` sets `ANDROID_EGL_LIB`,
   `ANDROID_GLESv2_LIB`, `ANDROID_GLESv1_LIB` and
   `ANGLE_DEFAULT_PLATFORM=vulkan`; the app's own library directory is

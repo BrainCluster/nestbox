@@ -39,6 +39,8 @@ pub struct Listeners {
     legacy_addrinfo: bool,
     /// netd lists eth0 (Android 4.4's Ethernet tracker, card E4).
     netd_eth0: bool,
+    /// The phone's network as the app writes it (network.md section 11).
+    state: PathBuf,
     /// Ad servers are not found (adhosts).
     block_ads: bool,
     /// Android 5's vold stand-in (voldproto): its listener and the host
@@ -50,6 +52,8 @@ pub struct Listeners {
 static LEGACY_ADDRINFO: AtomicBool = AtomicBool::new(false);
 /// netd lists eth0 (netproto::netd_answer, card E4).
 static NETD_ETH0: AtomicBool = AtomicBool::new(false);
+/// Android 4.4's Ethernet tracker has connected ([link_events]).
+static TRACKER_UP: AtomicBool = AtomicBool::new(false);
 
 /// True if something accepts connections at `path` (a stream socket).
 fn listening(path: &Path) -> bool {
@@ -120,6 +124,7 @@ impl Listeners {
         let log = log_dir.join("netd.log");
         let _ = std::fs::remove_file(&log);
         Ok(Listeners {
+            state: run.with_file_name("sysnet").join("eth0/nestbox"),
             dnsproxyd: listen_stream(&run.join("dnsproxyd"))?,
             rtnl: listen_kind(
                 &run.join(std::ffi::OsStr::from_bytes(nb_abi::netif::RTNL_SOCK)),
@@ -160,6 +165,7 @@ impl Listeners {
         NETD_ETH0.store(self.netd_eth0, Ordering::Relaxed);
         BLOCK_ADS.store(self.block_ads, Ordering::Relaxed);
         let log = self.log.clone();
+        let state = self.netd_eth0.then_some(self.state);
         spawn_acceptor(self.dnsproxyd, "nb-dnsproxyd", dnsproxy_conn);
         spawn_acceptor(self.fwmarkd, "nb-fwmarkd", fwmark_conn);
         spawn_acceptor(self.rtnl, "nb-rtnl", rtnl_conn);
@@ -178,7 +184,14 @@ impl Listeners {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
                 match listen_stream(&netd_path) {
-                    Ok(fd) => spawn_acceptor(fd, "nb-netd", move |c| netd_conn(c, &log)),
+                    Ok(fd) => spawn_acceptor(fd, "nb-netd", move |c| {
+                        if let (Some(state), Ok(events)) = (state.clone(), c.try_clone()) {
+                            let _ = std::thread::Builder::new()
+                                .name("nb-netd-link".into())
+                                .spawn(move || link_events(events, &state));
+                        }
+                        netd_conn(c, &log)
+                    }),
                     Err(e) => eprintln!("nb-run: netd stub: {e}"),
                 }
             });
@@ -616,6 +629,91 @@ fn fwmark_conn(conn: OwnedFd) {
 // netd
 // ---------------------------------------------------------------------------
 
+/// Which network the phone has, from the app's file: `None` for none. A
+/// missing file (a guest started without the app) is a network.
+fn phone_network(state: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(state).unwrap_or_default();
+    match text.split_whitespace().next() {
+        Some("0") => None,
+        Some(n) => Some(n.to_string()),
+        None => Some(String::new()),
+    }
+}
+
+/// Tells Android 4.4's Ethernet tracker when the phone's network comes, goes
+/// or changes, with netd's message about a cable (NetworkAgent, which
+/// NestboxNet uses for this from Android 5, does not exist there). Ends with
+/// the connection.
+fn link_events(conn: OwnedFd, state: &Path) {
+    let Some(dir) = state.parent() else { return };
+    let Ok(cdir) = CString::new(dir.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: plain syscalls with valid arguments.
+    let watch = unsafe {
+        let fd = libc::inotify_init1(libc::IN_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        libc::inotify_add_watch(fd, cdir.as_ptr(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE);
+        OwnedFd::from_raw_fd(fd)
+    };
+    let link = |up: bool| {
+        let word = if up { "up" } else { "down" };
+        send_all(
+            &conn,
+            format!("600 Iface linkstate eth0 {word}\0").as_bytes(),
+        )
+    };
+    // The tracker starts connected whatever the phone has, and does not
+    // listen before that: wait for it (its commands set the flag).
+    TRACKER_UP.store(false, Ordering::Relaxed);
+    let mut last = Some(phone_network(state).unwrap_or_default());
+    loop {
+        let up = TRACKER_UP.load(Ordering::Relaxed);
+        let fd = |f: &OwnedFd, events| libc::pollfd {
+            fd: raw(f),
+            events,
+            revents: 0,
+        };
+        // The connection only for its end (POLLHUP needs no asking).
+        let mut p = [fd(&watch, libc::POLLIN), fd(&conn, 0)];
+        // SAFETY: valid pollfds.
+        let n = unsafe { libc::poll(p.as_mut_ptr(), 2, if up { -1 } else { 500 }) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if p[1].revents != 0 {
+            return;
+        }
+        if p[0].revents != 0 {
+            let mut buf = [0u8; 4096];
+            // SAFETY: valid buffer.
+            unsafe { libc::read(raw(&watch), buf.as_mut_ptr().cast(), buf.len()) };
+        }
+        let now = phone_network(state);
+        if now == last || !TRACKER_UP.load(Ordering::Relaxed) {
+            continue;
+        }
+        let mut ok = true;
+        if last.is_some() {
+            ok = link(false);
+        }
+        if now.is_some() {
+            // Another network: apps' connections are broken, as on a phone.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            ok = ok && link(true);
+        }
+        if !ok {
+            return;
+        }
+        last = now;
+    }
+}
+
 fn netd_conn(conn: OwnedFd, log: &Path) {
     let mut logf = std::fs::OpenOptions::new()
         .create(true)
@@ -631,6 +729,10 @@ fn netd_conn(conn: OwnedFd, log: &Path) {
         // NativeDaemonConnector puts a sequence number first.
         let seq = args.remove(0);
         let lines = netd_answer(&args, NETD_ETH0.load(Ordering::Relaxed));
+        // The last thing the tracker does when it connects.
+        if args == ["resolver", "setdefaultif", "eth0"] {
+            TRACKER_UP.store(true, Ordering::Relaxed);
+        }
         if let Some(f) = logf.as_mut() {
             let _ = writeln!(
                 f,

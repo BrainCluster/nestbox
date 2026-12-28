@@ -8,16 +8,21 @@ import android.net.NetworkAgent;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.os.Build;
+import android.os.FileObserver;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 
 /**
- * Tells the guest's ConnectivityService that there is one network, always
- * connected (card W3, docs/specs/network.md).
+ * Tells the guest's ConnectivityService that there is one network, connected
+ * while the phone has one (card W3, docs/specs/network.md).
  *
  * Guest sockets are the host app's sockets, so traffic goes wherever the
  * phone's own default network goes; name lookups are answered by the
@@ -26,6 +31,11 @@ import java.net.InetAddress;
  *
  * The network is presented as Wi-Fi on "eth0". Its addresses are
  * placeholders in the emulator's range; nothing routes by them.
+ *
+ * Whether the phone is online, and on which network, the host app writes to
+ * STATE (network.md section 11). When the phone changes its network, this one
+ * ends and a new one begins, as on a phone: apps' connections are broken
+ * then, and that is how they hear of it.
  *
  * Most of the API used here is hidden in the SDK and reached by
  * reflection; NetworkAgent itself comes from a compile-time stub.
@@ -52,15 +62,41 @@ public class NetApp extends Application {
     /** The score of a wired Ethernet network (EthernetNetworkFactory). */
     static final int SCORE = 70;
 
+    private static final String STATE_DIR = "/sys/class/net/" + IFACE;
+    private static final String STATE = "nestbox";
+
+    /** The registered network's agent; null: offline. */
     private Object agent;
+    private HandlerThread thread;
+    /** What the agent was made from: the phone's network and whether it is metered. */
+    private String network = "0";
+    private boolean metered;
+    private FileObserver watch;
 
     @Override
     public void onCreate() {
         super.onCreate();
         try {
-            start(this);
+            thread = new HandlerThread("NestboxNet");
+            thread.start();
+            // The host app writes a new file and renames it into place.
+            final Handler handler = new Handler(thread.getLooper());
+            final Runnable follow = new Runnable() {
+                @Override
+                public void run() {
+                    follow();
+                }
+            };
+            watch = new FileObserver(STATE_DIR, FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE) {
+                @Override
+                public void onEvent(int event, String name) {
+                    if (STATE.equals(name)) handler.post(follow);
+                }
+            };
+            watch.startWatching();
+            follow();
         } catch (Exception e) {
-            Log.e(TAG, "cannot register the network", e);
+            Log.e(TAG, "cannot follow the phone's network", e);
         }
         // Older versions have no FUSE storage by MediaProvider: apps announce
         // their files themselves, on a phone as well.
@@ -81,10 +117,68 @@ public class NetApp extends Application {
         return Class.forName("org.nestbox.guest.net." + name);
     }
 
-    private void start(Context context) throws Exception {
-        HandlerThread thread = new HandlerThread("NestboxNet");
-        thread.start();
+    /** Makes the guest's network what STATE says; online without the file (an older host app). */
+    private synchronized void follow() {
+        String net = "1";
+        boolean paid = false;
+        try (BufferedReader r = new BufferedReader(new FileReader(STATE_DIR + "/" + STATE))) {
+            String line = r.readLine();
+            String[] words = line == null ? new String[0] : line.trim().split(" ");
+            if (words.length >= 2) {
+                net = words[0];
+                paid = words[1].equals("1");
+            }
+        } catch (IOException e) {
+            Log.i(TAG, "no " + STATE + ": always online");
+        }
+        try {
+            boolean same = net.equals(network);
+            if (same && paid == metered) return;
+            metered = paid;
+            network = net;
+            if (same) {
+                if (agent != null) sendCapabilities();
+                return;
+            }
+            if (agent != null) stop();
+            if (!net.equals("0")) start(this);
+        } catch (Exception e) {
+            Log.e(TAG, "cannot change the network", e);
+        }
+    }
 
+    private void stop() throws Exception {
+        Object a = agent;
+        agent = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            a.getClass().getDeclaredMethod("stop").invoke(a);
+        } else {
+            NetworkInfo info = ((Agent) a).info;
+            call(info, "setIsAvailable", new Class<?>[] {boolean.class}, false);
+            detailed(info, NetworkInfo.DetailedState.DISCONNECTED);
+            ((Agent) a).sendNetworkInfo(info);
+        }
+        Log.i(TAG, "network gone");
+    }
+
+    private void sendCapabilities() throws Exception {
+        if (Build.VERSION.SDK_INT >= 30) {
+            agent.getClass().getDeclaredMethod("capabilities", NetworkCapabilities.class)
+                    .invoke(agent, capabilities());
+        } else {
+            ((Agent) agent).sendNetworkCapabilities(capabilities());
+        }
+        Log.i(TAG, "network " + (metered ? "metered" : "not metered"));
+    }
+
+    private static void detailed(NetworkInfo info, NetworkInfo.DetailedState state)
+            throws Exception {
+        call(info, "setDetailedState",
+                new Class<?>[] {NetworkInfo.DetailedState.class, String.class, String.class},
+                state, null, null);
+    }
+
+    private void start(Context context) throws Exception {
         if (Build.VERSION.SDK_INT >= 30) {
             // Android 12 removed the constructor below; 11 already has this
             // one. Registering needs NETWORK_FACTORY from 11 on: the host
@@ -102,22 +196,23 @@ public class NetApp extends Application {
         agent = a;
         // Registration happens in the constructor; the network becomes
         // usable when the agent reports it connected.
-        call(info, "setDetailedState",
-                new Class<?>[] {NetworkInfo.DetailedState.class, String.class, String.class},
-                NetworkInfo.DetailedState.CONNECTED, null, null);
+        detailed(info, NetworkInfo.DetailedState.CONNECTED);
         a.sendNetworkInfo(info);
         Log.i(TAG, "network registered on " + IFACE);
     }
 
     static final class Agent extends NetworkAgent {
+        final NetworkInfo info;
+
         Agent(HandlerThread t, Context c, NetworkInfo ni, NetworkCapabilities nc, LinkProperties lp) {
             super(t.getLooper(), c, TAG, ni, nc, lp, SCORE);
+            info = ni;
         }
 
         @Override
         protected void unwanted() {
-            // The only network: stays.
-            Log.w(TAG, "network reported unwanted; keeping it");
+            // The only network: stays. Also comes after it ended.
+            Log.w(TAG, "network reported unwanted");
         }
     }
 
@@ -126,18 +221,18 @@ public class NetApp extends Application {
                 int.class, int.class, String.class, String.class);
         NetworkInfo info = c.newInstance(TYPE_WIFI, 0, "WIFI", "");
         call(info, "setIsAvailable", new Class<?>[] {boolean.class}, true);
-        call(info, "setDetailedState",
-                new Class<?>[] {NetworkInfo.DetailedState.class, String.class, String.class},
-                NetworkInfo.DetailedState.CONNECTING, null, null);
+        detailed(info, NetworkInfo.DetailedState.CONNECTING);
         return info;
     }
 
-    private static NetworkCapabilities capabilities() throws Exception {
+    private NetworkCapabilities capabilities() throws Exception {
         NetworkCapabilities nc = NetworkCapabilities.class.getConstructor().newInstance();
         call(nc, "addTransportType", new Class<?>[] {int.class}, TRANSPORT_WIFI);
-        for (int cap : new int[] {CAP_INTERNET, CAP_NOT_RESTRICTED, CAP_TRUSTED, CAP_NOT_VPN,
-                CAP_NOT_METERED}) {
+        for (int cap : new int[] {CAP_INTERNET, CAP_NOT_RESTRICTED, CAP_TRUSTED, CAP_NOT_VPN}) {
             call(nc, "addCapability", new Class<?>[] {int.class}, cap);
+        }
+        if (!metered) {
+            call(nc, "addCapability", new Class<?>[] {int.class}, CAP_NOT_METERED);
         }
         if (Build.VERSION.SDK_INT >= 31) {
             call(nc, "addCapability", new Class<?>[] {int.class}, CAP_NOT_VCN_MANAGED);

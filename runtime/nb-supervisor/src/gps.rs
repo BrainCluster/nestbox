@@ -1,0 +1,427 @@
+//! Simulated GPS (docs/specs/gps.md): a guest's `qemud:gps` pipe connection
+//! is answered with NMEA 0183 sentences built from one fixed position, as the
+//! emulator's GPS does. The guest's GNSS HAL reads the pipe: `gps_qemu.c` up
+//! to Android 10 wants `$GPGGA` only, the goldfish `GnssHwConn` from Android
+//! 11 on needs `$GPRMC` as well (see [sentences]).
+//!
+//! The fix comes from `nb-run run --gps LAT,LNG,ALT` (the virtual phone's
+//! `gpsLat`, `gpsLng` and `gpsAlt` settings). Without the flag no sentences
+//! are sent: the connection is held open, as before.
+
+/// A fixed position: latitude and longitude in degrees (south and west
+/// negative) and altitude in metres above sea level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fix {
+    pub lat: f64,
+    pub lng: f64,
+    pub alt: f64,
+}
+
+/// A simulated GPS as the supervisor gets it: the fixed position and the
+/// guest's Android API level, which picks the sentences ([sentences]).
+#[derive(Clone, Copy, Debug)]
+pub struct Gps {
+    pub fix: Fix,
+    pub api: u32,
+}
+
+/// From this Android API level on the guest's GNSS HAL needs `$GPRMC` too.
+pub const BOTH_SENTENCES_FROM_API: u32 = 30;
+
+/// The ranges the settings allow, checked again here.
+const LAT_RANGE: std::ops::RangeInclusive<f64> = -90.0..=90.0;
+const LNG_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+const ALT_RANGE: std::ops::RangeInclusive<f64> = -1000.0..=20_000.0;
+
+impl Fix {
+    /// `LAT,LNG,ALT`, as `nb-run --gps` takes it: three finite numbers in
+    /// range, separated by commas. `None` otherwise.
+    pub fn parse(s: &str) -> Option<Fix> {
+        let mut it = s.split(',');
+        let lat: f64 = it.next()?.trim().parse().ok()?;
+        let lng: f64 = it.next()?.trim().parse().ok()?;
+        let alt: f64 = it.next()?.trim().parse().ok()?;
+        if it.next().is_some() {
+            return None;
+        }
+        if !(lat.is_finite() && LAT_RANGE.contains(&lat))
+            || !(lng.is_finite() && LNG_RANGE.contains(&lng))
+            || !(alt.is_finite() && ALT_RANGE.contains(&alt))
+        {
+            return None;
+        }
+        Some(Fix { lat, lng, alt })
+    }
+}
+
+/// UTC time and date, as the sentences carry them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Utc {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub day: u8,
+    pub month: u8,
+    pub year: u16,
+}
+
+impl Utc {
+    /// `hhmmss`, six digits (`%06d` in the HALs' parser: no decimals).
+    fn time(&self) -> String {
+        format!("{:02}{:02}{:02}", self.hour, self.minute, self.second)
+    }
+
+    /// `ddmmyy`, six digits.
+    fn date(&self) -> String {
+        format!("{:02}{:02}{:02}", self.day, self.month, self.year % 100)
+    }
+
+    /// The current UTC time on the phone.
+    #[cfg(unix)]
+    fn now() -> Utc {
+        // SAFETY: gmtime_r fills a caller-provided struct; time is a plain
+        // syscall. The result is checked before it is read.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let t = unsafe { libc::time(std::ptr::null_mut()) };
+        let ok = unsafe { libc::gmtime_r(&t, &mut tm) };
+        if ok.is_null() {
+            return Utc {
+                hour: 0,
+                minute: 0,
+                second: 0,
+                day: 1,
+                month: 1,
+                year: 1970,
+            };
+        }
+        Utc {
+            hour: tm.tm_hour as u8,
+            minute: tm.tm_min as u8,
+            second: tm.tm_sec as u8,
+            day: tm.tm_mday as u8,
+            month: (tm.tm_mon + 1) as u8,
+            year: (tm.tm_year + 1900) as u16,
+        }
+    }
+}
+
+/// XOR of the bytes between `$` and `*`, the NMEA checksum.
+fn checksum(body: &str) -> u8 {
+    body.bytes().fold(0, |a, b| a ^ b)
+}
+
+/// `$<body>*XX\r\n` with the checksum of `body`.
+fn sentence(body: &str) -> String {
+    format!("${body}*{:02X}\r\n", checksum(body))
+}
+
+/// Degrees and minutes as NMEA writes them: `dddmm.mmmm` (longitude) or
+/// `ddmm.mmmm` (latitude). `width` is the number of degree digits (3 or 2).
+fn ddmm(degrees: f64, width: usize) -> String {
+    let a = degrees.abs();
+    let d = a.trunc() as u32;
+    let m = (a - d as f64) * 60.0;
+    format!("{:0width$}{:07.4}", d, m, width = width)
+}
+
+/// The NMEA sentences for one reading, each ending in CR LF: `$GPGGA`
+/// (time, position, fix quality, satellites, HDOP, altitude) and, from
+/// Android 11 on, `$GPRMC` (time, validity, position, speed, course, date,
+/// variation).
+///
+/// The guest's HAL decides which sentences make sense. Up to Android 10
+/// (API 29) `gps_qemu.c` reports a fix for every sentence it parses: with
+/// both sentences apps get two fixes a second, the `$GPRMC` one without an
+/// altitude. From Android 11 (API 30) `gnss_hw_listener.cpp` needs
+/// `$GPRMC`: a `$GPGGA` alone gives no fix. So `api` picks: `$GPGGA` only
+/// below API 30, both from API 30 on.
+///
+/// The goldfish HALs are strict about two fields (found on Android 13, and
+/// the same parser rules are in Android 11 and 12): the time is six digits
+/// without a decimal point (`%06d` followed by `,`), and `$GPRMC` carries
+/// the magnetic variation (`0.0,W`) so its `sscanf` gets all thirteen fields.
+pub fn sentences(fix: &Fix, utc: Utc, api: u32) -> String {
+    let ns = if fix.lat >= 0.0 { 'N' } else { 'S' };
+    let ew = if fix.lng >= 0.0 { 'E' } else { 'W' };
+    let lat = ddmm(fix.lat, 2);
+    let lng = ddmm(fix.lng, 3);
+    let time = utc.time();
+    let date = utc.date();
+    // The goldfish HALs ignore HDOP, and report a fixed accuracy of their
+    // own (20 m on Android 9 and 10, 5 m on Android 11 and later).
+    let gga = format!(
+        "GPGGA,{time},{lat},{ns},{lng},{ew},1,08,0.9,{:.1},M,0.0,M,,",
+        fix.alt
+    );
+    let rmc = format!("GPRMC,{time},A,{lat},{ns},{lng},{ew},0.0,0.0,{date},0.0,W");
+    let mut out = String::new();
+    out.push_str(&sentence(&gga));
+    if api >= BOTH_SENTENCES_FROM_API {
+        out.push_str(&sentence(&rmc));
+    }
+    out
+}
+
+/// How often the sentences are sent: once a second, as the emulator does.
+#[cfg(unix)]
+const PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Sends the sentences for `fix` on `fd` (a duplicate of the guest's
+/// `qemud:gps` connection) once a second until the guest closes it. Runs on
+/// a thread of its own; the connection is closed when the thread ends.
+#[cfg(unix)]
+pub fn stream(fd: std::os::fd::RawFd, fix: Fix, api: u32) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: the caller passes a descriptor it owns (a dup of the socket).
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+    let _ = std::thread::Builder::new()
+        .name("nb-gps".into())
+        .spawn(move || {
+            loop {
+                let text = sentences(&fix, Utc::now(), api);
+                let mut off = 0;
+                while off < text.len() {
+                    // SAFETY: valid buffer of the remaining bytes; our own socket.
+                    let r = unsafe {
+                        libc::send(
+                            sock.as_raw_fd(),
+                            text.as_ptr().add(off).cast(),
+                            text.len() - off,
+                            libc::MSG_NOSIGNAL,
+                        )
+                    };
+                    if r > 0 {
+                        off += r as usize;
+                        continue;
+                    }
+                    let e = std::io::Error::last_os_error();
+                    if e.kind() == std::io::ErrorKind::WouldBlock {
+                        // The guest is not reading right now; try again shortly.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        continue;
+                    }
+                    // The guest went away (EPIPE, ECONNRESET) or another error:
+                    // stop; dropping `sock` closes our copy.
+                    return;
+                }
+                std::thread::sleep(PERIOD);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UTC: Utc = Utc {
+        hour: 12,
+        minute: 34,
+        second: 56,
+        day: 27,
+        month: 12,
+        year: 2026,
+    };
+    const BEIJING: Fix = Fix {
+        lat: 39.9042,
+        lng: 116.4074,
+        alt: 43.5,
+    };
+
+    /// The NMEA checksum, written out again for the tests (independent of
+    /// `checksum`).
+    fn cs(body: &str) -> u8 {
+        body.bytes().fold(0u8, |a, b| a ^ b)
+    }
+
+    #[test]
+    fn checksum_of_a_known_sentence() {
+        // The classic example from the NMEA documentation: *47.
+        let body = "GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+        assert_eq!(checksum(body), 0x47);
+        assert_eq!(sentence(body), format!("${body}*47\r\n"));
+    }
+
+    #[test]
+    fn beijing_fix_sentences() {
+        let s = sentences(&BEIJING, UTC, 33);
+        let lines: Vec<&str> = s.split("\r\n").filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 2);
+        // $GPGGA,hhmmss,ddmm.mmmm,N,dddmm.mmmm,E,quality,satellites,hdop,alt,M,...
+        assert_eq!(
+            lines[0],
+            "$GPGGA,123456,3954.2520,N,11624.4440,E,1,08,0.9,43.5,M,0.0,M,,*4C"
+        );
+        // $GPRMC,hhmmss,A,lat,N,lon,E,speed,course,ddmmyy,variation,W
+        assert_eq!(
+            lines[1],
+            "$GPRMC,123456,A,3954.2520,N,11624.4440,E,0.0,0.0,271226,0.0,W*6B"
+        );
+        assert!(s.ends_with("\r\n"));
+    }
+
+    #[test]
+    fn old_hal_gets_only_gga() {
+        // gps_qemu.c (Android 10 and older) reports a fix for every sentence:
+        // $GPRMC would be a second one, without altitude.
+        let s = sentences(&BEIJING, UTC, 29);
+        assert_eq!(s.lines().count(), 1, "{s}");
+        assert!(
+            s.starts_with("$GPGGA,123456,3954.2520,N,11624.4440,E,1,08,0.9,43.5,M,0.0,M,,*4C"),
+            "{s}"
+        );
+        assert!(!s.contains("GPRMC"), "{s}");
+    }
+
+    #[test]
+    fn new_hal_gets_both_sentences() {
+        // gnss_hw_listener.cpp (Android 11 and later) needs $GPRMC too.
+        let s = sentences(&BEIJING, UTC, 30);
+        assert_eq!(s.lines().count(), 2, "{s}");
+        assert!(s.contains("$GPRMC,"), "{s}");
+    }
+
+    #[test]
+    fn checksums_match_the_fields() {
+        let s = sentences(&BEIJING, UTC, 33);
+        for line in s.lines() {
+            let line = line.trim_end_matches('\r');
+            let (body, given) = line[1..].split_once('*').expect("checksum marker");
+            assert_eq!(given, format!("{:02X}", cs(body)));
+        }
+    }
+
+    #[test]
+    fn south_and_west_are_negative() {
+        // The southern and western hemispheres: 33.8688 S, 151.2093 W.
+        let s = sentences(
+            &Fix {
+                lat: -33.8688,
+                lng: -151.2093,
+                alt: 58.0,
+            },
+            UTC,
+            33,
+        );
+        assert!(
+            s.contains("$GPGGA,123456,3352.1280,S,15112.5580,W,1,08,"),
+            "{s}"
+        );
+        assert!(
+            s.contains("$GPRMC,123456,A,3352.1280,S,15112.5580,W,0.0,0.0,271226,0.0,W*"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn single_digit_degrees_keep_their_zeros() {
+        // 5.08539 degrees: 5 degrees, 5.1234 minutes. The latitude's degrees
+        // take two digits and the longitude's three.
+        let lat = 5.0 + 5.1234 / 60.0;
+        let s = sentences(
+            &Fix {
+                lat,
+                lng: lat,
+                alt: 0.0,
+            },
+            UTC,
+            33,
+        );
+        assert!(s.contains(",0505.1234,N,00505.1234,E,"), "{s}");
+    }
+
+    #[test]
+    fn time_and_date_have_no_decimals() {
+        let s = sentences(
+            &BEIJING,
+            Utc {
+                hour: 0,
+                minute: 0,
+                second: 5,
+                day: 3,
+                month: 1,
+                year: 2025,
+            },
+            33,
+        );
+        // `%06d` then `,` in the goldfish HAL: leading zeros, no point.
+        assert!(s.contains("$GPGGA,000005,"), "{s}");
+        assert!(s.contains("$GPRMC,000005,A,"), "{s}");
+        assert!(s.contains(",030125,0.0,W*"), "{s}");
+    }
+
+    #[test]
+    fn altitude_is_kept_in_gga() {
+        for alt in [-430.5, 0.0, 43.5, 8848.0] {
+            let s = sentences(
+                &Fix {
+                    lat: 0.0,
+                    lng: 0.0,
+                    alt,
+                },
+                UTC,
+                33,
+            );
+            assert!(s.contains(&format!(",0.9,{alt:.1},M,0.0,M,,")), "{s}");
+        }
+    }
+
+    #[test]
+    fn fix_parses_valid_arguments() {
+        assert_eq!(Fix::parse("39.9042,116.4074,43.5"), Some(BEIJING));
+        assert_eq!(
+            Fix::parse("-33.8688, -151.2093, 58"),
+            Some(Fix {
+                lat: -33.8688,
+                lng: -151.2093,
+                alt: 58.0
+            })
+        );
+        // Scientific notation and whole numbers.
+        assert_eq!(
+            Fix::parse("1e1,1.164e2,0"),
+            Some(Fix {
+                lat: 10.0,
+                lng: 116.4,
+                alt: 0.0
+            })
+        );
+        // The extremes of each range are allowed.
+        assert_eq!(
+            Fix::parse("90,180,20000"),
+            Some(Fix {
+                lat: 90.0,
+                lng: 180.0,
+                alt: 20000.0
+            })
+        );
+        assert_eq!(
+            Fix::parse("-90,-180,-1000"),
+            Some(Fix {
+                lat: -90.0,
+                lng: -180.0,
+                alt: -1000.0
+            })
+        );
+    }
+
+    #[test]
+    fn fix_rejects_bad_arguments() {
+        for bad in [
+            "",
+            "39.9042",
+            "39.9042,116.4074",
+            "39.9042,116.4074,43.5,5",
+            "a,b,c",
+            "NaN,116.4,0",
+            "39.9,inf,0",
+            "90.0001,116.4,0",
+            "-91,116.4,0",
+            "39.9,180.1,0",
+            "39.9,-181,0",
+            "39.9,116.4,20000.1",
+            "39.9,116.4,-1000.1",
+        ] {
+            assert_eq!(Fix::parse(bad), None, "{bad:?}");
+        }
+    }
+}

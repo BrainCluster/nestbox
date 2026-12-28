@@ -136,12 +136,12 @@ uses the newer one (with a `NetworkAgentConfig` whose legacy type is Wi-Fi),
 `register()` and `markConnected()`; from API 31 it also declares
 `NOT_VCN_MANAGED`, which the framework's default requests ask for (without
 it the network satisfied no request and was torn down after 5 s). At start
-it registers a `NetworkAgent`:
+it registers a `NetworkAgent`, unless the phone has no network (section 11):
 
 | | |
 |---|---|
 | Type | Wi-Fi (`TYPE_WIFI`, `TRANSPORT_WIFI`; Ethernet until 2026-11-30: apps and their libraries often take anything but Wi-Fi or mobile data for "offline", as an ad library in Cut the Rope did) |
-| Capabilities | internet, not restricted, trusted, not VPN, not metered |
+| Capabilities | internet, not restricted, trusted, not VPN; not metered while the phone's network is not (section 11) |
 | Interface | `eth0`, 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
 | Score | 70 |
 
@@ -182,9 +182,11 @@ lets apps send ICMP echo through datagram sockets.
 
 ## 9. Not done
 
-- The network's addresses do not follow the phone's; no IPv6 address.
-- No change events: when the phone loses its network, the guest still
-  shows one.
+- The network's addresses do not follow the phone's, and the guest has no
+  IPv6 address. Its IPv6 connections work where the phone's do, through the
+  phone's sockets.
+- The guest's network is Wi-Fi whatever the phone uses; only metered or not
+  follows it.
 - The guest `netd` still runs, does its failing firewall setup at boot
   (about a second of CPU), and is never used.
 
@@ -202,7 +204,7 @@ fixed `lo` (127.0.0.1/8, ::1) and `eth0` (10.0.2.15/24, MAC
 
 | What the guest asks | Answered by |
 |---|---|
-| `socket(AF_NETLINK, NETLINK_ROUTE)`: `getifaddrs`, Java from Android 7, `ip` | the shim connects a packet socket to the supervisor's `run/rtnl`; `nb-supervisor/src/rtnl.rs` answers `RTM_GETLINK` and `RTM_GETADDR` dumps, an empty dump for other dumps, and success to other requests that ask for an acknowledgement (netd's route changes). A packet socket keeps netlink's message boundaries and ignores the netlink address of `sendto`/`sendmsg` |
+| `socket(AF_NETLINK, NETLINK_ROUTE)`: `getifaddrs`, Java from Android 7, `ip` | the shim connects a packet socket to the supervisor's `run/rtnl`; `nb-supervisor/src/rtnl.rs` answers `RTM_GETLINK` and `RTM_GETADDR` dumps, an empty dump for other dumps, and success to other requests that ask for an acknowledgement (netd's route changes; routing rules are kept, section 11). A packet socket keeps netlink's message boundaries and ignores the netlink address of `sendto`/`sendmsg` |
 | `ioctl` `SIOCGIFFLAGS`, `ADDR`, `BRDADDR`, `NETMASK`, `MTU`, `HWADDR`, `INDEX` for `lo` or `eth0`: Android 5's Java, `if_nametoindex` | the shim (`net::ifreq_ioctl`); other names go to the kernel. `SIOCSIFFLAGS` on them returns 0 and changes nothing (Android 11's emulator RIL sets `eth0`'s flags, card E11) |
 | `/sys/class/net/<if>/{ifindex,address,mtu,flags,type,operstate,carrier}`, `/proc/net/if_inet6`: Android 5's Java | files nb-run writes in the container (`sysnet/`, `if_inet6`) and binds there |
 
@@ -212,3 +214,42 @@ and MAC on Android 5.1 and 7.1, and the active network is `WIFI`,
 connected. `ip addr` gets the answers but rejects them ("Wrong address
 length 2"): iproute2 checks that the sender address is a netlink one,
 and a packet socket's is not. Apps do not check it.
+
+## 11. The phone's network comes and goes (2026-12-27)
+
+The guest showed a network whatever the phone had. Apps heard nothing when
+the phone went offline, and nothing when it came back or moved from Wi-Fi to
+mobile data, which is when they reconnect.
+
+`NetworkSync` (in the slot's process) follows the phone's default network
+and writes one line to the container's `sysnet/eth0/nestbox`, which the
+guest sees as `/sys/class/net/eth0/nestbox`:
+
+```
+<network> <metered>
+```
+
+The network is a number that is another one for each network of the phone, 0
+for none; metered is 0 or 1. The file is replaced by a rename. A lost
+network is reported after 2 s, because a phone that changes from one network
+to another may have none in between.
+
+- **Android 5.0 and later**: NestboxNet watches the directory. Offline it
+  ends its `NetworkAgent`; online it registers one. Another network of the
+  phone ends the old one and registers a new one: the connections apps had
+  are broken then, and a lost network is how they learn of it. Metered or
+  not is updated in place. Without the file (an older host app) there is
+  always a network.
+- **Android 4.4** has no NetworkAgent; its `EthernetDataTracker` listens to
+  netd. The supervisor's netd connection sends `600 Iface linkstate eth0
+  down` and `up`. The tracker begins connected and does not listen before,
+  so nothing is sent until its last command for that, `resolver setdefaultif
+  eth0`. When the network goes it stops its DHCP client and waits up to 5 s
+  for init to report it; Nestbox's network has none, so nb-run sets
+  `init.svc.dhcpcd_eth0=stopped`.
+
+Android 13's own netd takes part: removing an interface, it deletes the
+routing rules of one priority until the kernel has no more. `rtnl` answered
+every deletion with success, so it never ended and the guest stayed offline
+after the first change. `rtnl` now keeps the rules the guest adds and answers
+a deletion without a match with `ENOENT`.

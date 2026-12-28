@@ -74,9 +74,11 @@ framebuffer), so the emulator's HALs work unchanged.
 | Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
 
-Still the same as the emulator: the camera and GPS HALs (nothing serves
-them yet), `adbd` (it would start on `ro.kernel.qemu=1`; Nestbox hides the
-binary, as for any ROM), ueventd's coldboot (it runs under the shim).
+Still the same as the emulator: the camera HAL (nothing serves it yet) and
+the GPS HAL (the emulator's own: `qemud:gps` is answered with NMEA when a
+simulated position is set, gps.md), `adbd` (it would start on
+`ro.kernel.qemu=1`; Nestbox hides the binary, as for any ROM), ueventd's
+coldboot (it runs under the shim).
 
 Nestbox binds substitutes over some files of the emulator image (an
 audio HAL, a gralloc name); it skips a substitute that is not in the
@@ -305,6 +307,18 @@ What makes the ROM Nestbox's own rather than the emulator's (2026-11-27):
 Settings' Bluetooth screens crashed without an adapter on Android 5.1, 7.1,
 9, 12 and 13; `guest/patches/packages_apps_Settings/bluetooth.py` makes them
 check for one (from 0.6.3; 11 does so itself).
+
+Two faults of Android's sound code that hung games, patched in every ROM
+(`sound` in `build.sh`; 2026-12-27, from the next ROM builds):
+
+- `guest/patches/frameworks_wilhelm/headatend.py`: OpenSL ES called an app's
+  end-of-sound callback while it held the player's lock; an app that used
+  the player there, or from another thread that the callback waited for,
+  hung (AOSP 4.1 to 13).
+- `guest/patches/frameworks_av/writers.py`: with two threads writing to one
+  `AudioTrack`, the only wake-up could go to the other one, and a thread
+  waited for ever for room in an empty buffer. It now looks again twice a
+  second.
 
 Result: 1,660 files instead of 1,689, the package 293 MiB instead of
 317 MiB. `nb.py guest boottime` (cold boot through the app, start to

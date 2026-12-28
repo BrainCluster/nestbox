@@ -18,6 +18,8 @@
 // Nestbox: counts posted frames in the guest framebuffer's trailer
 // (renderer/nb/nb_render.cpp).
 extern "C" void nb_frame_posted(void);
+// Nestbox: whether the guest's library answers glGetError itself.
+extern "C" bool nb_no_host_errors(void);
 
 #include "DispatchTables.h"
 #include "FbConfig.h"
@@ -82,6 +84,10 @@ static EGLint rcQueryEGLString(EGLenum name, void* buffer, EGLint bufferSize)
 // buffers with rcReadColorBufferYUV. Without it their mapper reads RGBA into
 // a buffer for RGB, and their codec service crashed.
 static const char kYuvCache[] = "ANDROID_EMU_YUV_Cache ";
+
+// Nestbox: with this feature the guest's library answers glGetError without
+// asking here. Only Android 9 is told of it (display-input.md section 9.5).
+static const char kNoHostError[] = "ANDROID_EMU_gles_no_host_error ";
 
 static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
 {
@@ -149,10 +155,11 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
 
     // We add the maximum supported GL protocol number into GL_EXTENSIONS
     const char* glProtocolStr = NULL;
+    const char* noHostError = nb_no_host_errors() ? kNoHostError : "";
     if (name == GL_EXTENSIONS) {
         glProtocolStr = ChecksumCalculatorThreadInfo::getMaxVersionString();
         if (len==0) len = 1; // the last byte
-        len += strlen(glProtocolStr) + 1 + strlen(kYuvCache);
+        len += strlen(glProtocolStr) + 1 + strlen(kYuvCache) + strlen(noHostError);
     }
 
     if (!buffer || len > bufferSize) {
@@ -160,7 +167,7 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
     }
 
     if (name == GL_EXTENSIONS) {
-        snprintf((char *)buffer, bufferSize, "%s%s %s", str ? str : "", glProtocolStr, kYuvCache);
+        snprintf((char *)buffer, bufferSize, "%s%s %s%s", str ? str : "", glProtocolStr, kYuvCache, noHostError);
     } else if (str) {
         strcpy((char *)buffer, str);
     } else {
