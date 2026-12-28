@@ -116,8 +116,9 @@ arguments).
   `isBetterLocation`) and keeps only the better one: a coarse network fix
   does not replace a good GPS fix, and an old last known location does
   not replace a newer one.
-- Each provider's last known location is a candidate at the start. The
-  best fix so far is kept in the bridge and sent as soon as the
+- Each enabled provider's last known location is a candidate at the start
+  (a disabled one's old fix is not sent while location is off). The best
+  fix so far is kept in the bridge and sent as soon as the
   supervisor's `run/gps` socket exists, and again whenever it reconnects;
   it used to be sent only to the socket that happened to exist already.
   Altitude is 0 when the location has none. It retries until the socket
@@ -126,6 +127,10 @@ arguments).
   `onProviderEnabled`, `onProviderDisabled` and `onStatusChanged` are
   overridden too: before API 30 the interface had no default bodies for
   them and the first provider change crashed the `:vm` process.
+  `onProviderEnabled` calls `listen()` again: on the Samsung a fused
+  request registered while location was off was not resumed when
+  location was turned on later (the client became permitted but no fix
+  arrived) until it was requested again.
 - There is no position while the phone's location setting is off, no
   provider has delivered a fix, or the permission was refused: the
   `qemud:gps` pipe is held open with no sentences, as with `off`. A fix
@@ -222,6 +227,13 @@ host fix being empty until the phone sends one. `nb-abi` round-trips the
   sent). Run in a Linux Docker container with the Rust toolchain;
   `cargo clippy -p nb-supervisor --target aarch64-linux-android
   --all-targets -- -D warnings` is clean.
+- On the Samsung SM-F926N (Android 14), with this build: `gps-13` in
+  host mode got 16 fixes in 20 s at `22.638371,114.050342 alt=116.9`
+  (the phone's fused last location). With the phone's location off at
+  the start, GpsProbe got no fix in 12 s; turning location on afterwards,
+  without restarting the guest, gave 17 fixes in the next 20 s. Logcat:
+  `listening to location providers: [fused]`, then `location provider
+  enabled: fused` and a new listen.
 
 ## 5. Not done
 

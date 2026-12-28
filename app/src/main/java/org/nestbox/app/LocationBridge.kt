@@ -99,8 +99,14 @@ class LocationBridge private constructor(context: Context, private val socketFil
         if (closed) return
         try {
             val providers = providersToListen(Build.VERSION.SDK_INT, manager.getProviders(false))
+            Log.i(TAG, "listening to location providers: $providers")
             for (provider in providers) {
-                manager.getLastKnownLocation(provider)?.let { offer(it) }
+                // While location is off a provider's old last known fix must
+                // not leak to the guest; the listener still catches it when
+                // location is turned on later.
+                if (manager.isProviderEnabled(provider)) {
+                    manager.getLastKnownLocation(provider)?.let { offer(it) }
+                }
                 manager.requestLocationUpdates(provider, MIN_TIME_MS, 0f, this, handler.looper)
             }
         } catch (e: SecurityException) {
@@ -157,7 +163,13 @@ class LocationBridge private constructor(context: Context, private val socketFil
     // Android 10 still wants these three methods; the interface only gave them
     // default bodies from API 30 on. Without them it throws AbstractMethodError
     // in the :vm process as soon as a provider changes.
-    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderEnabled(provider: String) {
+        // A request made while location was off is not always resumed by the
+        // fused provider when location is turned on later, so ask again. On
+        // [events], as listen() is.
+        Log.i(TAG, "location provider enabled: $provider")
+        handler.post { listen() }
+    }
 
     override fun onProviderDisabled(provider: String) {}
 
