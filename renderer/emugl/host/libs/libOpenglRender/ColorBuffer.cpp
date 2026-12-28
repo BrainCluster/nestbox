@@ -14,6 +14,7 @@
 * limitations under the License.
 */
 #include "ColorBuffer.h"
+#include "FrameFence.h"
 
 #include "DispatchTables.h"
 #include <stdint.h>
@@ -374,7 +375,7 @@ void ColorBuffer::subUpdate(int x,
     // Nestbox: on a tile-based GPU a context's drawing stays queued until
     // the context is flushed. Another context (the guest's compositor) is
     // about to sample this texture, so the work must be submitted now.
-    s_gles2.glFlush();
+    if (!nbFencePublish()) s_gles2.glFlush();
 }
 
 // Nestbox: where the planes of a YUV buffer are, as the guest's mapper lays
@@ -423,7 +424,7 @@ void ColorBuffer::updateRaw(GLenum p_format, GLenum p_type, const void* pixels, 
     s_gles2.glViewport(0, 0, m_width, m_height);
     const YuvPlanes planes = {p, p + u, p + v, (int)y, (int)c};
     m_helper->getTextureDraw()->drawYuv(m_width, m_height, planes);
-    s_gles2.glFlush();
+    if (!nbFencePublish()) s_gles2.glFlush();
     s_gles2.glViewport(vport[0], vport[1], vport[2], vport[3]);
     unbindFbo();
 }
@@ -500,12 +501,12 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
         s_gles2.glBindTexture(GL_TEXTURE_2D, tex);
         s_gles2.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width, m_height);
         // Nestbox: submit the copy before another context reads it.
-        s_gles2.glFlush();
+        if (!nbFencePublish()) s_gles2.glFlush();
         s_gles2.glBindTexture(GL_TEXTURE_2D, currTexBind);
     } else {
         s_gles1.glBindTexture(GL_TEXTURE_2D, tex);
         s_gles1.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width, m_height);
-        s_gles1.glFlush();
+        if (!nbFencePublish()) s_gles1.glFlush();
         s_gles1.glBindTexture(GL_TEXTURE_2D, currTexBind);
     }
     restoreFbo();
@@ -529,7 +530,7 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     // Nestbox: on a tile-based GPU a context's drawing stays queued until
     // the context is flushed. Another context (the guest's compositor) is
     // about to sample this texture, so the work must be submitted now.
-    s_gles2.glFlush();
+    if (!nbFencePublish()) s_gles2.glFlush();
 
     // Restore previous viewport.
     s_gles2.glViewport(vport[0], vport[1], vport[2], vport[3]);

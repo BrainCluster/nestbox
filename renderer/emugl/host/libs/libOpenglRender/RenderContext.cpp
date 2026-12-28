@@ -14,6 +14,7 @@
 * limitations under the License.
 */
 #include "RenderContext.h"
+#include "FrameFence.h"
 
 #include "ErrorLog.h"
 
@@ -62,6 +63,7 @@ RenderContext::RenderContext(EGLDisplay display,
 
 RenderContext::~RenderContext() {
     if (mContext != EGL_NO_CONTEXT) {
+        nbFenceForget(mContext);
         s_egl.eglDestroyContext(mDisplay, mContext);
     }
 }

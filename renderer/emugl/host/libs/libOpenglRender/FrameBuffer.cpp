@@ -15,6 +15,7 @@
 */
 
 #include "FrameBuffer.h"
+#include "FrameFence.h"
 
 #include "DispatchTables.h"
 #include "NativeSubWindow.h"
@@ -1196,6 +1197,7 @@ bool FrameBuffer::bind_locked()
     m_prevContext = prevContext;
     m_prevReadSurf = prevReadSurf;
     m_prevDrawSurf = prevDrawSurf;
+    nbFenceWait();  // Nestbox: after the drawing of other contexts
     return true;
 }
 
@@ -1221,6 +1223,7 @@ bool FrameBuffer::bindSubwin_locked()
     m_prevContext = prevContext;
     m_prevReadSurf = prevReadSurf;
     m_prevDrawSurf = prevDrawSurf;
+    nbFenceWait();  // Nestbox: after the drawing of other contexts
     return true;
 }
 
@@ -1286,6 +1289,8 @@ bool FrameBuffer::post(HandleType p_colorbuffer, bool needLock)
         ret = (*c).second.cb->post(m_zRot, dx, dy);
         if (ret) {
             s_egl.eglSwapBuffers(m_eglDisplay, m_eglSurface);
+            // Nestbox: the buffer is not drawn to again before it was shown.
+            nbFencePublish();
         }
 
         // restore previous binding
