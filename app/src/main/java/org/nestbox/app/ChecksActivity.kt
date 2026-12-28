@@ -128,8 +128,8 @@ class ChecksActivity : ComponentActivity() {
         }
 
         override fun openWirelessSettings() {
-            // HyperOS: Developer options, pointed at the Wireless debugging switch
-            // (same deep link as the 0.8.5 reference's XiaomiIntents.wirelessDebugging).
+            // Developer options, pointed at the Wireless debugging switch: these
+            // are the standard Settings extras for highlighting a row.
             val key = "toggle_adb_wireless"
             val wireless = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
                 .putExtra(":settings:fragment_args_key", key)
@@ -148,7 +148,7 @@ class ChecksActivity : ComponentActivity() {
         }
 
         override fun submitPairingCode(code: String) {
-            lifecycleScope.launch { ProcessLimit.pairAndFix(this@ChecksActivity, code) }
+            ProcessLimit.start(this@ChecksActivity, code)
         }
 
         override fun cancelPairing() = stopPairing()

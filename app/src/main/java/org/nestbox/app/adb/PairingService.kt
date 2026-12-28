@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
@@ -29,7 +30,6 @@ import kotlinx.coroutines.launch
  */
 class PairingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var working = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,7 +40,10 @@ class PairingService : Service() {
                 val code = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_CODE)?.toString()
                 if (code != null) submit(code)
             }
-            ACTION_CANCEL -> finish()
+            ACTION_CANCEL -> {
+                ProcessLimit.reset()
+                finish()
+            }
             else -> begin()
         }
         return START_NOT_STICKY
@@ -62,6 +65,7 @@ class PairingService : Service() {
         )
         ProcessLimit.startDiscovery(this)
         if (again) return
+        val expires = SystemClock.elapsedRealtime() + 5 * 60_000L
         scope.launch {
             ProcessLimit.state.collect { s ->
                 when (s) {
@@ -77,24 +81,38 @@ class PairingService : Service() {
                         )
                         delay(4000)
                         finish()
+                        return@collect
                     }
-                    is PairState.Failed -> if (working) update(
-                        "Could not finish setup", s.message, true,
+                    is PairState.Failed -> update("Could not finish setup", s.message, true)
+                    PairState.Searching -> update(
+                        "Looking for the pairing screen",
+                        "Open Wireless debugging › Pair device with pairing code",
+                        false,
                     )
-                    else -> Unit
+                    PairState.Idle -> Unit
+                }
+                // The state, not a local flag, says whether an attempt is
+                // running: a code from the dialog, a failure, retry.
+                if (s !is PairState.Working && SystemClock.elapsedRealtime() >= expires) {
+                    ProcessLimit.reset()
+                    finish()
                 }
             }
         }
-        // Give up after 5 minutes so the notification does not linger.
+        // Give up after 5 minutes so the notification does not linger. An
+        // attempt in progress finishes first; the state collector above ends
+        // the service as soon as it leaves Working after the deadline.
         scope.launch {
             delay(5 * 60_000)
-            if (!working) finish()
+            if (ProcessLimit.state.value !is PairState.Working) {
+                ProcessLimit.reset()
+                finish()
+            }
         }
     }
 
     private fun submit(code: String) {
-        working = true
-        scope.launch { ProcessLimit.pairAndFix(this@PairingService, code) }
+        ProcessLimit.start(this, code)
     }
 
     private fun update(title: String, text: String, askCode: Boolean) {
@@ -140,6 +158,7 @@ class PairingService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        ProcessLimit.cancelAttempt()
         ProcessLimit.stopDiscovery()
         super.onDestroy()
     }
