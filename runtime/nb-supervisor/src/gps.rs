@@ -215,8 +215,9 @@ const PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 /// Sends the sentences for the current fix on `fd` (a duplicate of the
 /// guest's `qemud:gps` connection) once a second until the guest closes it.
 /// In host mode the phone's latest fix is used each time; before the phone
-/// has sent one nothing is sent. Runs on a thread of its own; the connection
-/// is closed when the thread ends.
+/// has sent one nothing is sent, but a closed peer is noticed: the guest
+/// sends nothing on this pipe, so a readable end means end of file. Runs on
+/// a thread of its own; the connection is closed when the thread ends.
 #[cfg(unix)]
 pub fn stream(fd: std::os::fd::RawFd, gps: Gps) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -253,10 +254,41 @@ pub fn stream(fd: std::os::fd::RawFd, gps: Gps) {
                         // stop; dropping `sock` closes our copy.
                         return;
                     }
+                } else if peer_closed(sock.as_raw_fd()) {
+                    return;
                 }
                 std::thread::sleep(PERIOD);
             }
         });
+}
+
+/// Whether the guest has closed its end of the qemud:gps socket. Without a
+/// fix the thread never writes, so this is how it notices and lets go of the
+/// descriptor instead of sleeping for ever. The guest sends nothing here:
+/// data waiting (peeked, not consumed) or WouldBlock means it is still there.
+#[cfg(unix)]
+fn peer_closed(fd: std::os::fd::RawFd) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: valid one-byte buffer and a socket descriptor we own.
+    let r = unsafe {
+        libc::recv(
+            fd,
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if r == 0 {
+        return true;
+    }
+    if r > 0 {
+        return false;
+    }
+    let e = std::io::Error::last_os_error();
+    !matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    )
 }
 
 /// The app's connection to `run/gps` for host GPS ([`nb_abi::devipc::GPS_SOCK`]):
@@ -586,5 +618,20 @@ mod tests {
             api: 33,
         };
         assert_eq!(g.fix(), Some(BEIJING));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_guest_is_seen_without_a_fix() {
+        let mut sv = [-1i32; 2];
+        // SAFETY: valid output array for a socket pair.
+        let r = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) };
+        assert_eq!(r, 0);
+        assert!(!peer_closed(sv[0]));
+        // SAFETY: our own socket ends.
+        unsafe { libc::close(sv[1]) };
+        assert!(peer_closed(sv[0]));
+        // SAFETY: our own socket.
+        unsafe { libc::close(sv[0]) };
     }
 }

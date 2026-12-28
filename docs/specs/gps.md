@@ -107,14 +107,32 @@ arguments).
   `VmService` slots. If Android refuses the location type (for example the
   service was not started from the foreground), host GPS is not started
   and the guest gets no position; the microphone type is unaffected.
-- `LocationBridge` registers with `LocationManager` for every enabled
-  provider at 1000 ms and sends each provider's last known location at once
-  and every `onLocationChanged`. Altitude is 0 when the location has none.
-  It retries until the supervisor's socket exists, reconnects if it goes
-  away, and stops when the guest stops (`disconnectAll`).
-- There is no position when the phone's location setting is off, no
-  provider delivers, or the permission was refused: the `qemud:gps` pipe
-  is held open with no sentences, as with `off`.
+- `LocationBridge` asks `LocationManager` for updates at 1000 ms from
+  every provider the phone has, whether or not location is currently on,
+  so turning location on later delivers fixes without a restart. On
+  Android 12 and later it uses only the phone's fused provider when that
+  provider is there. Otherwise it compares a fix with the one before by
+  age and accuracy (Android's two-minute, accuracy and provider rule,
+  `isBetterLocation`) and keeps only the better one: a coarse network fix
+  does not replace a good GPS fix, and an old last known location does
+  not replace a newer one.
+- Each provider's last known location is a candidate at the start. The
+  best fix so far is kept in the bridge and sent as soon as the
+  supervisor's `run/gps` socket exists, and again whenever it reconnects;
+  it used to be sent only to the socket that happened to exist already.
+  Altitude is 0 when the location has none. It retries until the socket
+  exists, reconnects if it goes away, and stops when the guest stops
+  (`disconnectAll`). The Android 10 `LocationListener` methods
+  `onProviderEnabled`, `onProviderDisabled` and `onStatusChanged` are
+  overridden too: before API 30 the interface had no default bodies for
+  them and the first provider change crashed the `:vm` process.
+- There is no position while the phone's location setting is off, no
+  provider has delivered a fix, or the permission was refused: the
+  `qemud:gps` pipe is held open with no sentences, as with `off`. A fix
+  arriving later is sent without starting the guest again. Without a fix
+  the `qemud:gps` thread also notices when the guest closes its end
+  (`peer_closed`), so it does not keep the descriptor and the thread for
+  ever.
 
 ## 3. Sentences
 
@@ -192,6 +210,18 @@ host fix being empty until the phone sends one. `nb-abi` round-trips the
   `lat=39.9042 lon=116.4074 alt=43.5` again, so the simulated mode is
   unaffected. `--gps-host` needs the collected permission: after `pm
   revoke` of both location permissions, no `--gps-host` is passed.
+
+### Review fixes (2026-12-28)
+
+- `LocationBridgeTest` (app unit tests, 8 tests): the provider choice (API
+  31 with a fused provider, before API 31 or without one) and the
+  age/accuracy comparison (older, newer, more/less accurate, same or
+  other provider).
+- `gps::tests`: 13 pass, including `a_closed_guest_is_seen_without_a_fix`
+  (a socketpair with the guest's end closed while no fix has ever been
+  sent). Run in a Linux Docker container with the Rust toolchain;
+  `cargo clippy -p nb-supervisor --target aarch64-linux-android
+  --all-targets -- -D warnings` is clean.
 
 ## 5. Not done
 
