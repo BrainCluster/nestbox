@@ -207,7 +207,17 @@ open.
 - The mode is set per container at start (section 10); no resize while
   running. (Rotation: section 11.)
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
-  timer, so guest and host frames beat against each other.
+  timer, so guest and host frames beat against each other. Measured on the F3
+  on 2026-12-28 (4.4, an animation at 60 frames a second, `dumpsys
+  SurfaceFlinger --latency` of the guest's surface): the phone's "60 Hz" mode
+  runs at 60.57 Hz (16.51 ms), and 1.4 frames a second stay on the screen for
+  two or more periods; the difference in rate alone accounts for 0.6. What it takes:
+  the guest's vsync source needs the phone's period **and** phase. The period
+  alone could leave a guest at the edge of the phone's deadline for good,
+  where today it drifts past it. The source is surfaceflinger's own thread up
+  to 7.1 (`VSyncThread` in `HWComposer.cpp`) and the ranchu composer later, so
+  it is a change to every ROM, with the host's times (`Choreographer`) shared
+  through a file in the container.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.

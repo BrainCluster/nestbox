@@ -1072,6 +1072,59 @@ def guest_input(*words) -> None:
     app_exec("libnb_run.so", ["input", CONTAINER] + [str(w) for w in words], 30, tag="input", service=True)
 
 
+# Settings' Display page: SubSettings on 4.4 and from Android 10 on.
+DISPLAY_PAGE = "DisplaySettingsActivity|SubSettings"
+# Its first page, not .Settings$...; Android 13 writes "}" after the name.
+SETTINGS_PAGE = "settings/.Settings |settings/.Settings}"
+
+
+def guest_window_focus() -> str:
+    """The guest's line naming the window with the focus; Android 10 moved it
+    from the list of windows to the list of displays."""
+    return guest_sh("{ dumpsys window windows; dumpsys window displays; } | grep mCurrentFocus")
+
+
+def guest_ui_dump() -> str:
+    """The guest's screen as uiautomator sees it (XML). It needs
+    EXTERNAL_STORAGE, which adb's shell would have set."""
+    dump = ("EXTERNAL_STORAGE=/sdcard uiautomator dump /data/local/tmp/nb-ui.xml >/dev/null; "
+            "cat /data/local/tmp/nb-ui.xml; rm -f /data/local/tmp/nb-ui.xml")
+    ui = guest_sh(dump, 90)
+    if "null root node" in ui:
+        # Android 9 tells the apps that accessibility is on before it tells
+        # them which events it wants: one that is quick drops the event that
+        # names the active window, and every dump of that window fails. The
+        # focus going to the shade and back while the dump waits sends it
+        # again.
+        ui = guest_sh("(sleep 0.6; cmd statusbar expand-notifications; sleep 0.3; "
+                      f"cmd statusbar collapse) >/dev/null 2>&1 & {dump}; wait", 90)
+    return ui
+
+
+def guest_find_row(text: str) -> tuple[int, int] | None:
+    """The centre of the row with `text` in the list in front, which is
+    scrolled down until the row shows: where it is depends on the ROM's
+    settings and on the screen's size."""
+    w, h, _ = guest_display()
+    for _ in range(8):
+        ui = guest_ui_dump()
+        if "<node" not in ui:
+            # The screen was still changing.
+            time.sleep(1)
+            continue
+        m = re.search(rf'text="{re.escape(text)}"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+        if m:
+            y = (int(m[2]) + int(m[4])) // 2
+            # Not one half under the navigation bar, nor one that is not on
+            # the screen yet (Android 12 lists it with empty bounds).
+            if int(m[4]) > int(m[2]) and y < h * 9 // 10:
+                return (int(m[1]) + int(m[3])) // 2, y
+        # Slowly, so that the list does not run on.
+        guest_input("swipe", w // 2, h * 3 // 4, w // 2, h * 2 // 5, 1200)
+        time.sleep(1)
+    return None
+
+
 def cmd_guest_uitest(args) -> int:
     """M4 checks that need input from outside: drives a booted guest through
     the supervisor's host socket (what the app's display uses) and checks
@@ -1095,44 +1148,32 @@ def cmd_guest_uitest(args) -> int:
 
     # The launcher by the window that has the focus: Launcher3 from 5.1,
     # Launcher2 on 4.4, whose mFocusedActivity stays on the app left.
-    def window_focus() -> str:
-        return guest_sh("dumpsys window windows | grep mCurrentFocus")
-
     def wait_launcher(seconds: int = 8) -> bool:
         deadline = time.time() + seconds
         while time.time() < deadline:
-            if re.search(r"launcher[23]", window_focus()):
+            if re.search(r"launcher[23]", guest_window_focus()):
                 return True
             time.sleep(0.3)
         return False
 
-    def ui_dump() -> str:
-        return guest_sh("EXTERNAL_STORAGE=/sdcard uiautomator dump /data/local/tmp/nb-ui.xml >/dev/null; "
-                        "cat /data/local/tmp/nb-ui.xml; "
-                        "rm -f /data/local/tmp/nb-ui.xml", 60)
-
     wait_launcher(60)
     # A fresh instance, so that the list is at its top.
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
-    check("settings opens", wait_focus("settings/.Settings "))
-    # Where the Display row is depends on the ROM's settings (Nestbox's has
-    # no telephony rows, card R7): ask the guest's UI.
-    ui = ui_dump()
-    m = re.search(r'text="Display"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
-    x, y = ((int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2) if m else (360, 1090)
-    print(f"# the Display row at {x},{y}")
-    guest_input("tap", x, y)
-    # 4.4's Settings shows the page in SubSettings.
-    check("a tap opens the row under it (Display)", wait_focus("DisplaySettingsActivity|SubSettings"))
+    check("settings opens", wait_focus(SETTINGS_PAGE))
+    row = guest_find_row("Display")
+    print(f"# the Display row at {row}")
+    if row:
+        guest_input("tap", *row)
+    check("a tap opens the row under it (Display)", row is not None and wait_focus(DISPLAY_PAGE))
     # The activity is focused before its window is; a key sent in between
     # is dropped by the guest ("no window focus").
     for _ in range(10):
-        if re.search(r"DisplaySettingsActivity|SubSettings", window_focus()):
+        if re.search(DISPLAY_PAGE, guest_window_focus()):
             break
         time.sleep(0.5)
     time.sleep(0.5)
     guest_input("key", 158)
-    check("the Back key returns", wait_focus("settings/.Settings "))
+    check("the Back key returns", wait_focus(SETTINGS_PAGE))
 
     # Frames while a list scrolls: flips counted during two long swipes.
     # Gestures are given for 720x1280 and scaled to the guest's screen.
@@ -1157,21 +1198,23 @@ def cmd_guest_uitest(args) -> int:
 
     guest_input("key", 172)
     check("the Home key shows the launcher", wait_launcher())
-    if "launcher2" in window_focus():
+    if "launcher2" in guest_window_focus():
         # Launcher2 (4.4): the drawer opens from the dock's Apps button and
         # has an Apps and a Widgets tab.
-        m = re.search(r'content-desc="Apps"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui_dump())
+        m = re.search(r'content-desc="Apps"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', guest_ui_dump())
         if m:
             guest_input("tap", (int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2)
         time.sleep(1.5)
-        check("the Apps button opens the app drawer", 'text="Widgets"' in ui_dump())
+        check("the Apps button opens the app drawer", 'text="Widgets"' in guest_ui_dump())
         guest_input("key", 172)
         time.sleep(1)
-        check("Home closes the drawer", wait_launcher() and 'text="Widgets"' not in ui_dump())
+        check("Home closes the drawer", wait_launcher() and 'text="Widgets"' not in guest_ui_dump())
         print(f"1..{len(results)}")
         okc = sum(results)
         print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
         return 0 if okc == len(results) else 1
+    time.sleep(1)
+    home = screen_rgbx()
     guest_input("swipe", sx(360), sy(1180), sx(360), sy(300), 300)
     time.sleep(1)
     frame = screen_rgbx()
@@ -1185,7 +1228,20 @@ def cmd_guest_uitest(args) -> int:
     else:
         print("# no screenshot (software mode needs adb root): drawer check skipped")
     guest_input("key", 172)
-    check("Home closes the drawer", wait_launcher())
+    closed = wait_launcher()
+    if home and frame:
+        # The same window as the drawer: the picture tells (but for the
+        # clock and, on some versions, a page a little to the side).
+        time.sleep(1.5)
+        now = screen_rgbx()
+
+        def alike(a: bytes, b: bytes) -> float:
+            at = range(0, min(len(a), len(b)) - 3, 4 * 997)
+            return sum(1 for i in at if all(abs(a[i + k] - b[i + k]) < 24 for k in range(3))) / max(1, len(at))
+        back, drawer = alike(home, now), alike(home, frame)
+        print(f"# {back:.0%} of sampled pixels as before the drawer opened, {drawer:.0%} while it was open")
+        closed = closed and back > 0.85 and drawer < 0.6
+    check("Home closes the drawer", closed)
     print(f"1..{len(results)}")
     okc = sum(results)
     print(f"=== guest uitest: {'PASS' if okc == len(results) else 'FAIL'} {okc} ok, {len(results) - okc} not ok")
@@ -1213,7 +1269,8 @@ def cmd_guest_displaytest(args) -> int:
     def wait_focus(what: str, seconds: int = 10) -> bool:
         deadline = time.time() + seconds
         while time.time() < deadline:
-            if what in focused():
+            f = focused()
+            if any(w in f for w in what.split("|")):
                 return True
         return False
 
@@ -1221,7 +1278,7 @@ def cmd_guest_displaytest(args) -> int:
     check("the guest's display is the container's size", f"Physical size: {w}x{h}" in size, size)
     density = guest_sh("wm density")
     check("the guest's density is the container's", f"Physical density: {dpi}" in density, density)
-    axes = guest_sh("dumpsys input | grep -A2 'Raw Touch Axes' | head -3")
+    axes = guest_sh("dumpsys input | grep -A2 'Raw Touch Axes'")
     check("the touch screen spans the display",
           f"X: min=0, max={w - 1}," in axes and f"Y: min=0, max={h - 1}," in axes, axes)
     frame = screen_rgbx()
@@ -1231,18 +1288,14 @@ def cmd_guest_displaytest(args) -> int:
 
     # A tap where uiautomator says the "Display" row of Settings is.
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
-    check("settings opens", wait_focus("settings/.Settings "))
+    check("settings opens", wait_focus(SETTINGS_PAGE))
     time.sleep(1)
-    # uiautomator needs EXTERNAL_STORAGE, which adb's shell would have set.
-    xml = guest_sh("export EXTERNAL_STORAGE=/sdcard; uiautomator dump /data/local/tmp/ui.xml >/dev/null; "
-                   "cat /data/local/tmp/ui.xml", 90)
-    m = re.search(r'text="Display"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
-    check("uiautomator finds the Display row", m is not None, xml[-300:])
-    if m:
-        x, y = (int(m[1]) + int(m[3])) // 2, (int(m[2]) + int(m[4])) // 2
-        print(f"# tapping the Display row at {x},{y}")
-        guest_input("tap", x, y)
-        check("the tap opens it", wait_focus("DisplaySettingsActivity"))
+    row = guest_find_row("Display")
+    check("uiautomator finds the Display row", row is not None)
+    if row:
+        print(f"# tapping the Display row at {row[0]},{row[1]}")
+        guest_input("tap", *row)
+        check("the tap opens it", wait_focus(DISPLAY_PAGE))
     guest_input("key", 172)
     print(f"1..{len(results)}")
     okc = sum(results)
