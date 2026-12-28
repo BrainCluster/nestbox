@@ -477,6 +477,9 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
         mine = [p for p in left if pkg in p or p.startswith("/") and "app_process" not in p]
         if mine:
             res["found"].append(("processes left behind", ", ".join(mine)[:200]))
+            # What every process of the app waits for: do_freezer_trap is Android's doing.
+            (out / "left.txt").write_text(nb.sh(f"run-as {nb.pkg_name(None)} ps -A -T -o PID,TID,PPID,ELAPSED,S,WCHAN,CMD,ARGS",
+                                                check=False), encoding="utf-8")
             for p in mine:
                 nb.sh(f"run-as {nb.pkg_name(None)} pkill -9 -f {shlex.quote(' ' + re.escape(p))}", check=False)
     if dog.low:
