@@ -149,6 +149,17 @@ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.com.google.locationfeatures=1 \
     ro.setupwizard.mode=DISABLED
 
+# Apps' memory as the emulator's phones with this much RAM have it
+# (phone-xhdpi-1024-dalvik-heap.mk). generic_arm64's device.mk brings the
+# tablet settings, 48 MB an app; the product's own values come first.
+PRODUCT_PROPERTY_OVERRIDES += \
+    dalvik.vm.heapstartsize=8m \
+    dalvik.vm.heapgrowthlimit=96m \
+    dalvik.vm.heapsize=256m \
+    dalvik.vm.heaptargetutilization=0.75 \
+    dalvik.vm.heapminfree=512k \
+    dalvik.vm.heapmaxfree=8m
+
 PRODUCT_NAME := nbox9_arm64
 PRODUCT_DEVICE := nbox9_arm64
 PRODUCT_BRAND := Nestbox

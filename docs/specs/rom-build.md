@@ -73,6 +73,7 @@ framebuffer), so the emulator's HALs work unchanged.
 | Telephony, Bluetooth, NFC | emulated radio (`rild`, the phone app, dialer, messaging), Bluetooth app | none (section 7) |
 | Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
+| Memory of an app | 48 MB (`tablet-dalvik-heap.mk`) | 96 MB (`phone-xhdpi-1024-dalvik-heap.mk`), also on 5.1 and 9, as 4.4 had: 48 MB is too little for pictures of a phone's dense screen, and 5.1's home screen ran out of it at its first start (issue 22) |
 
 Still the same as the emulator: the camera HAL (nothing serves it yet) and
 the GPS HAL (the emulator's own: `qemud:gps` is answered with NMEA when a
@@ -529,6 +530,7 @@ Google's images and from the older devices:
 | 32-bit side | 11 has one (12's and 13's emulator boards are 64-bit only). Built for ARMv7-A with NEON (`TARGET_2ND_ARCH_VARIANT`), as the older ROMs: an `armv8-a` build's linker uses Thumb `LDAB`, which Dynarmic does not translate (nb-a32 on 64-bit-only phones) |
 | configstore | 11 only: the emulator's vendor manifest lists the SurfaceFlinger configstore HAL, which `base_vendor.mk` builds only for products shipping with API 29 or lower. The device adds the service; without it surfaceflinger waited for it forever |
 | Patches | `patches10`: the fast path in bionic's syscall stub generator (`fastpath.py` patches `libc/tools/gensyscalls.py` where the tree has no stub files: the listed stubs call `__nb_svc`, which the generator also emits; two of the wrappers have two underscores now, `__close`...) and `su` (`su.py`, unchanged). No network app in the ROM: the app installs its own, as for Google's images |
+| GPS | 12 only: the emulator's `vendor.mk` of that version takes AOSP's example service, which reports a fixed position. The device sets `EMULATOR_VENDOR_NO_GNSS` and adds `android.hardware.gnss@2.0-service.ranchu`, which 11 and 13 have and which reads `qemud:gps` (gps.md, issue 24) |
 | Checks | `WITHOUT_CHECK_API=true`: Android 11's test API lint failed on the unchanged tree, and Nestbox changes no API |
 
 `build.sh` changes for these trees: `make` runs without `set -u`
