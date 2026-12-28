@@ -462,6 +462,76 @@ pub mod sensors {
     }
 }
 
+/// Socket in the container's `run` directory for the phone's location
+/// (`SOCK_SEQPACKET`, docs/specs/gps.md, host mode): the app sends one
+/// [`gps::Fix`] per packet whenever the phone gets a new location, which the
+/// supervisor turns into the guest's NMEA sentences.
+pub const GPS_SOCK: &[u8] = b"gps";
+
+/// The phone's location for a guest whose GPS mode is host.
+pub mod gps {
+    /// Latitude and longitude in degrees (south and west negative) and
+    /// altitude in metres above sea level.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Fix {
+        pub lat: f64,
+        pub lng: f64,
+        pub alt: f64,
+    }
+
+    impl Fix {
+        /// A packet on [`super::GPS_SOCK`]: three little-endian `f64`.
+        pub const LEN: usize = 24;
+
+        pub fn to_bytes(&self) -> [u8; Self::LEN] {
+            let mut b = [0u8; Self::LEN];
+            b[..8].copy_from_slice(&self.lat.to_le_bytes());
+            b[8..16].copy_from_slice(&self.lng.to_le_bytes());
+            b[16..].copy_from_slice(&self.alt.to_le_bytes());
+            b
+        }
+
+        /// One packet of exactly [`Fix::LEN`] bytes with finite numbers a
+        /// position can have; `None` otherwise.
+        pub fn parse(b: &[u8]) -> Option<Fix> {
+            if b.len() != Self::LEN {
+                return None;
+            }
+            let f = |i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            let fix = Fix {
+                lat: f(0),
+                lng: f(8),
+                alt: f(16),
+            };
+            (fix.lat.is_finite()
+                && (-90.0..=90.0).contains(&fix.lat)
+                && fix.lng.is_finite()
+                && (-180.0..=180.0).contains(&fix.lng)
+                && fix.alt.is_finite()
+                && (-1000.0..=20_000.0).contains(&fix.alt))
+            .then_some(fix)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn round_trip() {
+            let f = Fix {
+                lat: -33.8688,
+                lng: -151.2093,
+                alt: 58.0,
+            };
+            assert_eq!(Fix::parse(&f.to_bytes()), Some(f));
+            assert_eq!(Fix::parse(&f.to_bytes()[..23]), None);
+            assert_eq!(Fix::parse(&Fix { lat: 91.0, ..f }.to_bytes()), None);
+            assert_eq!(Fix::parse(&Fix { alt: f64::NAN, ..f }.to_bytes()), None);
+        }
+    }
+}
+
 /// Socket in the container's `run` directory for the host app
 /// (`SOCK_SEQPACKET`). On connect the supervisor sends [`FbInfo`] with the
 /// framebuffer memfd as `SCM_RIGHTS`. Every packet from the app is a

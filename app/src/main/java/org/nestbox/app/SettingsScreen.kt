@@ -203,8 +203,8 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
 
             SectionHeading("Location")
             Text(
-                "The position apps in the virtual phone get from GPS. Simulated reports the position below; " +
-                    "off gives no position. Takes effect at the virtual phone's next start.",
+                "The position apps in the virtual phone get from GPS. Host sends this phone's location; " +
+                    "Simulated reports the position below; off gives no position. Takes effect at the virtual phone's next start.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -367,6 +367,11 @@ private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
 @Composable
 private fun GpsChoice(selected: String, onSelect: (String) -> Unit) {
     val options = listOf(
+        Library.Settings.GPS_HOST to (
+            "Use the phone's location" to
+                "Apps in the virtual phone see this phone's location as GPS fixes while it runs. " +
+                "Nestbox asks for the location permission when this is chosen."
+            ),
         Library.Settings.GPS_SIMULATED to (
             "Simulated GPS" to
                 "Apps in the virtual phone see the position set below as GPS fixes. This phone's location is not used."

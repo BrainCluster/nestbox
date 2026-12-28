@@ -207,6 +207,11 @@ class LibraryTest {
             val off = dir.resolve("off").apply { mkdir() }
             Library.updateContainer(off, "Off", Library.Settings(gps = "off"), Library.Screen.DEFAULT)
             assertEquals("off", Library.settings(off).gps)
+
+            // Host mode: the phone's own location; no simulated position.
+            val host = dir.resolve("host").apply { mkdir() }
+            Library.updateContainer(host, "Host", Library.Settings(gps = "host"), Library.Screen.DEFAULT)
+            assertEquals("host", Library.settings(host).gps)
         } finally {
             dir.deleteRecursively()
         }
@@ -243,7 +248,7 @@ class LibraryTest {
             assertEquals(-90.0, e.gpsLat, 1e-9)
             assertEquals(180.0, e.gpsLng, 1e-9)
             assertEquals(-1000.0, e.gpsAlt, 1e-9)
-            assertEquals(listOf("simulated", "off"), Library.GPS_MODES)
+            assertEquals(listOf("host", "simulated", "off"), Library.GPS_MODES)
         } finally {
             dir.deleteRecursively()
         }

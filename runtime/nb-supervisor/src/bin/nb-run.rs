@@ -2,7 +2,7 @@
 //!
 //!   nb-run extract <rootfs.tar> <container-dir> [--rom <rom.json>]
 //!   nb-run run <container-dir> [--uid N] [--trace] [--trace-binder] [--boot] [--gpu] [--su] [--block-ads] [--sensors accel,gyro,mag]
-//!              [--gps LAT,LNG,ALT] [--display WxH@DPI] -- <guest program> [args...]
+//!              [--gps LAT,LNG,ALT | --gps-host] [--display WxH@DPI] -- <guest program> [args...]
 //!
 //!   nb-run input <container-dir> tap X Y | swipe X1 Y1 X2 Y2 [MS] | key CODE
 //!   nb-run fbinfo <container-dir> [SECONDS]
@@ -1175,6 +1175,7 @@ mod android {
         let mut block_ads = false;
         let mut sensors = 0u32;
         let mut gps: Option<nb_supervisor::gps::Fix> = None;
+        let mut gps_host = false;
         let mut display = None;
         let mut i = 1;
         while i < sep {
@@ -1223,6 +1224,10 @@ mod android {
                             .ok_or_else(|| format!("--gps needs LAT,LNG,ALT (got {v:?})"))?,
                     );
                 }
+                // The phone's location for the guest's GNSS HAL (gps.md):
+                // the app sends it on run/gps. Until it sends one the
+                // qemud:gps pipe is held open without sentences.
+                "--gps-host" => gps_host = true,
                 // Start a fresh guest: reset what a reboot would reset.
                 // Without it the command joins whatever is already running.
                 "--boot" => boot = true,
@@ -1362,10 +1367,17 @@ mod android {
                 } else {
                     nb_supervisor::sensors::Layout::Gyro
                 },
-                gps.map(|fix| nb_supervisor::gps::Gps {
-                    fix,
-                    api: rom.android_api,
-                }),
+                if gps_host {
+                    Some(nb_supervisor::gps::Gps {
+                        source: nb_supervisor::gps::Source::Host(nb_supervisor::gps::Host::new()),
+                        api: rom.android_api,
+                    })
+                } else {
+                    gps.map(|fix| nb_supervisor::gps::Gps {
+                        source: nb_supervisor::gps::Source::Fixed(fix),
+                        api: rom.android_api,
+                    })
+                },
             )?;
             // Syscall statistics of this boot (card R4): every guest
             // process maps the file and adds to it.

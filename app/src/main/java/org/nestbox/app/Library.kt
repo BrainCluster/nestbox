@@ -224,9 +224,9 @@ object Library {
         val batteryCharging: Boolean = false,
         /**
          * The guest's GPS (gps.md): [GPS_OFF] gives it no position (the
-         * default, as before), [GPS_SIMULATED] answers its GNSS HAL with
-         * NMEA sentences for [gpsLat], [gpsLng] and [gpsAlt]. Unknown values
-         * read as off.
+         * default, as before), [GPS_HOST] sends this phone's location,
+         * [GPS_SIMULATED] answers its GNSS HAL with NMEA sentences for
+         * [gpsLat], [gpsLng] and [gpsAlt]. Unknown values read as off.
          */
         val gps: String = GPS_OFF,
         /** The simulated position's latitude in degrees, -90 to 90. */
@@ -245,6 +245,7 @@ object Library {
             const val SENSORS_OFF = "off"
             const val GPS_OFF = "off"
             const val GPS_SIMULATED = "simulated"
+            const val GPS_HOST = "host"
         }
     }
 
@@ -254,8 +255,8 @@ object Library {
     /** The motion-sensor modes: host (the phone's), simulated (fixed readings), off. */
     val SENSORS_MODES = listOf(Settings.SENSORS_HOST, Settings.SENSORS_SIMULATED, Settings.SENSORS_OFF)
 
-    /** The GPS modes for now: simulated, off (host GPS comes later). */
-    val GPS_MODES = listOf(Settings.GPS_SIMULATED, Settings.GPS_OFF)
+    /** The GPS modes: host (the phone's location), simulated (a position set here), off. */
+    val GPS_MODES = listOf(Settings.GPS_HOST, Settings.GPS_SIMULATED, Settings.GPS_OFF)
 
     fun romsDir(filesDir: File) = File(filesDir, "roms")
 
@@ -340,16 +341,17 @@ object Library {
     }
 
     /**
-     * `gps` in `container.json`: [Settings.GPS_SIMULATED] or [Settings.GPS_OFF].
-     * Anything else reads as off, the default. An older true/false value is
-     * not a mode here: true is not a position, so both read as off.
+     * `gps` in `container.json`: [Settings.GPS_HOST], [Settings.GPS_SIMULATED]
+     * or [Settings.GPS_OFF]. Anything else reads as off, the default. An older
+     * true/false value is not a mode here: it is not a position, so both read
+     * as off.
      */
     internal fun parseGpsMode(value: Any?): String {
         val v = when (value) {
             is String -> value
             else -> return Settings.GPS_OFF
         }
-        return if (v == Settings.GPS_SIMULATED) Settings.GPS_SIMULATED else Settings.GPS_OFF
+        return if (v in GPS_MODES) v else Settings.GPS_OFF
     }
 
     /**
