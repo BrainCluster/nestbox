@@ -40,7 +40,8 @@ PRODUCT_PACKAGES += \
     power.goldfish \
     vibrator.goldfish \
     audio.primary.nbox \
-    sensors.nbox
+    sensors.nbox \
+    libstagefright_soft_avcdec
 
 # The audio and sensors HALs are chosen by their own names.
 PRODUCT_PROPERTY_OVERRIDES += ro.hardware.audio.primary=nbox

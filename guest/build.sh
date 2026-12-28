@@ -352,6 +352,7 @@ patches4() {
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp
     python3.8 "$HERE/patches/device_goldfish/swapnull.py" "$AOSP/device/generic/goldfish/opengl/system/egl/egl.cpp"
     sound
+    avc_decoder 4
 }
 
 # Sound fixes for all versions: OpenSL ES's end-of-sound callback without the
@@ -361,6 +362,22 @@ sound() {
     python3.8 "$HERE/patches/frameworks_av/writers.py" "$AOSP/frameworks/av"
     git -C "$AOSP/frameworks/wilhelm" checkout -q -- src/android/AudioPlayer_to_android.cpp
     python3.8 "$HERE/patches/frameworks_wilhelm/headatend.py" "$AOSP/frameworks/wilhelm"
+}
+
+# H.264 Main and High profile for Android 4.4 and 5.1 ($1: 4 or 5): the
+# decoder library of Android 7.1.2, fetched once, and Android 6's component.
+AVC_TAG=android-7.1.2_r39
+AVC_COMMIT=7dd54e1e6705f592813b911e49db874984e3a24a
+avc_decoder() {
+    local lib=$AOSP/external/libavc
+    if [ ! -d "$lib/.git" ]; then
+        rm -rf "$lib"
+        git clone -q --depth 1 -b "$AVC_TAG" https://android.googlesource.com/platform/external/libavc "$lib"
+    fi
+    [ "$(git -C "$lib" rev-parse HEAD)" = "$AVC_COMMIT" ] || die "$lib is not $AVC_TAG"
+    git -C "$lib" checkout -q -- .
+    git -C "$AOSP/frameworks/av" checkout -q -- media/libstagefright/omx
+    python3.8 "$HERE/patches/frameworks_av/avcdec.py" "$AOSP" "$1"
 }
 
 # A device number for apps, without a phone.
@@ -406,6 +423,7 @@ patches5() {
     encoders "$AOSP/device/generic/goldfish/opengl/system"
     no_bluetooth 5
     sound
+    avc_decoder 5
 }
 
 # Android 9's versions of the 7.1 patches: the libc fast path (R4) and su

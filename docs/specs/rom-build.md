@@ -73,7 +73,7 @@ framebuffer), so the emulator's HALs work unchanged.
 | Telephony, Bluetooth, NFC | emulated radio (`rild`, the phone app, dialer, messaging), Bluetooth app | none (section 7) |
 | Sound | `/dev/eac` HAL at 44100 Hz, built-in policy | Nestbox's own HAL, `audio.primary.nbox` (`device/nbox_arm64/audio`, card R6, chosen by `ro.hardware.audio.primary`), and an `audio_policy.conf` with 48000 Hz out and every common rate in (audio.md section 2.2) |
 | libc | traps into the kernel | the Nestbox fast path (section 6) |
-| Memory of an app | 48 MB (`tablet-dalvik-heap.mk`) | 96 MB (`phone-xhdpi-1024-dalvik-heap.mk`), also on 5.1 and 9, as 4.4 had: 48 MB is too little for pictures of a phone's dense screen, and 5.1's home screen ran out of it at its first start (issue 22) |
+| Memory of an app | 48 MB (`tablet-dalvik-heap.mk`) | 96 MB (`phone-xhdpi-1024-dalvik-heap.mk`), also on 5.1 and 9 (on 9 above the `inherit-product` lines: the first value of a property counts, and `generic_arm64` brings the tablet's), as 4.4 had: 48 MB is too little for pictures of a phone's dense screen, and 5.1's home screen ran out of it at its first start (issue 22) |
 
 Still the same as the emulator: the camera HAL (nothing serves it yet) and
 the GPS HAL (the emulator's own: `qemud:gps` is answered with NMEA when a
@@ -320,6 +320,22 @@ Two faults of Android's sound code that hung games, patched in every ROM
   `AudioTrack`, the only wake-up could go to the other one, and a thread
   waited for ever for room in an empty buffer. It now looks again twice a
   second.
+
+H.264 video on Android 4.4 and 5.1 (`avc_decoder` in `build.sh`; 2026-12-28,
+from the next ROM builds): their software decoder knows only the Baseline
+profile, phones of the time decoded the rest in hardware, so Main and High
+profile video did not play at all. `guest/patches/frameworks_av/avcdec.py`
+builds libavc, the decoder Android has used since 6.0 (7.1.2's source,
+fetched at build time and checked by commit), with Android 6's component for
+it, as `OMX.google.h264.decoder`. On 4.4 it also fixes the list of profiles a
+decoder names, which was always empty. Checked on 4.4 on the F3, processor's
+own 32-bit mode and translated: six clips (Baseline, Main, High, 426x238,
+interlaced, 720p High; 120 frames each) decode to exactly ffmpeg's pictures,
+720p at about 170 and 87 frames per second; before, only the Baseline clip
+did. `MediaPlayer` shows the picture; `e4` 24/27, the three being the checks
+that need the network (Wi-Fi was off). On 5.1, 2026-12-28, the same six clips
+are exact in both modes too (720p about 195 and 95 frames per second); `e5`
+23/25, the two being network checks.
 
 Result: 1,660 files instead of 1,689, the package 293 MiB instead of
 317 MiB. `nb.py guest boottime` (cold boot through the app, start to

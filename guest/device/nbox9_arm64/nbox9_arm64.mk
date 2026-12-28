@@ -12,6 +12,18 @@
 # devices, and the camera provider without them restarted every 5 s while
 # cameraserver waited for it (manifest.xml is goldfish's without it).
 
+# Apps' memory as the emulator's phones with this much RAM have it
+# (phone-xhdpi-1024-dalvik-heap.mk). generic_arm64's device.mk brings the
+# tablet settings, 48 MB an app. The first value of a property counts and an
+# inherited file's values stand where it is inherited: so this is above them.
+PRODUCT_PROPERTY_OVERRIDES += \
+    dalvik.vm.heapstartsize=8m \
+    dalvik.vm.heapgrowthlimit=96m \
+    dalvik.vm.heapsize=256m \
+    dalvik.vm.heaptargetutilization=0.75 \
+    dalvik.vm.heapminfree=512k \
+    dalvik.vm.heapmaxfree=8m
+
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/board/generic_arm64/device.mk)
@@ -148,17 +160,6 @@ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     persist.traced.enable=1 \
     ro.com.google.locationfeatures=1 \
     ro.setupwizard.mode=DISABLED
-
-# Apps' memory as the emulator's phones with this much RAM have it
-# (phone-xhdpi-1024-dalvik-heap.mk). generic_arm64's device.mk brings the
-# tablet settings, 48 MB an app; the product's own values come first.
-PRODUCT_PROPERTY_OVERRIDES += \
-    dalvik.vm.heapstartsize=8m \
-    dalvik.vm.heapgrowthlimit=96m \
-    dalvik.vm.heapsize=256m \
-    dalvik.vm.heaptargetutilization=0.75 \
-    dalvik.vm.heapminfree=512k \
-    dalvik.vm.heapmaxfree=8m
 
 PRODUCT_NAME := nbox9_arm64
 PRODUCT_DEVICE := nbox9_arm64

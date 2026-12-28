@@ -39,7 +39,8 @@ PRODUCT_PACKAGES += \
     gps.goldfish \
     power.goldfish \
     audio.primary.ranchu \
-    sensors.ranchu
+    sensors.ranchu \
+    libstagefright_soft_avcdec
 
 # Android 4.4 loads the audio HAL by the hardware's name (ranchu, see
 # audio/Android.mk); the property only tells tools which HAL it is, as on
