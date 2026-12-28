@@ -120,6 +120,11 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    // Wireless debugging pairing (phone check): libadb from the pinned source
+    // in third_party/, BouncyCastle for its certificate, Conscrypt for TLS 1.3.
+    implementation(project(":third_party:libadb"))
+    implementation(libs.bouncycastle.bcpkix)
+    implementation(libs.conscrypt.android)
     testImplementation(libs.junit)
     testImplementation(libs.json)
     androidTestImplementation(libs.androidx.test.runner)

@@ -37,6 +37,10 @@ class ChecksScreenTest {
         override fun requestBatteryExemption() { calls += "battery" }
         override fun recheck() { calls += "recheck" }
         override fun done() { calls += "done" }
+        override fun startPairing() { calls += "startPairing" }
+        override fun openWirelessSettings() { calls += "openWirelessSettings" }
+        override fun submitPairingCode(code: String) { calls += "code $code" }
+        override fun cancelPairing() { calls += "cancelPairing" }
     }
 
     private val good = DeviceChecks.Facts(
@@ -127,6 +131,26 @@ class ChecksScreenTest {
         rule.onNodeWithTag("adb-PHANTOM").assertTextContains(adb)
         rule.onNode(hasText("Copy commands") and card(Id.PHANTOM)).performClick()
         assertEquals(listOf("copy $adb"), calls)
+    }
+
+    @Test
+    fun phantomLimitOffersWirelessDebugging() {
+        show(good.copy(phantom = Phantom(read = true, limit = 32)))
+        assertState(Id.PHANTOM, State.FAIL)
+        rule.onNode(hasText("Fix with Wireless debugging") and card(Id.PHANTOM)).performClick()
+        assertEquals(listOf("startPairing"), calls)
+    }
+
+    @Test
+    fun wirelessDebuggingDialogExplainsShellAccess() {
+        val state = ChecksState(
+            DeviceChecks.evaluate(good.copy(phantom = Phantom(read = true, limit = 32))),
+            pairing = true,
+        )
+        rule.setContent { MaterialTheme { ChecksScreen(state, actions) } }
+        rule.onNodeWithText("shell access", substring = true).assertExists()
+        rule.onNodeWithText("Open Wireless debugging").performClick()
+        assertEquals(listOf("openWirelessSettings"), calls)
     }
 
     @Test
