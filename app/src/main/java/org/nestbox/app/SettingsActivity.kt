@@ -26,10 +26,18 @@ class SettingsActivity : ComponentActivity() {
     private lateinit var id: String
     private var state by mutableStateOf<SettingsState?>(null)
 
-    /** A save waiting for the answer to the microphone permission. */
+    /** A save waiting for the answer to a permission. */
     private var pendingSave: (() -> Unit)? = null
 
+    /** Why the settings being saved lost a permission the user did not give. */
+    private var denied: String? = null
+
     private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingSave?.invoke()
+        pendingSave = null
+    }
+
+    private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         pendingSave?.invoke()
         pendingSave = null
     }
@@ -85,22 +93,44 @@ class SettingsActivity : ComponentActivity() {
 
     private val actions = object : SettingsActions {
         override fun save(name: String, settings: Library.Settings, screen: Library.Screen) {
-            // The microphone needs the permission; Android asks the user.
+            askAndStore(name, settings, screen)
+        }
+
+        /**
+         * Saves, first asking for the permissions the settings need and this
+         * app does not have: the microphone's, and the phone's location for
+         * host GPS. A refused permission saves the setting without it.
+         */
+        private fun askAndStore(name: String, settings: Library.Settings, screen: Library.Screen) {
             if (settings.microphone && !Vm.mayRecord(this@SettingsActivity)) {
                 pendingSave = {
                     if (Vm.mayRecord(this@SettingsActivity)) {
-                        store(name, settings, screen, "Saved.")
+                        askAndStore(name, settings, screen)
                     } else {
-                        store(
-                            name, settings.copy(microphone = false), screen,
-                            "Saved without the microphone: Nestbox may not record.",
-                        )
+                        denied = "Saved without the microphone: Nestbox may not record."
+                        askAndStore(name, settings.copy(microphone = false), screen)
                     }
                 }
                 askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
                 return
             }
-            store(name, settings, screen, "Saved.")
+            if (settings.gps == Library.Settings.GPS_HOST && !Vm.mayLocate(this@SettingsActivity)) {
+                pendingSave = {
+                    if (Vm.mayLocate(this@SettingsActivity)) {
+                        askAndStore(name, settings, screen)
+                    } else {
+                        denied = "Saved without the phone's location: Nestbox may not use location."
+                        askAndStore(name, settings.copy(gps = Library.Settings.GPS_OFF), screen)
+                    }
+                }
+                askLocation.launch(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                )
+                return
+            }
+            val message = denied ?: "Saved."
+            denied = null
+            store(name, settings, screen, message)
         }
 
         private fun store(name: String, settings: Library.Settings, screen: Library.Screen, ok: String) {

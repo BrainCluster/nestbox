@@ -1,12 +1,17 @@
-//! Simulated GPS (docs/specs/gps.md): a guest's `qemud:gps` pipe connection
-//! is answered with NMEA 0183 sentences built from one fixed position, as the
-//! emulator's GPS does. The guest's GNSS HAL reads the pipe: `gps_qemu.c` up
-//! to Android 10 wants `$GPGGA` only, the goldfish `GnssHwConn` from Android
-//! 11 on needs `$GPRMC` as well (see [sentences]).
+//! GPS (docs/specs/gps.md): a guest's `qemud:gps` pipe connection is answered
+//! with NMEA 0183 sentences, as the emulator's GPS does. The guest's GNSS HAL
+//! reads the pipe: `gps_qemu.c` up to Android 10 wants `$GPGGA` only, the
+//! goldfish `GnssHwConn` from Android 11 on needs `$GPRMC` as well (see
+//! [sentences]).
 //!
-//! The fix comes from `nb-run run --gps LAT,LNG,ALT` (the virtual phone's
-//! `gpsLat`, `gpsLng` and `gpsAlt` settings). Without the flag no sentences
-//! are sent: the connection is held open, as before.
+//! The fix is either a simulated position from `nb-run run --gps LAT,LNG,ALT`
+//! (the virtual phone's `gpsLat`, `gpsLng` and `gpsAlt` settings), or the
+//! phone's own location in host mode (`--gps-host`): the app sends each new
+//! location on `run/gps` ([`HostListener`]), and every sentence uses the
+//! latest one. Without either no sentences are sent: the connection is held
+//! open, as before.
+
+use std::sync::{Arc, Mutex};
 
 /// A fixed position: latitude and longitude in degrees (south and west
 /// negative) and altitude in metres above sea level.
@@ -17,12 +22,53 @@ pub struct Fix {
     pub alt: f64,
 }
 
-/// A simulated GPS as the supervisor gets it: the fixed position and the
+/// Where the guest's fixes come from: a fixed simulated position, or the
+/// phone's location the app sends on `run/gps` (host GPS).
+#[derive(Clone, Debug)]
+pub enum Source {
+    Fixed(Fix),
+    Host(Host),
+}
+
+/// The latest location the phone sent on `run/gps`, shared between the
+/// listener in the supervisor's loop and the threads answering `qemud:gps`.
+#[derive(Clone, Debug, Default)]
+pub struct Host(Arc<Mutex<Option<Fix>>>);
+
+impl Host {
+    pub fn new() -> Host {
+        Host::default()
+    }
+
+    /// Keeps `fix` as the latest; the next sentence uses it.
+    pub fn set(&self, fix: Fix) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = Some(fix);
+        }
+    }
+
+    /// The latest fix, if the phone has sent one.
+    pub fn get(&self) -> Option<Fix> {
+        self.0.lock().ok().and_then(|g| *g)
+    }
+}
+
+/// A GPS as the supervisor gets it: where the fixes come from and the
 /// guest's Android API level, which picks the sentences ([sentences]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Gps {
-    pub fix: Fix,
+    pub source: Source,
     pub api: u32,
+}
+
+impl Gps {
+    /// The fix to use now: the simulated one, or the phone's latest.
+    pub fn fix(&self) -> Option<Fix> {
+        match &self.source {
+            Source::Fixed(f) => Some(*f),
+            Source::Host(h) => h.get(),
+        }
+    }
 }
 
 /// From this Android API level on the guest's GNSS HAL needs `$GPRMC` too.
@@ -166,11 +212,14 @@ pub fn sentences(fix: &Fix, utc: Utc, api: u32) -> String {
 #[cfg(unix)]
 const PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Sends the sentences for `fix` on `fd` (a duplicate of the guest's
-/// `qemud:gps` connection) once a second until the guest closes it. Runs on
+/// Sends the sentences for the current fix on `fd` (a duplicate of the
+/// guest's `qemud:gps` connection) once a second until the guest closes it.
+/// In host mode the phone's latest fix is used each time; before the phone
+/// has sent one nothing is sent, but a closed peer is noticed: the guest
+/// sends nothing on this pipe, so a readable end means end of file. Runs on
 /// a thread of its own; the connection is closed when the thread ends.
 #[cfg(unix)]
-pub fn stream(fd: std::os::fd::RawFd, fix: Fix, api: u32) {
+pub fn stream(fd: std::os::fd::RawFd, gps: Gps) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     // SAFETY: the caller passes a descriptor it owns (a dup of the socket).
     let sock = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -178,35 +227,161 @@ pub fn stream(fd: std::os::fd::RawFd, fix: Fix, api: u32) {
         .name("nb-gps".into())
         .spawn(move || {
             loop {
-                let text = sentences(&fix, Utc::now(), api);
-                let mut off = 0;
-                while off < text.len() {
-                    // SAFETY: valid buffer of the remaining bytes; our own socket.
-                    let r = unsafe {
-                        libc::send(
-                            sock.as_raw_fd(),
-                            text.as_ptr().add(off).cast(),
-                            text.len() - off,
-                            libc::MSG_NOSIGNAL,
-                        )
-                    };
-                    if r > 0 {
-                        off += r as usize;
-                        continue;
+                if let Some(fix) = gps.fix() {
+                    let text = sentences(&fix, Utc::now(), gps.api);
+                    let mut off = 0;
+                    while off < text.len() {
+                        // SAFETY: valid buffer of the remaining bytes; our own socket.
+                        let r = unsafe {
+                            libc::send(
+                                sock.as_raw_fd(),
+                                text.as_ptr().add(off).cast(),
+                                text.len() - off,
+                                libc::MSG_NOSIGNAL,
+                            )
+                        };
+                        if r > 0 {
+                            off += r as usize;
+                            continue;
+                        }
+                        let e = std::io::Error::last_os_error();
+                        if e.kind() == std::io::ErrorKind::WouldBlock {
+                            // The guest is not reading right now; try again shortly.
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            continue;
+                        }
+                        // The guest went away (EPIPE, ECONNRESET) or another error:
+                        // stop; dropping `sock` closes our copy.
+                        return;
                     }
-                    let e = std::io::Error::last_os_error();
-                    if e.kind() == std::io::ErrorKind::WouldBlock {
-                        // The guest is not reading right now; try again shortly.
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        continue;
-                    }
-                    // The guest went away (EPIPE, ECONNRESET) or another error:
-                    // stop; dropping `sock` closes our copy.
+                } else if peer_closed(sock.as_raw_fd()) {
                     return;
                 }
                 std::thread::sleep(PERIOD);
             }
         });
+}
+
+/// Whether the guest has closed its end of the qemud:gps socket. Without a
+/// fix the thread never writes, so this is how it notices and lets go of the
+/// descriptor instead of sleeping for ever. The guest sends nothing here:
+/// data waiting (peeked, not consumed) or WouldBlock means it is still there.
+#[cfg(unix)]
+fn peer_closed(fd: std::os::fd::RawFd) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: valid one-byte buffer and a socket descriptor we own.
+    let r = unsafe {
+        libc::recv(
+            fd,
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if r == 0 {
+        return true;
+    }
+    if r > 0 {
+        return false;
+    }
+    let e = std::io::Error::last_os_error();
+    !matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    )
+}
+
+/// The app's connection to `run/gps` for host GPS ([`nb_abi::devipc::GPS_SOCK`]):
+/// each packet is a [`nb_abi::devipc::gps::Fix`] and replaces the latest
+/// position in [`Host`]. Lives in the supervisor's epoll loop, like the
+/// motion sensors. One connection at a time; a new one replaces the old.
+#[cfg(unix)]
+pub struct HostListener {
+    listener: std::os::fd::RawFd,
+    ep: std::os::fd::RawFd,
+    app: std::os::fd::RawFd,
+    host: Host,
+}
+
+#[cfg(unix)]
+impl HostListener {
+    /// `listener`: the listening, non-blocking `SOCK_SEQPACKET` socket at
+    /// `run/gps`; `ep`: the loop's epoll descriptor; `host`: where the fixes
+    /// go.
+    pub fn new(listener: std::os::fd::RawFd, ep: std::os::fd::RawFd, host: Host) -> HostListener {
+        let l = HostListener {
+            listener,
+            ep,
+            app: -1,
+            host,
+        };
+        l.watch(listener);
+        l
+    }
+
+    fn watch(&self, fd: std::os::fd::RawFd) {
+        let mut ev = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: fd as u64,
+        };
+        // SAFETY: valid epoll descriptor and event.
+        unsafe { libc::epoll_ctl(self.ep, libc::EPOLL_CTL_ADD, fd, &mut ev) };
+    }
+
+    /// True if `fd` belongs to the host GPS; the event has then been handled.
+    pub fn on_readable(&mut self, fd: std::os::fd::RawFd) -> bool {
+        if fd == self.listener && fd >= 0 {
+            loop {
+                // SAFETY: accepting on our own listener.
+                let c = unsafe {
+                    libc::accept4(
+                        fd,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                    )
+                };
+                if c < 0 {
+                    break;
+                }
+                if self.app >= 0 {
+                    // SAFETY: closing our old connection.
+                    unsafe { libc::close(self.app) };
+                }
+                self.app = c;
+                self.watch(c);
+            }
+            return true;
+        }
+        if fd == self.app && fd >= 0 {
+            let mut buf = [0u8; 256];
+            loop {
+                // SAFETY: valid buffer; our own connection.
+                let r = unsafe {
+                    libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT)
+                };
+                if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+                {
+                    break;
+                }
+                if r <= 0 {
+                    // SAFETY: closing our own connection.
+                    unsafe { libc::close(fd) };
+                    self.app = -1;
+                    break;
+                }
+                if let Some(f) = nb_abi::devipc::gps::Fix::parse(&buf[..r as usize]) {
+                    self.host.set(Fix {
+                        lat: f.lat,
+                        lng: f.lng,
+                        alt: f.alt,
+                    });
+                }
+            }
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -423,5 +598,40 @@ mod tests {
         ] {
             assert_eq!(Fix::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn host_has_no_fix_until_the_phone_sends_one() {
+        let h = Host::new();
+        assert_eq!(h.get(), None);
+        let g = Gps {
+            source: Source::Host(h.clone()),
+            api: 33,
+        };
+        assert_eq!(g.fix(), None);
+        h.set(BEIJING);
+        // The copy in Gps and the listener's handle share the latest fix.
+        assert_eq!(h.get(), Some(BEIJING));
+        assert_eq!(g.fix(), Some(BEIJING));
+        let g = Gps {
+            source: Source::Fixed(BEIJING),
+            api: 33,
+        };
+        assert_eq!(g.fix(), Some(BEIJING));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_guest_is_seen_without_a_fix() {
+        let mut sv = [-1i32; 2];
+        // SAFETY: valid output array for a socket pair.
+        let r = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) };
+        assert_eq!(r, 0);
+        assert!(!peer_closed(sv[0]));
+        // SAFETY: our own socket ends.
+        unsafe { libc::close(sv[1]) };
+        assert!(peer_closed(sv[0]));
+        // SAFETY: our own socket.
+        unsafe { libc::close(sv[0]) };
     }
 }

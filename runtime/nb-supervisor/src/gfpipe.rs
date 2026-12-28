@@ -85,8 +85,11 @@ pub struct Hub {
     fuse: crate::appfuse::AppFuse,
     pub clip: crate::clip::Clip,
     pub sensors: crate::sensors::Sensors,
-    /// The simulated GPS position (`--gps`) and the guest's API level, if one was given.
+    /// The GPS (simulated `--gps` or host `--gps-host`) and the guest's API
+    /// level, if one was given.
     pub gps: Option<crate::gps::Gps>,
+    /// Host GPS: reads the phone's fixes from `run/gps`.
+    pub gps_host: Option<crate::gps::HostListener>,
     pub trace: bool,
 }
 
@@ -165,6 +168,7 @@ impl Hub {
             clip: crate::clip::Clip::new(clip_listener, ep),
             sensors,
             gps: None,
+            gps_host: None,
             trace: false,
         };
         h.watch(listener);
@@ -312,6 +316,9 @@ impl Hub {
         if self.clip.on_readable(fd) || self.sensors.on_readable(fd) {
             return true;
         }
+        if self.gps_host.as_mut().is_some_and(|h| h.on_readable(fd)) {
+            return true;
+        }
         if !self.conns.contains_key(&fd) {
             return false;
         }
@@ -358,7 +365,7 @@ impl Hub {
                             "motion sensors"
                         } else if service == b"qemud:gps" {
                             if self.gps.is_some() {
-                                "simulated GPS"
+                                "GPS"
                             } else {
                                 "held open"
                             }
@@ -421,7 +428,7 @@ impl Hub {
                     break;
                 }
                 if service == b"qemud:gps"
-                    && let Some(gps) = self.gps
+                    && let Some(gps) = self.gps.clone()
                 {
                     // Still watched and held open; a thread of its own sends
                     // the NMEA sentences on a duplicate of the descriptor.
@@ -429,7 +436,7 @@ impl Hub {
                     // thread ends.
                     let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
                     if dup >= 0 {
-                        crate::gps::stream(dup, gps.fix, gps.api);
+                        crate::gps::stream(dup, gps);
                     }
                     self.conns.insert(fd, State::Sink);
                     continue;

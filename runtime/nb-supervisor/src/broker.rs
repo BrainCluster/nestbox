@@ -1064,6 +1064,19 @@ pub fn supervise(
     let sensors_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::SENSORS_SOCK));
     let _ = std::fs::remove_file(&sensors_path);
     let sensors_listener = listen_at(&sensors_path, libc::SOCK_SEQPACKET)?;
+    // Host GPS (gps.md): the phone's location arrives from the app on
+    // run/gps. Only a host-mode GPS reads it.
+    let gps_host = gps.as_ref().and_then(|g| match &g.source {
+        crate::gps::Source::Host(h) => Some(h.clone()),
+        crate::gps::Source::Fixed(_) => None,
+    });
+    let gps_path = run.join(std::ffi::OsStr::from_bytes(nb_abi::devipc::GPS_SOCK));
+    let _ = std::fs::remove_file(&gps_path);
+    let gps_listener = if gps_host.is_some() {
+        listen_at(&gps_path, libc::SOCK_SEQPACKET)?
+    } else {
+        -1
+    };
     let net = crate::netsvc::Listeners::bind(
         &run,
         &dir.join("log"),
@@ -1123,6 +1136,9 @@ pub fn supervise(
             libc::close(mic_listener);
             libc::close(clip_listener);
             libc::close(sensors_listener);
+            if gps_listener >= 0 {
+                libc::close(gps_listener);
+            }
             net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
@@ -1172,6 +1188,7 @@ pub fn supervise(
         dir.join("run"),
     );
     pipes.gps = gps;
+    pipes.gps_host = gps_host.map(|h| crate::gps::HostListener::new(gps_listener, ep, h));
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
     pipes.sensors.trace = trace_binder;
@@ -1200,6 +1217,7 @@ pub fn supervise(
         let _ = std::fs::remove_file(&gl_path);
         let _ = std::fs::remove_file(&host_path);
         let _ = std::fs::remove_file(&audio_path);
+        let _ = std::fs::remove_file(&gps_path);
         std::process::exit(code)
     };
     let mut last_sweep = std::time::Instant::now();

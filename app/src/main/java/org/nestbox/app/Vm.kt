@@ -45,6 +45,11 @@ object Vm {
     fun mayRecord(context: Context) =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    /** The user let Nestbox use this phone's location (for host GPS, gps.md). */
+    fun mayLocate(context: Context) =
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     /**
      * Debuggable builds: a test tone in place of the microphone, from the
      * frequency in the container's `mic-test-tone` (tests, audio.md); 0 if none.

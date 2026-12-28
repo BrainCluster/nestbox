@@ -11,6 +11,11 @@
          for a virtual phone and allows it, and only while a guest app records. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Host GPS (gps.md): only when the user turns it on for a virtual
+         phone and allows it; the guest then gets this phone's location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Phone check (K6): asks the user to exempt the app, nothing more. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -109,7 +114,7 @@
             android:name=".VmService"
             android:exported="false"
             android:process=":vm"
-            android:foregroundServiceType="specialUse|microphone">
+            android:foregroundServiceType="specialUse|microphone|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a contained Android system that the user started" />
@@ -118,7 +123,7 @@
             android:name=".VmService1"
             android:exported="false"
             android:process=":vm1"
-            android:foregroundServiceType="specialUse|microphone">
+            android:foregroundServiceType="specialUse|microphone|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a contained Android system that the user started" />
@@ -127,7 +132,7 @@
             android:name=".VmService2"
             android:exported="false"
             android:process=":vm2"
-            android:foregroundServiceType="specialUse|microphone">
+            android:foregroundServiceType="specialUse|microphone|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a contained Android system that the user started" />

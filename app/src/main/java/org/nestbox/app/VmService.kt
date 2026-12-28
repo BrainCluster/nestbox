@@ -366,32 +366,52 @@ open class VmService : Service() {
 
     /**
      * [microphone]: also as a service that records (the guest's microphone,
-     * audio.md). Android allows that only while the app is in the
-     * foreground; false if it refused.
+     * audio.md); [location]: also as a service that uses the phone's
+     * location (host GPS, gps.md). Android allows those types only while
+     * the app is in the foreground. A type it refuses is left out and false
+     * returned; the service still runs as its special use.
      */
-    private fun goForeground(microphone: Boolean = withMicrophone): Boolean {
+    private fun goForeground(
+        microphone: Boolean = withMicrophone,
+        location: Boolean = withLocation,
+    ): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Guest system", NotificationManager.IMPORTANCE_LOW))
-        val mic = if (microphone && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        try {
-            when {
-                Build.VERSION.SDK_INT >= 34 ->
-                    startForeground(notificationId, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic)
-                mic != 0 -> startForeground(notificationId, notification(), mic)
-                else -> startForeground(notificationId, notification())
+        var mic = microphone
+        var loc = location
+        while (true) {
+            var types = 0
+            if (mic && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (loc && Build.VERSION.SDK_INT >= 29) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            try {
+                when {
+                    Build.VERSION.SDK_INT >= 34 ->
+                        startForeground(notificationId, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or types)
+                    types != 0 -> startForeground(notificationId, notification(), types)
+                    else -> startForeground(notificationId, notification())
+                }
+                if (mic != microphone || loc != location) {
+                    Log.w(Vm.TAG, "foreground without microphone=$mic location=$loc")
+                }
+                withMicrophone = mic
+                withLocation = loc
+                return mic == microphone && loc == location
+            } catch (e: Exception) {
+                if (types == 0) throw e
+                Log.w(Vm.TAG, "no foreground type for the guest (microphone=$mic location=$loc): $e")
+                if (loc) loc = false else mic = false
             }
-        } catch (e: Exception) {
-            if (mic == 0) throw e
-            Log.w(Vm.TAG, "no microphone for the guest: $e")
-            goForeground(false)
-            return false
         }
-        withMicrophone = microphone
-        return true
     }
 
     /** The service runs as one that records, for the running guest. */
     private var withMicrophone = false
+
+    /** The service runs as one that uses location, for a host-GPS guest. */
+    private var withLocation = false
+
+    /** The phone's location for a host-GPS guest (gps.md), or null. */
+    private var locations: LocationBridge? = null
 
     /** Sends the status to every UI and the notification. */
     private fun publish() {
@@ -474,11 +494,15 @@ open class VmService : Service() {
             else SensorBridge.available(this)
             list?.let { command += listOf("--sensors", it) }
         }
-        // The simulated GPS position (gps.md): the guest's GNSS HAL gets
-        // NMEA sentences for it. Off: no --gps, its pipe is never answered.
-        val location = Library.settings(dir)
-        if (location.gps == Library.Settings.GPS_SIMULATED) {
-            command += listOf("--gps", "${location.gpsLat},${location.gpsLng},${location.gpsAlt}")
+        // The GPS (gps.md): simulated gets NMEA sentences for the position
+        // set here; host gets the phone's location, which the app delivers
+        // on run/gps. Off: no --gps, its pipe is never answered.
+        val gpsSetting = Library.settings(dir)
+        val hostGps = gpsSetting.gps == Library.Settings.GPS_HOST && Vm.mayLocate(this)
+        if (gpsSetting.gps == Library.Settings.GPS_SIMULATED) {
+            command += listOf("--gps", "${gpsSetting.gpsLat},${gpsSetting.gpsLng},${gpsSetting.gpsAlt}")
+        } else if (hostGps) {
+            command += "--gps-host"
         }
         // 32-bit programs under nb-a32 (arm32-translation.md section 3.8).
         if (Vm.translate32(dir, canTranslate)) {
@@ -529,6 +553,13 @@ open class VmService : Service() {
         val useMic = tone == 0 && Library.settings(dir).microphone && Vm.mayRecord(this) &&
             goForeground(microphone = true)
         AudioIn.connect(File(dir, "run/mic"), useMic = useMic, toneHz = tone, logLevels = debuggable)
+        // The phone's location for a host-mode guest (gps.md): like the
+        // microphone it needs the permission and a foreground-service type.
+        locations?.close()
+        locations = null
+        if (hostGps && goForeground(location = true)) {
+            locations = LocationBridge.start(this, File(dir, "run/gps"))
+        }
         // Off (card K7): the guest and the phone keep separate clipboards.
         if (Library.settings(dir).clipboard) ClipSync.connect(this, File(dir, "run/clip"))
         thread(name = "nb-vm-boot") { watchBoot(p, id) }
@@ -587,7 +618,10 @@ open class VmService : Service() {
         ClipSync.disconnect()
         BatterySync.disconnect()
         NetworkSync.disconnect()
+        locations?.close()
+        locations = null
         withMicrophone = false
+        withLocation = false
     }
 
     /** Main thread. SIGTERM: the supervisor kills every guest process and exits. */

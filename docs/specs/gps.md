@@ -1,23 +1,26 @@
-# GPS (simulated)
+# GPS
 
-Status: simulated GPS, 2026-12-27 (device mapping, issue #12). Host GPS is
-not implemented yet.
-Code: `runtime/nb-supervisor/src/gps.rs` (the sentences),
-`gfpipe.rs` (`qemud:gps`), `broker.rs`, `nb-run` (`--gps`),
-`app/.../Library.kt`, `SettingsScreen.kt`, `VmService.kt`.
+Status: simulated GPS, 2026-12-27; host GPS, 2026-12-28 (device mapping,
+issue #12).
+Code: `runtime/nb-supervisor/src/gps.rs` (the sentences, host listener),
+`gfpipe.rs` (`qemud:gps`), `broker.rs`, `nb-run` (`--gps`, `--gps-host`),
+`runtime/nb-abi/src/devipc.rs` (`GPS_SOCK`, `gps::Fix`),
+`app/.../Library.kt`, `SettingsScreen.kt`, `SettingsActivity.kt`,
+`VmService.kt`, `LocationBridge.kt`.
 
 ## 1. Path
 
 ```
 guest app -> GNSS HAL -> /dev/goldfish_pipe "qemud:gps" -> supervisor (gfpipe.rs -> gps.rs)
+phone LocationManager -> LocationBridge -> run/gps -> supervisor (HostListener) -> gps.rs
 ```
 
 The guest's GNSS HAL reads the emulator's `qemud:gps` pipe. Until this
 change Nestbox held those connections open and never answered them
 (`syscalls.md`): a guest that asked for a fix got none, and the HAL's
 state thread in system_server must not see end of file (it rereads at once
-and uses a whole core). With a simulated position the supervisor writes
-NMEA 0183 sentences to the pipe once a second instead.
+and uses a whole core). With a GPS mode the supervisor writes NMEA 0183
+sentences to the pipe once a second instead.
 
 The guest's own HAL parses them; Nestbox changes no ROM for this:
 
@@ -51,28 +54,90 @@ The guest's own HAL parses them; Nestbox changes no ROM for this:
   has asked for location); the supervisor sends them once a second
   regardless, and the pipe's buffer holds the few that arrive before then.
 
+In host mode the app's `LocationBridge` (in the `:vm` process) listens to the
+phone's `LocationManager` while the guest runs. Each new location is a
+24-byte packet on the container's `run/gps` socket (`SOCK_SEQPACKET`):
+latitude, longitude and altitude as little-endian `f64`
+(`nb_abi::devipc::gps::Fix`). The supervisor's `HostListener` reads it in
+its epoll loop and keeps the latest fix in a shared `Host`; the thread
+answering the guest's `qemud:gps` uses the latest fix for each sentence.
+Before the phone has sent one nothing is sent. A new app connection
+replaces the old, and the last fix stays if the app's connection goes
+away.
+
 ## 2. Settings
 
 Per virtual phone in `container.json` under `settings` (`settings-logs.md`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `gps` | `off` | `off`: no position (as before); `simulated`: answer the guest's GNSS HAL with the position below. Unknown values read as `off`. |
+| `gps` | `off` | `off`: no position (as before); `simulated`: answer the guest's GNSS HAL with the position below; `host`: answer with this phone's location (2.1). Unknown values read as `off`. |
 | `gpsLat` | 39.9042 | latitude in degrees, -90 to 90 (south negative) |
 | `gpsLng` | 116.4074 | longitude in degrees, -180 to 180 (west negative) |
 | `gpsAlt` | 43.5 | altitude in metres, -1000 to 20000 |
 
 A value out of range or not a number reads as the default. The Settings
-screen has a **Location** section: the radio choices *Simulated GPS* and
-*No GPS*, and when simulated, Latitude, Longitude and Altitude (m) fields.
-`gps` is a mode string, not an older boolean: a container without the key
-reads as `off`, and `true`/`false` also read as `off` (there is no earlier
-GPS setting to keep).
+screen has a **Location** section: the radio choices *Use the phone's
+location* (host), *Simulated GPS* and *No GPS*, and when simulated,
+Latitude, Longitude and Altitude (m) fields. `gps` is a mode string, not an
+older boolean: a container without the key reads as `off`, and
+`true`/`false` also read as `off` (there is no earlier GPS setting to
+keep).
 
 `VmService` passes `--gps LAT,LNG,ALT` to `nb-run` when the mode is
-`simulated`; `off` passes nothing. The choice takes effect at the virtual
+`simulated`, `--gps-host` when it is `host` and Nestbox may use location
+(2.1); `off` passes nothing. The choice takes effect at the virtual
 phone's next start (the sentences come from the supervisor's boot
 arguments).
+
+### 2.1 Host GPS
+
+- The default stays `off`: handing the phone's location to every app in the
+  guest is the user's choice, like the microphone.
+- Saving `host` in Settings without the permission makes Android ask for
+  `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION`, as the microphone
+  toggle asks for `RECORD_AUDIO`. If both are refused the setting is saved
+  as `off` with a notice. Fine or coarse granted is enough
+  (`Vm.mayLocate`); Android 12 and later may give only approximate
+  location.
+- While a host-mode guest runs, `VmService` asks for the location
+  foreground-service type (`goForeground(location = true)`):
+  `FOREGROUND_SERVICE_LOCATION` in the manifest, and
+  `foregroundServiceType="specialUse|microphone|location"` on the three
+  `VmService` slots. If Android refuses the location type (for example the
+  service was not started from the foreground), host GPS is not started
+  and the guest gets no position; the microphone type is unaffected.
+- `LocationBridge` asks `LocationManager` for updates at 1000 ms from
+  every provider the phone has, whether or not location is currently on,
+  so turning location on later delivers fixes without a restart. On
+  Android 12 and later it uses only the phone's fused provider when that
+  provider is there. Otherwise it compares a fix with the one before by
+  age and accuracy (Android's two-minute, accuracy and provider rule,
+  `isBetterLocation`) and keeps only the better one: a coarse network fix
+  does not replace a good GPS fix, and an old last known location does
+  not replace a newer one.
+- Each enabled provider's last known location is a candidate at the start
+  (a disabled one's old fix is not sent while location is off). The best
+  fix so far is kept in the bridge and sent as soon as the
+  supervisor's `run/gps` socket exists, and again whenever it reconnects;
+  it used to be sent only to the socket that happened to exist already.
+  Altitude is 0 when the location has none. It retries until the socket
+  exists, reconnects if it goes away, and stops when the guest stops
+  (`disconnectAll`). The Android 10 `LocationListener` methods
+  `onProviderEnabled`, `onProviderDisabled` and `onStatusChanged` are
+  overridden too: before API 30 the interface had no default bodies for
+  them and the first provider change crashed the `:vm` process.
+  `onProviderEnabled` calls `listen()` again: on the Samsung a fused
+  request registered while location was off was not resumed when
+  location was turned on later (the client became permitted but no fix
+  arrived) until it was requested again.
+- There is no position while the phone's location setting is off, no
+  provider has delivered a fix, or the permission was refused: the
+  `qemud:gps` pipe is held open with no sentences, as with `off`. A fix
+  arriving later is sent without starting the guest again. Without a fix
+  the `qemud:gps` thread also notices when the guest closes its end
+  (`peer_closed`), so it does not keep the descriptor and the thread for
+  ever.
 
 ## 3. Sentences
 
@@ -95,19 +160,28 @@ $GPRMC,hhmmss,A,ddmm.mmmm,N,dddmm.mmmm,E,0.0,0.0,ddmmyy,0.0,W*6B
   and `*`, then CR LF.
 
 Below API 30 only the `$GPGGA` sentence is sent (section 1). `nb-run`
-passes the guest's API level (`rom.android_api`) along with the fix.
+passes the guest's API level (`rom.android_api`) along with the fix. In
+host mode each reading uses the phone's latest fix (and its altitude, or 0
+when it has none); the UTC time still comes from the phone's clock, and
+the speed and course stay 0. The simulated position's fields stay saved but
+are not used.
 
 `gps.rs` has unit tests for the checksums (including a documented example),
 the Beijing default, the southern and western hemispheres, leading zeros of
 single-digit degrees, the `%06d` time and the variation field, altitude, the
-API level's choice of sentences, and what `--gps` accepts and rejects.
+API level's choice of sentences, what `--gps` accepts and rejects, and the
+host fix being empty until the phone sends one. `nb-abi` round-trips the
+24-byte host fix packet.
 
-## 4. Verification (Redmi K70 Ultra, Android 16 host, Android 13 guest `1236`)
+## 4. Verification
 
-- Unit tests: `gps.rs` 9 tests pass (run standalone with `rustc --test` on
+### Simulated (Redmi K70 Ultra, Android 16 host, Android 13 guest `1236`, 2026-12-27)
+
+- Unit tests: `gps.rs` 12 tests pass (run standalone with `rustc --test` on
   Windows; the supervisor's other tests need a Unix target). `LibraryTest`
-  covers the defaults, round-trip and validation of the settings; 85 unit
-  tests in 14 suites, 0 failures.
+  covers the defaults, round-trip and validation of the settings; 100 unit
+  tests in 16 suites, 0 failures. `nb-abi` tests pass, including the host
+  fix packet.
 - Android builds: `cargo ndk -t arm64-v8a -t armeabi-v7a --platform 29 build
   --release -p nb-supervisor`; `cargo clippy -p nb-supervisor --target
   aarch64-linux-android --all-targets -- -D warnings` clean.
@@ -121,16 +195,57 @@ API level's choice of sentences, and what `--gps` accepts and rejects.
 - With `gps = off`: no `--gps` on the command line; the GPS provider stays
   `last location=null` and no `Location[gps ...]` appears; the app runs.
 
+### Host (Samsung SM-F926N, Android 14 host, Android 13 guest `gps-13`, 2026-12-28)
+
+- In the GPS 13 settings screen, choosing *Use the phone's location* and
+  tapping Save with the permission not granted opened Android's location
+  dialog (exact / approximate location; while using the app / only this
+  time / don't allow). After *exact location* and *while using the app*,
+  the setting was saved as `host` and the next start's command line has
+  `--gps-host`, with `run/gps` in the container's `run` directory. Logcat
+  shows the app's location requests (`org.nestbox.app ... _FINE_fg_svc_true_foreground`),
+  so the location foreground-service type was accepted.
+- The phone's fused last location was `22.638372,114.050330 hAcc=100.0
+  alt=116.4`. `GpsProbe` in the guest (uid 1000, asking for `gps` updates
+  for 20 s) got 17 fixes: `lat=22.638401666666667 lon=114.05033666666667
+  alt=58.5 ... acc=5.0`, then later fixes with `alt=116.9` as the phone's
+  location changed. The coordinate is the phone's (to the four-decimal
+  minute an NMEA sentence carries), not the simulated 39.9042,116.4074.
+- Switching `gps-13` back to `simulated` in Settings got
+  `lat=39.9042 lon=116.4074 alt=43.5` again, so the simulated mode is
+  unaffected. `--gps-host` needs the collected permission: after `pm
+  revoke` of both location permissions, no `--gps-host` is passed.
+
+### Review fixes (2026-12-28)
+
+- `LocationBridgeTest` (app unit tests, 8 tests): the provider choice (API
+  31 with a fused provider, before API 31 or without one) and the
+  age/accuracy comparison (older, newer, more/less accurate, same or
+  other provider).
+- `gps::tests`: 13 pass, including `a_closed_guest_is_seen_without_a_fix`
+  (a socketpair with the guest's end closed while no fix has ever been
+  sent). Run in a Linux Docker container with the Rust toolchain;
+  `cargo clippy -p nb-supervisor --target aarch64-linux-android
+  --all-targets -- -D warnings` is clean.
+- On the Samsung SM-F926N (Android 14), with this build: `gps-13` in
+  host mode got 16 fixes in 20 s at `22.638371,114.050342 alt=116.9`
+  (the phone's fused last location). With the phone's location off at
+  the start, GpsProbe got no fix in 12 s; turning location on afterwards,
+  without restarting the guest, gave 17 fixes in the next 20 s. Logcat:
+  `listening to location providers: [fused]`, then `location provider
+  enabled: fused` and a new listen.
+
 ## 5. Not done
 
-- Host GPS: reading the phone's real location (`LocationManager`, runtime
-  permission, default off) and sending its coordinates through the same
-  sentences. Natural next step; it needs the location permission prompt and
-  a foreground-service type, like the microphone.
-- The position is fixed: no movement, speed or heading.
-- Accuracy is whatever the guest's HAL reports (20 m on Android 9/10, 5 m
-  on 11 and later); the sentences carry HDOP 0.9 and the HAL ignores it.
+- Host GPS carries only a position (latitude, longitude, altitude). The
+  phone's speed, bearing and reported accuracy are not sent: the sentences
+  say speed 0.0, course 0.0, and the guest's HAL keeps its own accuracy
+  (20 m on Android 9/10, 5 m on 11 and later). There is no interpolation:
+  each sentence uses the latest fix from the phone.
+- With simulated GPS the position is fixed: no movement, speed or heading.
 - Only `$GPGGA` and `$GPRMC`: no satellite detail (`$GPGSV`), no `$GPVTG`.
   The fix carries no satellite count (`satellites=0` in `dumpsys location`).
 - The guest needs an app to request location for the GNSS HAL to start its
   session; nothing is sent to the HAL until then.
+- Host GPS needs the location permission and the phone's location setting
+  on; with neither it gives the guest no position.
