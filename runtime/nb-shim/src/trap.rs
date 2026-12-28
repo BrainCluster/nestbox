@@ -520,6 +520,13 @@ const CONDS_A32: &[Cond] = &[
         arg: 2,
         values: MMAP_READ_ONLY,
     },
+    // Mapping code: VFP short vectors (`short_vectors`).
+    Cond::ArgMaskEq {
+        nr: a32::MMAP2,
+        arg: 2,
+        mask: 4,
+        value: 4,
+    },
     Cond::ArgIn {
         nr: a32::MMAP2,
         arg: 3,
@@ -1559,7 +1566,14 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             // Any other request: only through the entry table (card R4),
             // which sends every ioctl here.
             nr::IOCTL => raw(nr::IOCTL as usize, a),
-            nr::MMAP2 => binder::mmap(n, a),
+            nr::MMAP2 => {
+                let r = binder::mmap(n, a);
+                #[cfg(target_arch = "arm")]
+                if !is_err(r) && a[2] & PROT_EXEC != 0 && a[3] & MAP_ANONYMOUS == 0 {
+                    short_vectors(r as usize, a);
+                }
+                r
+            }
             nr::CLOSE => binder::close_hook(a),
             nr::TIMERFD_CREATE | nr::TIMER_CREATE => {
                 // CLOCK_REALTIME_ALARM -> CLOCK_REALTIME (0),
@@ -2255,6 +2269,135 @@ unsafe fn mprotect_exec(a: &[usize; 6]) -> isize {
             return r;
         }
         sys!(nr::MPROTECT, addr, len, prot)
+    }
+}
+
+/// Whether this processor does VFP short vectors: it keeps the length in
+/// FPSCR then. 64-bit ones do not; nb-a32 does.
+#[cfg(target_arch = "arm")]
+fn has_short_vectors() -> bool {
+    static KNOWN: AtomicUsize = AtomicUsize::new(0);
+    let mut k = KNOWN.load(Ordering::Relaxed);
+    if k == 0 {
+        let got: u32;
+        // SAFETY: FPSCR gets its old value back.
+        unsafe {
+            core::arch::asm!("vmrs {old}, fpscr", "orr {new}, {old}, #0x30000",
+                 "vmsr fpscr, {new}", "vmrs {new}, fpscr", "vmsr fpscr, {old}",
+                 old = out(reg) _, new = out(reg) got, options(nomem, nostack));
+        }
+        k = if got & 0x3_0000 != 0 { 2 } else { 1 };
+        KNOWN.store(k, Ordering::Relaxed);
+    }
+    k == 2
+}
+
+/// Memory of `len` bytes that a branch from `lo..hi` reaches.
+#[cfg(target_arch = "arm")]
+fn map_near(lo: usize, hi: usize, len: usize) -> Option<usize> {
+    const MIB: usize = 1 << 20;
+    for i in 0..24 {
+        for at in [hi + i * MIB, lo.wrapping_sub(len + i * MIB)] {
+            // SAFETY: a fresh mapping that replaces nothing. A kernel before
+            // 4.17 takes the address for a hint only.
+            unsafe {
+                let r = mmap(
+                    at,
+                    len,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                    -1,
+                    0,
+                );
+                if r as usize == at {
+                    return Some(at);
+                }
+                if !is_err(r) {
+                    sys!(nr::MUNMAP, r as usize, len);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The guest mapped the file of `mmap`'s arguments `a` as code at `base`. If
+/// it is an app's library with VFP short vectors and this processor has none,
+/// each such instruction becomes a branch to one instruction per element
+/// (`vfpvec`). No thread can run the code yet.
+///
+/// # Safety
+/// `base` is what the kernel returned for `a`.
+#[cfg(target_arch = "arm")]
+unsafe fn short_vectors(base: usize, a: &[usize; 6]) {
+    use crate::vfpvec::{MAX_ELEMENTS, branch, find};
+    const PAGE: usize = 4096;
+    if has_short_vectors() {
+        return;
+    }
+    let mut buf = [0u8; nb_abi::PATH_MAX + 1];
+    let path = crate::fs::fd_path(a[4], &mut buf);
+    if !path.ends_with(b".so") || !path.windows(11).any(|w| w == b"/root/data/") {
+        return;
+    }
+    // Not beyond the file's end, where reading faults.
+    let size = crate::ashmem::size_of(a[4] as i32).max(0) as usize;
+    let len = a[1].min(size.saturating_sub(a[5] * PAGE)) & !3;
+    let code = base as *const u32;
+    // SAFETY: inside the new mapping, which is readable: the loader maps
+    // code so, and it is checked here.
+    let at = |i: usize| unsafe { code.add(i).read_volatile() };
+    if a[2] & PROT_READ == 0 || base & (PAGE - 1) != 0 {
+        return;
+    }
+    let mut words = 0;
+    find(len / 4, at, |_, v| words += v.elements() + 1);
+    if words == 0 {
+        return;
+    }
+    let bytes = (words * 4 + PAGE - 1) & !(PAGE - 1);
+    let Some(thunks) = map_near(base, base + ((a[1] + PAGE - 1) & !(PAGE - 1)), bytes) else {
+        return;
+    };
+    let mut next = thunks;
+    // The page made writable last; each goes back before the next.
+    let mut open = 0;
+    // SAFETY: writes to the new mapping's own pages (private: the file does
+    // not change) and to the fresh memory for the thunks, sized above.
+    unsafe {
+        find(len / 4, at, |i, v| {
+            let insn = base + i * 4;
+            let n = v.elements();
+            debug_assert!(n <= MAX_ELEMENTS);
+            let back = next + n * 4;
+            let (Some(go), Some(ret)) = (branch(insn, next), branch(back, insn + 4)) else {
+                return;
+            };
+            let page = insn & !(PAGE - 1);
+            if page != open {
+                if open != 0 {
+                    mprotect_exec(&[open, PAGE, a[2], 0, 0, 0]);
+                }
+                open = 0;
+                if is_err(sys!(nr::MPROTECT, page, PAGE, PROT_READ | PROT_WRITE)) {
+                    return;
+                }
+                open = page;
+            }
+            for k in 0..n {
+                (next as *mut u32).add(k).write(v.element(k));
+            }
+            (back as *mut u32).write(ret);
+            (insn as *mut u32).write_volatile(go);
+            next = back + 4;
+        });
+        if open != 0 {
+            mprotect_exec(&[open, PAGE, a[2], 0, 0, 0]);
+        }
+        sys!(nr::MPROTECT, thunks, bytes, PROT_READ | PROT_EXEC);
+        const CACHEFLUSH: u32 = 0xf_0002;
+        sys!(CACHEFLUSH, thunks, thunks + bytes, 0);
+        sys!(CACHEFLUSH, base, base + len, 0);
     }
 }
 

@@ -1232,7 +1232,7 @@ pub unsafe fn fstatat(dirfd: i32, p: *const u8, buf: *mut u8, flags: u32) -> R {
 }
 
 /// The host path the kernel gives for descriptor `fd`; empty if none.
-fn fd_path(fd: usize, host: &mut [u8; PATH_MAX + 1]) -> &[u8] {
+pub(crate) fn fd_path(fd: usize, host: &mut [u8; PATH_MAX + 1]) -> &[u8] {
     let mut d = [0u8; 20];
     let digits = fmt_dec(fd as u64, &mut d);
     let mut link = [0u8; 40];

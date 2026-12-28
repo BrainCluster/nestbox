@@ -197,7 +197,22 @@ onto a path adds a binding only if the supervisor's policy lists it;
 | `mmap`/`mmap2` (trapped cases) | range intersects the zone with `MAP_FIXED` → `-ENOMEM`. fd is a verified binder fd → SP5. Otherwise pass |
 | `munmap`, `mremap`, `madvise` (trapped case) | the start address is in the zone → `-ENOMEM` (`madvise` → 0, no effect) |
 | `mprotect` with `PROT_EXEC` | range intersects the zone → `-ENOMEM`. Pass; if the result is `-EACCES`, replace the range with an anonymous copy (read the bytes, `mmap` anonymous `MAP_FIXED` RW, write back, `mprotect` to the requested protection) and return 0 |
+| `mmap2` of a file with `PROT_EXEC`, arm32 | passed, then an app's library (`.so` under the guest's `/data`) is searched for VFP short vectors (`vfpvec.rs`, below) |
 | `brk` | emulated: an arena reserved lazily (`PROT_NONE`, 256 MiB on arm64, 64 MiB on arm32) and grown with `mprotect`; `brk(0)` returns `brk_cur`. Reset on exec |
+
+**VFP short vectors** (2026-12-28). ARMv6 code can give FPSCR a length; one
+VFP instruction then works on up to eight registers. Libraries of Android 2's
+time multiply matrices and copy memory that way (Unity 3 and FMOD, iPhone
+ports). 64-bit ARM processors keep the length at 0 and do the first element
+only: black screens, crashes, GL errors, but only in the processor's own
+32-bit mode, as nb-a32 does know short vectors. The shim looks for
+`orr rN, rN, #length` + `vmsr fpscr, rN` in the new mapping and, up to the
+next `vmsr fpscr`, replaces each instruction that would be a vector with a
+branch to one instruction per element and a branch back. That code goes into
+memory within a branch's reach of the library. Changed pages become
+anonymous (the `execmod` fallback above); the file stays as it is. Nothing is
+done where the processor keeps the length (nb-a32, old phones). Of 880 old
+games 19 have such code. Test: `nb.py guest cprog vfpvec --arm32`.
 
 ## 10. Signals (card H3; spike S2 showed a blocked `SIGSYS` is fatal)
 

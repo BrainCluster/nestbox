@@ -12,6 +12,7 @@ pub mod bpf;
 pub mod cpuinfo;
 pub mod elf;
 pub mod path;
+pub mod vfpvec;
 
 #[cfg(target_os = "android")]
 pub mod ashmem;
