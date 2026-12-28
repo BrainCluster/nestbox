@@ -474,6 +474,12 @@ open class VmService : Service() {
             else SensorBridge.available(this)
             list?.let { command += listOf("--sensors", it) }
         }
+        // The simulated GPS position (gps.md): the guest's GNSS HAL gets
+        // NMEA sentences for it. Off: no --gps, its pipe is never answered.
+        val location = Library.settings(dir)
+        if (location.gps == Library.Settings.GPS_SIMULATED) {
+            command += listOf("--gps", "${location.gpsLat},${location.gpsLng},${location.gpsAlt}")
+        }
         // 32-bit programs under nb-a32 (arm32-translation.md section 3.8).
         if (Vm.translate32(dir, canTranslate)) {
             Log.i(Vm.TAG, "guest $id: 32-bit code runs translated")

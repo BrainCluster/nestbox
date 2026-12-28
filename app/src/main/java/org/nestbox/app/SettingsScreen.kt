@@ -75,6 +75,10 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
     var battery by remember(c.id) { mutableStateOf(c.settings.battery) }
     var batteryLevel by remember(c.id) { mutableStateOf(c.settings.batteryLevel) }
     var batteryCharging by remember(c.id) { mutableStateOf(c.settings.batteryCharging) }
+    var gps by remember(c.id) { mutableStateOf(c.settings.gps) }
+    var gpsLat by remember(c.id) { mutableStateOf(c.settings.gpsLat) }
+    var gpsLng by remember(c.id) { mutableStateOf(c.settings.gpsLng) }
+    var gpsAlt by remember(c.id) { mutableStateOf(c.settings.gpsAlt) }
     var screen by remember(c.id) { mutableStateOf(c.screen) }
     val settings = Library.Settings(
         gpu = gpu, clipboard = clipboard, microphone = microphone, mixSound = mixSound, sensors = sensors,
@@ -83,6 +87,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
         translate32 = translate32,
         angle = angle,
         battery = battery, batteryLevel = batteryLevel, batteryCharging = batteryCharging,
+        gps = gps, gpsLat = gpsLat, gpsLng = gpsLng, gpsAlt = gpsAlt,
     )
     val changed = name.trim() != c.name || settings != c.settings || screen != c.screen
 
@@ -194,6 +199,20 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                     "The simulated battery is plugged in and charging.",
                     batteryCharging, "battery-charging",
                 ) { batteryCharging = it }
+            }
+
+            SectionHeading("Location")
+            Text(
+                "The position apps in the virtual phone get from GPS. Simulated reports the position below; " +
+                    "off gives no position. Takes effect at the virtual phone's next start.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GpsChoice(gps, { gps = it })
+            if (gps == Library.Settings.GPS_SIMULATED) {
+                CoordinateField(c.id, "Latitude", gpsLat, -90.0, 90.0, "gps-lat") { gpsLat = it }
+                CoordinateField(c.id, "Longitude", gpsLng, -180.0, 180.0, "gps-lng") { gpsLng = it }
+                CoordinateField(c.id, "Altitude (m)", gpsAlt, -1000.0, 20_000.0, "gps-alt") { gpsAlt = it }
             }
 
             SectionHeading("Apps")
@@ -339,4 +358,76 @@ private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
             }
         }
     }
+}
+
+/**
+ * The GPS mode as radio buttons, tagged `gps-simulated` and `gps-off`: a
+ * simulated position reported to the guest, or no position.
+ */
+@Composable
+private fun GpsChoice(selected: String, onSelect: (String) -> Unit) {
+    val options = listOf(
+        Library.Settings.GPS_SIMULATED to (
+            "Simulated GPS" to
+                "Apps in the virtual phone see the position set below as GPS fixes. This phone's location is not used."
+            ),
+        Library.Settings.GPS_OFF to ("No GPS" to "The virtual phone gets no position from GPS."),
+    )
+    Column {
+        for ((mode, labels) in options) {
+            val (title, detail) = labels
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = mode == selected, onClick = { onSelect(mode) })
+                    .testTag("gps-$mode"),
+            ) {
+                RadioButton(selected = mode == selected, onClick = { onSelect(mode) })
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A signed decimal number for the simulated GPS position: the text is kept
+ * while it is being typed, and only a finite number within [min]..[max]
+ * replaces the value; anything else keeps the last valid one.
+ *
+ * The text starts from [value] for each [key] (the virtual phone), not at
+ * every value change: typing a longitude between -1 and 0 goes through
+ * "-0", which parses as -0.0; formatting that again would drop the minus.
+ */
+@Composable
+private fun CoordinateField(key: Any, label: String, value: Double, min: Double, max: Double, tag: String, onChange: (Double) -> Unit) {
+    var text by remember(key) { mutableStateOf(formatCoordinate(value)) }
+    val parsed = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in min..max }
+    val bad = parsed == null
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { v ->
+                val filtered = v.filter { it.isDigit() || it == '.' || it == '-' || it == '+' }.take(12)
+                text = filtered
+                filtered.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in min..max }?.let(onChange)
+            },
+            label = { Text(label) },
+            singleLine = true,
+            isError = bad,
+            supportingText = if (bad) {
+                { Text("A number from $min to $max") }
+            } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth().testTag(tag),
+        )
+    }
+}
+
+/** A coordinate with up to six decimals and no needless trailing zeros. */
+private fun formatCoordinate(v: Double): String {
+    val s = String.format(java.util.Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
+    return if (s == "-0") "0" else s
 }

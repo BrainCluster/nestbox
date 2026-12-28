@@ -16,6 +16,7 @@ pub mod cpupin;
 pub mod devhub;
 #[cfg(target_os = "android")]
 pub mod gfpipe;
+pub mod gps;
 #[cfg(target_os = "android")]
 pub mod hostcli;
 pub mod inputenc;

@@ -5,11 +5,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -102,6 +105,12 @@ class SettingsTest {
         rule.onNodeWithText("Save").performClick()
         rule.onNodeWithTag("sensors-off").performScrollTo().performClick()
         rule.onNodeWithText("Save").performClick()
+        // Location: the GPS mode and its position fields.
+        rule.onNodeWithTag("gps-simulated").performScrollTo().performClick()
+        rule.onNodeWithTag("gps-lat").performScrollTo().performTextReplacement("-33.8688")
+        rule.onNodeWithTag("gps-lng").performScrollTo().performTextReplacement("-151.2093")
+        rule.onNodeWithTag("gps-alt").performScrollTo().performTextReplacement("58")
+        rule.onNodeWithText("Save").performScrollTo().performClick()
         rule.onNodeWithText("Export logs…").performScrollTo().performClick()
         assertEquals(
             listOf(
@@ -109,8 +118,25 @@ class SettingsTest {
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 720x1280@320",
                 "save Games ${Library.Settings(gpu = false, clipboard = false)} 1440x2560@560",
                 "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = Library.Settings.SENSORS_OFF)} 1440x2560@560",
+                "save Games ${Library.Settings(gpu = false, clipboard = false, sensors = Library.Settings.SENSORS_OFF, gps = "simulated", gpsLat = -33.8688, gpsLng = -151.2093, gpsAlt = 58.0)} 1440x2560@560",
                 "export",
             ),
+            calls,
+        )
+    }
+
+    @Test
+    fun gpsLongitudeBetweenZeroAndMinusOneCanBeTyped() {
+        // Typing -0.1278 goes through "-0", which parses as -0.0: the text
+        // must stay as typed, not be formatted to "0" (which drops the minus).
+        val c = Library.Container("work", "Work", "aosp", 1, settings = Library.Settings(gps = "simulated"))
+        rule.setContent { MaterialTheme { SettingsScreen(SettingsState(c, running = true), actions) } }
+        rule.onNodeWithTag("gps-lng").performScrollTo().performTextClearance()
+        for (ch in "-0.1278") rule.onNodeWithTag("gps-lng").performTextInput(ch.toString())
+        rule.onNodeWithTag("gps-lng").assertTextContains("-0.1278")
+        rule.onNodeWithText("Save").performScrollTo().performClick()
+        assertEquals(
+            listOf("save Work ${Library.Settings(gps = "simulated", gpsLng = -0.1278)} 720x1280@320"),
             calls,
         )
     }

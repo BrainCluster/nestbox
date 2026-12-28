@@ -172,4 +172,80 @@ class LibraryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun gpsDefaultsToOffAndSimulatedPositionIsSaved() {
+        val dir = Files.createTempDirectory("nb-lib-gps").toFile()
+        try {
+            // A container made before the setting existed: no position, as before.
+            val old = dir.resolve("old").apply { mkdir() }
+            old.resolve("container.json").writeText("""{"settings":{"gpu":true}}""")
+            val s0 = Library.settings(old)
+            assertEquals("off", s0.gps)
+            assertEquals(39.9042, s0.gpsLat, 1e-9)
+            assertEquals(116.4074, s0.gpsLng, 1e-9)
+            assertEquals(43.5, s0.gpsAlt, 1e-9)
+
+            val work = dir.resolve("work").apply { mkdir() }
+            Library.updateContainer(
+                work, "Work",
+                Library.Settings(gps = "simulated", gpsLat = -33.8688, gpsLng = -151.2093, gpsAlt = 58.0),
+                Library.Screen.DEFAULT,
+            )
+            val s = Library.settings(work)
+            assertEquals("simulated", s.gps)
+            assertEquals(-33.8688, s.gpsLat, 1e-9)
+            assertEquals(-151.2093, s.gpsLng, 1e-9)
+            assertEquals(58.0, s.gpsAlt, 1e-9)
+
+            // Changing another setting leaves the GPS position as it was.
+            val work2 = dir.resolve("work2").apply { mkdir() }
+            Library.updateContainer(work2, "Work 2", s.copy(gpu = false), Library.Screen.DEFAULT)
+            assertEquals("simulated", Library.settings(work2).gps)
+            assertEquals(-33.8688, Library.settings(work2).gpsLat, 1e-9)
+
+            val off = dir.resolve("off").apply { mkdir() }
+            Library.updateContainer(off, "Off", Library.Settings(gps = "off"), Library.Screen.DEFAULT)
+            assertEquals("off", Library.settings(off).gps)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun gpsModeAndCoordinatesAreValidated() {
+        val dir = Files.createTempDirectory("nb-lib-gps2").toFile()
+        try {
+            // Unknown modes read as off; true/false are not positions either.
+            for (bad in listOf("\"bogus\"", "true", "false", "1", "null")) {
+                dir.resolve("container.json").writeText("""{"settings":{"gps":$bad}}""")
+                assertEquals(bad, "off", Library.settings(dir).gps)
+            }
+            // Coordinates out of range or not numbers read as the defaults.
+            dir.resolve("container.json").writeText(
+                """{"settings":{"gps":"simulated","gpsLat":91,"gpsLng":-181,"gpsAlt":20001}}""",
+            )
+            val s = Library.settings(dir)
+            assertEquals("simulated", s.gps)
+            assertEquals(39.9042, s.gpsLat, 1e-9)
+            assertEquals(116.4074, s.gpsLng, 1e-9)
+            assertEquals(43.5, s.gpsAlt, 1e-9)
+            dir.resolve("container.json").writeText(
+                """{"settings":{"gps":"simulated","gpsLat":"north","gpsLng":true}}""",
+            )
+            assertEquals(39.9042, Library.settings(dir).gpsLat, 1e-9)
+            assertEquals(116.4074, Library.settings(dir).gpsLng, 1e-9)
+            // The extremes are kept.
+            dir.resolve("container.json").writeText(
+                """{"settings":{"gps":"simulated","gpsLat":-90,"gpsLng":180,"gpsAlt":-1000}}""",
+            )
+            val e = Library.settings(dir)
+            assertEquals(-90.0, e.gpsLat, 1e-9)
+            assertEquals(180.0, e.gpsLng, 1e-9)
+            assertEquals(-1000.0, e.gpsAlt, 1e-9)
+            assertEquals(listOf("simulated", "off"), Library.GPS_MODES)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
