@@ -18,6 +18,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import org.nestbox.app.adb.PairState
+import org.nestbox.app.adb.PairingService
+import org.nestbox.app.adb.ProcessLimit
 import kotlin.concurrent.thread
 
 /**
@@ -31,6 +36,8 @@ class ChecksActivity : ComponentActivity() {
     }
 
     private var state by mutableStateOf(ChecksState())
+    /** True while we are opening Settings ourselves, so onStop is not "leaving the flow". */
+    private var openingSettings = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -43,12 +50,33 @@ class ChecksActivity : ComponentActivity() {
                 }
             }
         }
+        lifecycleScope.launch {
+            ProcessLimit.state.collect { pair ->
+                state = state.copy(pair = pair)
+                if (pair is PairState.Done) {
+                    state = state.copy(message = "Done. The limit is lifted.")
+                    recheck()
+                }
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        openingSettings = false
         // Also after the battery dialog or Shizuku's own screen.
         recheck()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Leaving the phone check (not going to Wireless debugging) ends the pairing flow.
+        if (state.pairing && !openingSettings) stopPairing()
+    }
+
+    override fun onDestroy() {
+        if (state.pairing) stopPairing()
+        super.onDestroy()
     }
 
     private fun recheck() {
@@ -93,6 +121,38 @@ class ChecksActivity : ComponentActivity() {
             Toast.makeText(this@ChecksActivity, "Copied.", Toast.LENGTH_SHORT).show()
         }
 
+        override fun startPairing() {
+            if (ProcessLimit.state.value !is PairState.Working) ProcessLimit.reset()
+            state = state.copy(pairing = true, pair = ProcessLimit.state.value)
+            PairingService.start(this@ChecksActivity)
+        }
+
+        override fun openWirelessSettings() {
+            // Developer options, pointed at the Wireless debugging switch: these
+            // are the standard Settings extras for highlighting a row.
+            val key = "toggle_adb_wireless"
+            val wireless = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .putExtra(":settings:fragment_args_key", key)
+                .putExtra(":settings:show_fragment_args", android.os.Bundle().apply { putString(":settings:fragment_args_key", key) })
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            openingSettings = true
+            try {
+                startActivity(wireless)
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                } catch (_: Exception) {
+                    openingSettings = false
+                }
+            }
+        }
+
+        override fun submitPairingCode(code: String) {
+            ProcessLimit.start(this@ChecksActivity, code)
+        }
+
+        override fun cancelPairing() = stopPairing()
+
         @SuppressLint("BatteryLife") // The guest is a long-running service the user started.
         override fun requestBatteryExemption() {
             val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
@@ -109,6 +169,12 @@ class ChecksActivity : ComponentActivity() {
             DeviceProbe.markSeen(this@ChecksActivity)
             finish()
         }
+    }
+
+    private fun stopPairing() {
+        PairingService.stop(this)
+        ProcessLimit.reset()
+        state = state.copy(pairing = false, pair = PairState.Idle)
     }
 
     /** Off the main thread. What to tell the user. */

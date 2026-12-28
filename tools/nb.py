@@ -2595,14 +2595,18 @@ def gradle_pom(group: str, artifact: str, version: str) -> Path | None:
 def pom_licences(pom: Path) -> tuple[list[str], str]:
     """The licence names in a POM, following parents; and its packaging."""
     import xml.etree.ElementTree as ET
-    ns = {"m": "http://maven.apache.org/POM/4.0.0"}
     root_el = ET.parse(pom).getroot()
-    packaging = root_el.findtext("m:packaging", "jar", ns)
-    names = [l.findtext("m:name", "", ns).strip() for l in root_el.findall("m:licenses/m:license", ns)]
-    parent = root_el.find("m:parent", ns)
+    # BouncyCastle's POM has no XML namespace; drop namespaces so both kinds
+    # take the same paths.
+    for el in root_el.iter():
+        if isinstance(el.tag, str) and "}" in el.tag:
+            el.tag = el.tag.split("}", 1)[1]
+    packaging = root_el.findtext("packaging", "jar")
+    names = [l.findtext("name", "").strip() for l in root_el.findall("licenses/license")]
+    parent = root_el.find("parent")
     if not names and parent is not None:
-        pp = gradle_pom(parent.findtext("m:groupId", "", ns), parent.findtext("m:artifactId", "", ns),
-                        parent.findtext("m:version", "", ns))
+        pp = gradle_pom(parent.findtext("groupId", ""), parent.findtext("artifactId", ""),
+                        parent.findtext("version", ""))
         if pp:
             names = pom_licences(pp)[0]
     return names, packaging
@@ -2614,7 +2618,8 @@ def java_components() -> list[dict]:
     out = run([str(gradlew), "-q", ":app:dependencies", "--configuration", "releaseRuntimeClasspath"],
               cwd=ROOT, capture=True).stdout
     found = {}
-    for m in re.finditer(r"--- ([\w.\-]+):([\w.\-]+):([\w.\-]+)(?: -> ([\w.\-]+))?", out):
+    # A version can be a range ("[1.81,1.82) -> 1.81"), as bcutil's is.
+    for m in re.finditer(r"--- ([\w.\-]+):([\w.\-]+):([^\s(]+)(?: -> ([\w.\-]+))?", out):
         group, artifact, version = m.group(1), m.group(2), m.group(4) or m.group(3)
         found[(group, artifact)] = version
     comps = []
@@ -2742,12 +2747,30 @@ def cmd_licences(_args) -> int:
     for c in java:
         if "Apache" in c["licence"]:
             files = [apache]
+        elif "Bouncy Castle" in c["licence"]:
+            # MIT-style text from bouncycastle.org (bcprov/bcutil/bcpkix).
+            files = [extra / "BouncyCastle.LICENSE"]
         elif c["name"].startswith("dev.rikka.shizuku:"):
             # MIT: its own copyright notice, kept in the repository.
             files = [extra / "Shizuku-API.LICENSE"]
         else:
             die(f"no licence text for {c['name']} ({c['licence']}); add one under tools/licences/")
         components.append(c | {"texts": [add_text(f) for f in files]})
+    # Vendored from pinned source in third_party/: Gradle reports these as
+    # project modules, not as group:artifact dependencies.
+    components.append({
+        "name": "libadb-android (vendored)", "version": "3.1.1",
+        "licence": "GPL-3.0-or-later OR Apache-2.0",
+        "origin": "Java, ADB client for Wireless debugging (third_party/libadb)",
+        "texts": [add_text(ROOT / "third_party" / "libadb" / "COPYING"),
+                  add_text(ROOT / "third_party" / "libadb" / "LICENSES" / "Apache-2.0")],
+    })
+    components.append({
+        "name": "spake2-java (vendored)", "version": "2.2.1",
+        "licence": "LGPL-3.0",
+        "origin": "Java and C, SPAKE2 for Wireless debugging (third_party/spake2)",
+        "texts": [add_text(ROOT / "third_party" / "spake2" / "LICENSE")],
+    })
     (LICENCE_ASSETS / "index.json").write_text(json.dumps({"components": components}, indent=1) + "\n",
                                                encoding="utf-8")
     print(f"{len(components)} components, {len(texts)} licence texts -> {LICENCE_ASSETS}")

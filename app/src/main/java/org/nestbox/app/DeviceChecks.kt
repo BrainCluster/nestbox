@@ -155,7 +155,7 @@ object DeviceChecks {
             return Check(
                 Id.PHANTOM, State.UNKNOWN, title,
                 "Android stops an app's background processes beyond a limit (32 by default), " +
-                    "and a guest needs about 80. Reading the setting needs root or Shizuku.",
+                    "and a guest needs about 80. Reading the setting needs root, Shizuku or Wireless debugging.",
                 Fix.SHELL, commands,
             )
         }
@@ -169,7 +169,8 @@ object DeviceChecks {
             Check(
                 Id.PHANTOM, State.FAIL, title,
                 "Limit: $limit${if (p.limit == null) " (Android's default)" else ""}. " +
-                    "A guest needs about 80 processes, so Android would stop it.",
+                    "A guest needs about 80 processes, so Android would stop it. " +
+                    "Use Wireless debugging below to turn it off with no computer.",
                 Fix.SHELL, commands,
             )
         }

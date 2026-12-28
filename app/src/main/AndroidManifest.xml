@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Wireless debugging pairing with this phone's own adbd (phone check). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- The guest's microphone (audio.md): only when the user turns it on
          for a virtual phone and allows it, and only while a guest app records. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -136,6 +138,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a contained Android system that the user started" />
+        </service>
+        <service
+            android:name=".adb.PairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Waits for the user to type this phone's wireless debugging pairing code" />
         </service>
     </application>
 
