@@ -88,6 +88,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var surface: SurfaceView
     private var link: GuestLink? = null
     private var sensors: SensorBridge? = null
+    private var vsync: HostVsync? = null
     private val encoder = InputEncoder()
     private var presenter: SoftwarePresenter? = null
     private var gpuAttached = false
@@ -392,6 +393,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             startHudSampling()
             // Readings only while the guest is shown (sensors.md).
             sensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
+            vsync = HostVsync.of(this, id)?.also { it.start() }
             rotation = 0
             requested = -1
             // Held at the guest's orientation from the start: turning the
@@ -430,6 +432,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         link = null
         sensors?.close()
         sensors = null
+        vsync?.stop()
+        vsync = null
         shown = null
         super.onStop()
     }

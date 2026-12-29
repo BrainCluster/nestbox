@@ -211,16 +211,37 @@ open.
   on 2026-12-28 (4.4, an animation at 60 frames a second, `dumpsys
   SurfaceFlinger --latency` of the guest's surface): the phone's "60 Hz" mode
   runs at 60.57 Hz (16.51 ms), and 1.4 frames a second stay on the screen for
-  two or more periods; the difference in rate alone accounts for 0.6. What it takes:
-  the guest's vsync source needs the phone's period **and** phase. The period
-  alone could leave a guest at the edge of the phone's deadline for good,
-  where today it drifts past it. The source is surfaceflinger's own thread up
-  to 7.1 (`VSyncThread` in `HWComposer.cpp`) and the ranchu composer later, so
-  it is a change to every ROM, with the host's times (`Choreographer`) shared
-  through a file in the container.
+  two or more periods; the difference in rate alone accounts for 0.6. ROMs of
+  Android 4.4 to 7.1 built from 2026-12-29 can follow the phone (section
+  8.1); from Android 9 the ticks come from the emulator's composer, which is
+  not changed yet.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
+
+### 8.1 The phone's frame times (Android 4.4, 5.1, 7.1)
+
+While a guest is shown, `HostVsync` in the app writes the display's timing
+twice a second to `root/dev/nbvsync`, 24 bytes, little-endian:
+
+| Offset | Type | What |
+|---|---|---|
+| 0 | u32 | `NBVS` |
+| 4 | u32 | sequence number, odd while it is being written |
+| 8 | s64 | the time of one of the phone's frames (`CLOCK_MONOTONIC`, ns) |
+| 16 | s64 | the guest's period in ns: a whole number of the phone's periods |
+
+The period is measured between frames half a second apart, because a display
+does not run at exactly the rate it names. The guest's screen has 60 Hz: at
+120 Hz its period is two of the phone's, and where no whole number comes
+within 5% (90, 144 Hz) nothing is written.
+
+The ROM's `VSyncThread` (`guest/patches/frameworks_native/vsync.py`) puts its
+ticks on time + n * period. It keeps its own 60 Hz without the file, or when
+the file is more than 5 s old. `TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK` makes
+surfaceflinger listen to the ticks for as long as frames are shown. Without
+it, surfaceflinger stops listening once it knows the rate, and has no fences
+to notice a drift with.
 
 ## 9. GPU rendering
 
