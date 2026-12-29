@@ -407,7 +407,7 @@
     <string name="setup_pairing_title">Background process limit</string>
     <string name="setup_pairing_body">One virtual phone runs more than 32 background processes, so Android would stop it. Nestbox turns this limit off through the phone\'s own Wireless debugging, with no computer.</string>
     <string name="setup_step_wifi">Connect to Wi-Fi.</string>
-    <string name="setup_step_pair">In Wireless debugging, turn it on and tap "Pair device with pairing code".</string>
+    <string name="setup_step_pair">In Wireless debugging, turn it on and tap \"Pair device with pairing code\".</string>
     <string name="setup_step_code">Type the 6-digit code in the Nestbox notification, or here in split screen.</string>
     <string name="setup_waiting">Waiting for the pairing screen…</string>
     <string name="setup_pairing_found">Found the pairing screen · port %1$d</string>
@@ -431,6 +431,6 @@
     <string name="pair_no_endpoint">Open Wireless debugging › Pair device with pairing code first.</string>
     <string name="pair_refused">Pairing was refused. Check the code and try again.</string>
     <string name="pair_connect_failed">Could not connect. Keep Wireless debugging on and try again.</string>
-    <string name="pair_blocked">The phone refused the change. On HyperOS, turn on "USB debugging (Security settings)" in Developer options, then try again.</string>
+    <string name="pair_blocked">The phone refused the change. On HyperOS, turn on \"USB debugging (Security settings)\" in Developer options, then try again.</string>
     <string name="pair_not_changed">The setting did not change: %1$s</string>
 </resources>
