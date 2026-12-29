@@ -42,15 +42,21 @@ object AppLanguageStore {
     }
 
     /** [context] with its resources in [language]; Follow system leaves it as the phone made it. */
-    internal fun localizedContext(context: Context, language: AppLanguage): Context {
+    internal fun localizedContext(context: Context, language: AppLanguage): Context =
+        overrides(language)?.let { context.createConfigurationContext(it) } ?: context
+
+    /**
+     * Only the locale: a value set here no longer follows the phone, so a
+     * copy of the whole configuration would keep the rotation, dark mode and
+     * text size of the moment the context was made. Null: Follow system.
+     */
+    internal fun overrides(language: AppLanguage): Configuration? {
         val locale = when (language) {
-            AppLanguage.System -> return context
+            AppLanguage.System -> return null
             AppLanguage.Chinese -> Locale.SIMPLIFIED_CHINESE
             AppLanguage.English -> Locale.ENGLISH
         }
-        val configuration = Configuration(context.resources.configuration)
-        configuration.setLocale(locale)
-        return context.createConfigurationContext(configuration)
+        return Configuration().apply { setLocale(locale) }
     }
 
     private fun fromPreference(context: Context): AppLanguage {
