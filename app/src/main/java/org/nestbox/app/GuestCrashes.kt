@@ -171,30 +171,31 @@ object GuestCrashes {
     }
 
     /** The two lines a toast may show (Android 12 and newer cut the rest). */
-    fun toastText(kind: Kind, label: String, api: Int): String {
-        val v = Library.androidVersion(api) ?: "this one"
+    fun toastText(kind: Kind, label: String, api: Int): UiText {
+        val v = Library.androidVersion(api)
         return when (kind) {
-            Kind.NEWER_ANDROID -> "$label closed: it needs a newer Android than $v. Not a Nestbox bug."
-            Kind.REMOVED_FROM_ANDROID -> "$label closed: it needs an older Android than $v. Not a Nestbox bug."
-            Kind.GOOGLE_SERVICES -> "$label closed: it needs Google Play services, which virtual phones do not have."
+            Kind.NEWER_ANDROID ->
+                if (v != null) UiText(R.string.crash_toast_newer, listOf(label, v))
+                else UiText(R.string.crash_toast_newer_unknown, listOf(label))
+            Kind.REMOVED_FROM_ANDROID ->
+                if (v != null) UiText(R.string.crash_toast_older, listOf(label, v))
+                else UiText(R.string.crash_toast_older_unknown, listOf(label))
+            Kind.GOOGLE_SERVICES -> UiText(R.string.crash_toast_google, listOf(label))
         }
     }
 
     /** The notification's text: what was missing, and where the app would run. */
-    fun details(kind: Kind, label: String, api: Int, missing: String?, hint: String?): String {
+    fun details(kind: Kind, label: String, api: Int, missing: String?): UiText {
         val system = ApkCheck.systemName(api)
-        val what = when (kind) {
+        return when (kind) {
             Kind.NEWER_ANDROID ->
-                "$label uses " + (missing?.let { "$it, a part of Android that $system does not have" }
-                    ?: "parts of Android that $system does not have") +
-                    ", although the app says it runs there."
+                if (missing != null) UiText(R.string.crash_detail_newer_missing, listOf(label, missing, system))
+                else UiText(R.string.crash_detail_newer_parts, listOf(label, system))
             Kind.REMOVED_FROM_ANDROID ->
-                "$label uses " + (missing?.let { "$it, which" } ?: "parts of Android that") +
-                    " newer versions no longer include. $system is too new for it."
-            Kind.GOOGLE_SERVICES ->
-                "$label needs Google Play services. Nestbox's systems come without Google apps."
+                if (missing != null) UiText(R.string.crash_detail_removed_missing, listOf(label, missing, system))
+                else UiText(R.string.crash_detail_removed_parts, listOf(label, system))
+            Kind.GOOGLE_SERVICES -> UiText(R.string.crash_detail_google, listOf(label))
         }
-        return what + " This is a problem in the app, not in Nestbox." + (hint?.let { "\n\n$it" } ?: "")
     }
 
     // ---- The watcher, in VmService's process.
@@ -263,10 +264,12 @@ object GuestCrashes {
         }
         Log.i(Vm.TAG, "guest app ${c.process} closed: ${c.kind} ${c.missing ?: ""}")
         val toast = toastText(c.kind, label, api)
-        val text = details(c.kind, label, api, c.missing, hint)
+        val detail = details(c.kind, label, api, c.missing)
+        val toastText = context.getString(toast)
+        val text = context.getString(detail) + (hint?.let { "\n\n$it" } ?: "")
         Handler(Looper.getMainLooper()).post {
-            Toast.makeText(context, toast, Toast.LENGTH_LONG).show()
-            notify(context, containerId, c.packageName, "$label closed", text)
+            Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+            notify(context, containerId, c.packageName, context.getString(R.string.crash_title, label), text)
         }
     }
 

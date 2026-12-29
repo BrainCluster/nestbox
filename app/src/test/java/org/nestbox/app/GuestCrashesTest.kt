@@ -107,12 +107,12 @@ class GuestCrashesTest {
     @Test
     fun texts() {
         assertEquals(
-            "Glow Hockey closed: it needs a newer Android than 4.4. Not a Nestbox bug.",
+            UiText(R.string.crash_toast_newer, listOf("Glow Hockey", "4.4")),
             GuestCrashes.toastText(GuestCrashes.Kind.NEWER_ANDROID, "Glow Hockey", 19),
         )
-        val d = GuestCrashes.details(GuestCrashes.Kind.NEWER_ANDROID, "Glow Hockey", 19, "android.view.PixelCopy", "Your virtual phone \"Nougat\" can run it.")
-        assertTrue(d, d.startsWith("Glow Hockey uses android.view.PixelCopy, a part of Android that Android 4.4 (API 19) does not have"))
-        assertTrue(d, d.endsWith("not in Nestbox.\n\nYour virtual phone \"Nougat\" can run it."))
+        val d = GuestCrashes.details(GuestCrashes.Kind.NEWER_ANDROID, "Glow Hockey", 19, "android.view.PixelCopy")
+        assertEquals(R.string.crash_detail_newer_missing, d.id)
+        assertEquals(listOf("Glow Hockey", "android.view.PixelCopy", "Android 4.4 (API 19)"), d.args)
     }
 
     @Test

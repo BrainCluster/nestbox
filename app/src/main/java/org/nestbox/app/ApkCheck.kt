@@ -1,5 +1,6 @@
 package org.nestbox.app
 
+import androidx.annotation.StringRes
 import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipFile
@@ -11,6 +12,8 @@ import java.util.zip.ZipFile
  * facts, so the unit tests need neither an APK nor a guest.
  */
 object ApkCheck {
+    private fun msg(@StringRes id: Int, vararg args: Any): UiText = UiText(id, args.toList())
+
     /** What the phone learned about the APK. */
     data class App(
         val label: String,
@@ -71,13 +74,11 @@ object ApkCheck {
     }
 
     /** Why a file that the phone's parser refused is no app. */
-    fun notAnApp(a: Archive): String = when {
-        !a.isZip -> "This file is not an Android app (APK)."
-        !a.hasManifest && a.innerApks > 0 ->
-            "This is an app bundle (APKS, XAPK or APKM): the app is split over several APK files. " +
-                "Nestbox installs single APK files only. Look for a single-APK (\"universal\") download of the app."
-        !a.hasManifest -> "This file is not an Android app (APK): it has no app manifest."
-        else -> "The APK is damaged or incomplete, so it cannot be read. Download it again."
+    fun notAnApp(a: Archive): UiText = when {
+        !a.isZip -> msg(R.string.apk_not_app)
+        !a.hasManifest && a.innerApks > 0 -> msg(R.string.apk_app_bundle)
+        !a.hasManifest -> msg(R.string.apk_no_manifest)
+        else -> msg(R.string.apk_damaged)
     }
 
     // ---- The system's facts.
@@ -130,33 +131,30 @@ object ApkCheck {
     // ---- The checks.
 
     /** Why [app] cannot go into [sys] (without the hint); null: nothing the phone can see. */
-    fun problem(app: App, sys: System): String? {
+    fun problem(app: App, sys: System): UiText? {
         val here = systemName(sys.api)
         val inBrackets = shortName(sys.api)
         if (sys.api > 0 && app.minSdk > sys.api) {
-            return "${app.label} needs ${systemName(app.minSdk)} or newer. This virtual phone runs $here."
+            return msg(R.string.apk_needs_android, app.label, systemName(app.minSdk), here)
         }
         if (app.nativeAbis.isNotEmpty() && sys.abis.isNotEmpty() && app.nativeAbis.none { it in sys.abis }) {
             val arm = app.nativeAbis - X86
             return when {
-                arm.isEmpty() ->
-                    "${app.label} has code only for ${abiNames(app.nativeAbis)} processors. " +
-                        "Virtual phones run ARM code, so it cannot work in any of them."
-                arm.all { it == Library.ARM64 } ->
-                    "${app.label} has 64-bit code only, and this virtual phone ($inBrackets) runs 32-bit apps only."
+                arm.isEmpty() -> msg(R.string.apk_no_arm_code, app.label, abiNames(app.nativeAbis))
+                arm.all { it == Library.ARM64 } -> msg(R.string.apk_only_64bit, app.label, inBrackets)
                 arm.none { it == Library.ARM64 } && sys.abis.all { it == Library.ARM64 } ->
-                    "${app.label} has 32-bit code only, and this virtual phone ($inBrackets) runs 64-bit apps only."
-                else ->
-                    "${app.label} has code only for ${abiNames(app.nativeAbis)}, which this virtual phone ($inBrackets) cannot run."
+                    msg(R.string.apk_only_32bit, app.label, inBrackets)
+                else -> msg(R.string.apk_wrong_abi, app.label, abiNames(app.nativeAbis), inBrackets)
             }
         }
         if (!app.v1Signed && sys.api in 1..23) {
-            return "${app.label} is signed only with the newer APK signature scheme, which Android before 7.0 " +
-                "cannot check. This virtual phone runs $here."
+            return msg(R.string.apk_v2_only, app.label, here)
         }
         if (sys.api >= FIRST_ENFORCING_API && sys.minTargetSdk > 0 && app.targetSdk in 1 until sys.minTargetSdk) {
-            return "${app.label} was made for ${systemName(app.targetSdk)}, too old for $here, which installs " +
-                "apps made for ${systemName(sys.minTargetSdk)} or newer only."
+            return msg(
+                R.string.apk_old_target,
+                app.label, systemName(app.targetSdk), here, systemName(sys.minTargetSdk),
+            )
         }
         return null
     }
@@ -214,13 +212,13 @@ object ApkCheck {
         phones: List<Pair<String, System>>,
         roms: List<System>,
         catalog: List<System>,
-    ): String? {
+    ): UiText? {
         phones.filter { fits(app, it.second) }.map { "\"${it.first}\"" }.takeIf { it.isNotEmpty() }?.let {
-            return if (it.size == 1) "Your virtual phone ${it[0]} can run it."
-            else "Your virtual phones ${orList(it.take(4))} can run it."
+            return if (it.size == 1) msg(R.string.apk_hint_phone, it[0])
+            else msg(R.string.apk_hint_phones, orList(it.take(4)))
         }
-        versions(app, roms)?.let { return "Make a virtual phone with $it to run it." }
-        versions(app, catalog)?.let { return "Get $it on the Systems tab and make a virtual phone with it." }
+        versions(app, roms)?.let { return msg(R.string.apk_hint_make_phone, it) }
+        versions(app, catalog)?.let { return msg(R.string.apk_hint_get_system, it) }
         return null
     }
 
@@ -239,94 +237,98 @@ object ApkCheck {
      * The reason the guest's `pm install` gives in [output], in words where
      * we know it. [app] and [sys] add the versions where they help.
      */
-    fun pmFailure(output: String, app: App?, sys: System?): String {
+    fun pmFailure(output: String, app: App?, sys: System?): UiText {
         val text = output.trim()
         val m = Regex("""Failure \[([A-Z_]+)(?::\s*([^\]]*))?]""").find(text)
         val code = m?.groupValues?.get(1)
         val detail = m?.groupValues?.get(2)?.trim().orEmpty()
-        val name = app?.label ?: "The app"
+        val name: Any = app?.label ?: UiText(R.string.apk_the_app)
         val here = sys?.takeIf { it.api > 0 }?.let { systemName(it.api) }
         val inBrackets = sys?.takeIf { it.api > 0 }?.let { shortName(it.api) }
         if (code == null) {
             return when {
-                text.isEmpty() -> "The virtual phone did not answer. Wait until it has fully started, then try again."
-                "timed out" in text ->
-                    "The virtual phone took too long to install the app. It may be busy: try again, or restart it."
+                text.isEmpty() -> msg(R.string.apk_pm_no_answer)
+                "timed out" in text -> msg(R.string.apk_pm_too_long)
                 "Could not access the Package Manager" in text || "Can't find service: package" in text ||
-                    "Is the system running" in text ->
-                    "The virtual phone is still starting. Wait until its home screen shows, then try again."
-                else -> "The virtual phone refused it: " + text.lines().last().take(300)
+                    "Is the system running" in text -> msg(R.string.apk_pm_still_starting)
+                else -> msg(R.string.apk_pm_refused, text.lines().last().take(300))
             }
         }
         return when (code) {
             "INSTALL_FAILED_OLDER_SDK" -> {
                 val needs = app?.minSdk?.takeIf { it > 0 }
                     ?: Regex("""#(\d+)""").find(detail)?.groupValues?.get(1)?.toIntOrNull()
-                if (needs != null) "$name needs ${systemName(needs)} or newer" + (here?.let { ". This virtual phone runs $it." } ?: ".")
-                else "$name needs a newer Android than this virtual phone has."
+                when {
+                    needs == null -> msg(R.string.apk_pm_needs_newer, name)
+                    here != null -> msg(R.string.apk_needs_android, name, systemName(needs), here)
+                    else -> msg(R.string.apk_pm_needs_android_no_here, name, systemName(needs))
+                }
             }
-            "INSTALL_FAILED_NEWER_SDK" -> "$name is made for an older Android" + (here?.let { " than $it" } ?: "") + " and refuses to install on it."
+            "INSTALL_FAILED_NEWER_SDK" ->
+                if (here != null) msg(R.string.apk_pm_older_android_here, name, here)
+                else msg(R.string.apk_pm_older_android, name)
             "INSTALL_FAILED_DEPRECATED_SDK_VERSION" ->
-                "$name was made for an Android version too old for this virtual phone" + (inBrackets?.let { " ($it)" } ?: "") + ". Try an older system."
+                if (inBrackets != null) msg(R.string.apk_pm_deprecated_here, name, inBrackets)
+                else msg(R.string.apk_pm_deprecated, name)
             "INSTALL_FAILED_NO_MATCHING_ABIS", "INSTALL_FAILED_CPU_ABI_INCOMPATIBLE" ->
-                "$name has no code for this virtual phone's processor" + (inBrackets?.let { " ($it)" } ?: "") + "."
+                if (inBrackets != null) msg(R.string.apk_pm_no_abi_here, name, inBrackets)
+                else msg(R.string.apk_pm_no_abi, name)
             "INSTALL_FAILED_INSUFFICIENT_STORAGE", "INSTALL_FAILED_MEDIA_UNAVAILABLE" ->
-                "Not enough free storage. Virtual phones keep their apps in your phone's storage: free some space and try again."
+                msg(R.string.apk_pm_no_storage)
             "INSTALL_PARSE_FAILED_NO_CERTIFICATES" ->
                 if (app?.v1Signed == false && sys != null && sys.api in 1..23)
-                    "$name is signed only with the newer APK signature scheme, which Android before 7.0 cannot check."
-                else "$name is not signed, or its signature cannot be read. Android installs signed apps only."
+                    msg(R.string.apk_pm_v2_only, name)
+                else msg(R.string.apk_pm_unsigned, name)
             "INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES", "INSTALL_PARSE_FAILED_CERTIFICATE_ENCODING" ->
-                "The signature of $name does not match its contents: the APK was changed after signing, or is damaged."
+                msg(R.string.apk_pm_bad_signature, name)
             "INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_ALREADY_EXISTS", "INSTALL_FAILED_DUPLICATE_PACKAGE" ->
-                "Another version of $name, signed by someone else, is installed in this virtual phone. " +
-                    "Uninstall that one there first."
+                msg(R.string.apk_pm_other_version, name)
             "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE" ->
-                "$name wants to share its data with a built-in app of this virtual phone, but is signed differently. " +
-                    "Built-in apps can only be replaced by their makers."
+                msg(R.string.apk_pm_shared_user, name)
             "INSTALL_FAILED_VERSION_DOWNGRADE" ->
-                "A newer version of $name is installed in this virtual phone. Uninstall it there first."
+                msg(R.string.apk_pm_newer_installed, name)
             "INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE" ->
-                "This older version of $name cannot replace the one installed. Uninstall it in the virtual phone first."
+                msg(R.string.apk_pm_older_installed, name)
             "INSTALL_FAILED_CONFLICTING_PROVIDER", "INSTALL_FAILED_DUPLICATE_PERMISSION" ->
-                "Another app in this virtual phone already uses names $name needs (often another build of the same app). " +
-                    "Uninstall that app there first." + (detail.takeIf { it.isNotEmpty() }?.let { "\n\nDetails: $it" } ?: "")
+                if (detail.isNotEmpty()) msg(R.string.apk_pm_conflict_details, name, detail)
+                else msg(R.string.apk_pm_conflict, name)
             "INSTALL_FAILED_MISSING_SHARED_LIBRARY" -> {
                 val lib = Regex("""shared library:?\s+([\w.]+)""").find(detail)?.groupValues?.get(1)
                 when {
-                    lib != null && lib.startsWith("com.google") ->
-                        "$name needs a Google library ($lib), and Nestbox's systems come without Google apps."
-                    lib != null -> "$name needs the library $lib, which this virtual phone's system does not have."
-                    else -> "$name needs a library this virtual phone's system does not have, often a Google one."
+                    lib != null && lib.startsWith("com.google") -> msg(R.string.apk_pm_google_library, name, lib)
+                    lib != null -> msg(R.string.apk_pm_missing_library, name, lib)
+                    else -> msg(R.string.apk_pm_missing_library_any, name)
                 }
             }
             "INSTALL_FAILED_MISSING_FEATURE" ->
-                "$name needs a feature this virtual phone does not have" +
-                    (Regex("""feature:?\s+([\w.]+)""").find(detail)?.groupValues?.get(1)?.let { " ($it)" } ?: "") + "."
+                Regex("""feature:?\s+([\w.]+)""").find(detail)?.groupValues?.get(1)?.let {
+                    msg(R.string.apk_pm_missing_feature_here, name, it)
+                } ?: msg(R.string.apk_pm_missing_feature, name)
             "INSTALL_FAILED_MISSING_SPLIT" ->
-                "This APK is only part of $name: the rest is in other APK files (an app bundle). " +
-                    "Look for a single-APK (\"universal\") download of the app."
+                msg(R.string.apk_pm_missing_split, name)
             "INSTALL_FAILED_TEST_ONLY" ->
-                "$name is a test build that this virtual phone's system refuses."
+                msg(R.string.apk_pm_test_only, name)
             "INSTALL_FAILED_INVALID_APK", "INSTALL_PARSE_FAILED_NOT_APK", "INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION",
             "INSTALL_PARSE_FAILED_BAD_MANIFEST", "INSTALL_PARSE_FAILED_MANIFEST_MALFORMED",
             "INSTALL_PARSE_FAILED_MANIFEST_EMPTY", "INSTALL_PARSE_FAILED_BAD_PACKAGE_NAME",
             "INSTALL_PARSE_FAILED_BAD_SHARED_USER_ID", "INSTALL_FAILED_BAD_DEX_METADATA", "INSTALL_FAILED_INVALID_URI" ->
-                "This virtual phone's system cannot read $name" + (inBrackets?.let { " ($it)" } ?: "") +
-                    ". It was probably made for a newer Android, or the APK is damaged."
+                if (inBrackets != null) msg(R.string.apk_pm_cannot_read_here, name, inBrackets)
+                else msg(R.string.apk_pm_cannot_read, name)
             "INSTALL_FAILED_DEXOPT" ->
-                "This virtual phone could not prepare the code of $name. It may use a code format newer than " +
-                    (here ?: "its Android") + " understands."
+                if (here != null) msg(R.string.apk_pm_dexopt_here, name, here)
+                else msg(R.string.apk_pm_dexopt, name)
             "INSTALL_FAILED_VERIFICATION_FAILURE", "INSTALL_FAILED_VERIFICATION_TIMEOUT" ->
-                "The virtual phone's app checker refused $name."
-            "INSTALL_FAILED_USER_RESTRICTED" -> "Installing apps is turned off in this virtual phone's settings."
+                msg(R.string.apk_pm_app_checker, name)
+            "INSTALL_FAILED_USER_RESTRICTED" -> msg(R.string.apk_pm_user_restricted)
             "INSTALL_FAILED_UID_CHANGED" ->
-                "Data of an earlier $name is left in the virtual phone and is in the way. Uninstall it there, then try again."
+                msg(R.string.apk_pm_uid_changed, name)
             "INSTALL_FAILED_CONTAINER_ERROR", "INSTALL_FAILED_INVALID_INSTALL_LOCATION" ->
-                "$name asks to be installed on an SD card, which this virtual phone does not have."
+                msg(R.string.apk_pm_sd_card, name)
             "INSTALL_FAILED_ABORTED", "INSTALL_FAILED_INTERNAL_ERROR" ->
-                "The virtual phone failed while installing $name ($code). Try again; restarting the virtual phone may help."
-            else -> "The virtual phone refused it: $code" + (detail.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
+                msg(R.string.apk_pm_failed, name, code)
+            else ->
+                if (detail.isNotEmpty()) msg(R.string.apk_pm_refused_detail, code, detail)
+                else msg(R.string.apk_pm_refused, code)
         }
     }
 }
