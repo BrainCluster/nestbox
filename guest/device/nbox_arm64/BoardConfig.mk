@@ -43,3 +43,8 @@ TARGET_USERIMAGES_SPARSE_EXT_DISABLED := true
 # guest permissive (androidboot.selinux=permissive, a fake selinuxfs), but
 # init still loads a policy.
 BOARD_SEPOLICY_DIRS += build/target/board/generic/sepolicy
+
+# The guest has no sync fences: SurfaceFlinger keeps following its vsync
+# ticks while frames are shown, which come from the phone's display
+# (guest/patches/frameworks_native/vsync.py).
+TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK := true

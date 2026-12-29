@@ -145,6 +145,7 @@ patches() {
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.c
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     device_id
+    host_vsync
     # eglSwapBuffers after the window is gone.
     git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp \
         system/GLESv1_enc/GLEncoder.cpp system/GLESv2_enc/GL2Encoder.cpp
@@ -345,6 +346,7 @@ patches4() {
     git -C "$AOSP/frameworks/base" checkout -q -- core/jni/com_google_android_gles_jni_GLImpl.cpp
     python3.8 "$HERE/patches/frameworks_base/indirect44.py" "$AOSP/frameworks/base"
     device_id
+    host_vsync
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/shared/OpenglCodecCommon/GLClientState.cpp \
         opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp
     python3.8 "$HERE/patches/device_goldfish/arrays44.py" "$AOSP/device/generic/goldfish"
@@ -378,6 +380,12 @@ avc_decoder() {
     git -C "$lib" checkout -q -- .
     git -C "$AOSP/frameworks/av" checkout -q -- media/libstagefright/omx
     python3.8 "$HERE/patches/frameworks_av/avcdec.py" "$AOSP" "$1"
+}
+
+# SurfaceFlinger's ticks from the phone's display (4.4, 5.1, 7.1).
+host_vsync() {
+    git -C "$AOSP/frameworks/native" checkout -q -- 'services/surfaceflinger/DisplayHardware/HWComposer*.cpp'
+    python3.8 "$HERE/patches/frameworks_native/vsync.py" "$AOSP/frameworks/native"
 }
 
 # A device number for apps, without a phone.
@@ -416,6 +424,7 @@ patches5() {
     git -C "$AOSP/system/core" checkout -q -- include/private/android_filesystem_config.h
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     device_id
+    host_vsync
     # eglSwapBuffers after the window is gone.
     git -C "$AOSP/device/generic/goldfish" checkout -q -- opengl/system/egl/egl.cpp \
         opengl/system/GLESv1_enc/GLEncoder.cpp opengl/system/GLESv2_enc/GL2Encoder.cpp

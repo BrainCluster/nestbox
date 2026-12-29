@@ -33,5 +33,6 @@ PRODUCT_NAME := nbox13_arm64
 PRODUCT_DEVICE := nbox13_arm64
 PRODUCT_BRAND := Nestbox
 PRODUCT_MANUFACTURER := Nestbox
-PRODUCT_MODEL := Nestbox virtual phone
+# Old native games copy the model into 20 bytes, some without a check: keep it short.
+PRODUCT_MODEL := Nestbox phone
 PRODUCT_BROKEN_VERIFY_USES_LIBRARIES := true

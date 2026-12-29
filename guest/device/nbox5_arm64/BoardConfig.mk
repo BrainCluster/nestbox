@@ -12,3 +12,8 @@ BOARD_SYSTEMIMAGE_PARTITION_SIZE := 1610612736
 # copies yet), and Nestbox boots every ROM as ranchu: the board platform
 # is the name libhardware tries after ro.hardware and ro.product.board.
 TARGET_BOARD_PLATFORM := goldfish
+
+# The guest has no sync fences: SurfaceFlinger keeps following its vsync
+# ticks while frames are shown, which come from the phone's display
+# (guest/patches/frameworks_native/vsync.py).
+TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK := true

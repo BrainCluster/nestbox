@@ -76,4 +76,5 @@ PRODUCT_NAME := nbox4_arm
 PRODUCT_DEVICE := nbox4_arm
 PRODUCT_BRAND := Nestbox
 PRODUCT_MANUFACTURER := Nestbox
-PRODUCT_MODEL := Nestbox virtual phone
+# Old native games copy the model into 20 bytes, some without a check: keep it short.
+PRODUCT_MODEL := Nestbox phone
