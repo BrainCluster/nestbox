@@ -1,5 +1,7 @@
 package org.nestbox.app
 
+import androidx.annotation.StringRes
+
 /**
  * Card K6: what the phone must offer for a guest to run, and how to fix
  * what it lacks. Pure logic, unit-tested on the build machine; the facts
@@ -22,8 +24,10 @@ object DeviceChecks {
     data class Check(
         val id: Id,
         val state: State,
-        val title: String,
-        val detail: String,
+        @StringRes val titleRes: Int,
+        @StringRes val detailRes: Int,
+        /** Arguments for [detailRes]. */
+        val detailArgs: List<Any> = emptyList(),
         val fix: Fix? = null,
         /** For [Fix.SHELL]: what to run, also shown for `adb shell`. */
         val commands: List<String> = emptyList(),
@@ -99,17 +103,21 @@ object DeviceChecks {
         return Check(
             Id.ABI,
             if (ok) State.PASS else State.FAIL,
-            "64-bit ARM processor",
+            R.string.check_abi_title,
             if (ok && f.abis.any { it != HOST_ABI }) {
-                "Supported: ${f.abis.joinToString(", ")}."
+                R.string.check_abi_supported_mixed
             } else if (ok) {
                 // 64-bit only (POCO F6, Pixels from the 7): nb-a32 runs the
                 // 32-bit code of older systems (arm32-translation.md).
-                "Supported: $HOST_ABI. This phone has no 32-bit support: Nestbox translates the 32-bit code of " +
-                    "older systems and apps, which makes them slower."
+                R.string.check_abi_supported_64only
             } else {
-                "This phone offers ${f.abis.joinToString(", ").ifEmpty { "no ABI" }}. " +
-                    "Nestbox needs $HOST_ABI."
+                if (f.abis.isEmpty()) R.string.check_abi_unsupported_none else R.string.check_abi_unsupported
+            },
+            when {
+                ok && f.abis.any { it != HOST_ABI } -> listOf(f.abis.joinToString(", "))
+                ok -> listOf(HOST_ABI)
+                f.abis.isEmpty() -> listOf(HOST_ABI)
+                else -> listOf(f.abis.joinToString(", "), HOST_ABI)
             },
         )
     }
@@ -119,13 +127,9 @@ object DeviceChecks {
         return Check(
             Id.PAGE_SIZE,
             if (ok) State.PASS else State.FAIL,
-            "Memory page size",
-            if (ok) {
-                "4 KB, as the guest system expects."
-            } else {
-                "${f.pageSize / 1024} KB. The guest system is built for 4 KB pages; " +
-                    "phones with larger pages are not supported yet."
-            },
+            R.string.check_page_title,
+            if (ok) R.string.check_page_ok else R.string.check_page_bad,
+            if (ok) emptyList() else listOf(f.pageSize / 1024),
         )
     }
 
@@ -133,61 +137,60 @@ object DeviceChecks {
         val free = formatBytes(f.freeBytes)
         return when {
             f.freeBytes < FREE_FAIL -> Check(
-                Id.FREE_SPACE, State.FAIL, "Free storage",
-                "$free free. A ROM and one virtual phone need about 1 GB.",
+                Id.FREE_SPACE, State.FAIL, R.string.check_free_title,
+                R.string.check_free_fail, listOf(free),
             )
             f.freeBytes < FREE_WARN -> Check(
-                Id.FREE_SPACE, State.WARN, "Free storage",
-                "$free free. Enough for one virtual phone; each one grows with the apps in it.",
+                Id.FREE_SPACE, State.WARN, R.string.check_free_title,
+                R.string.check_free_warn, listOf(free),
             )
-            else -> Check(Id.FREE_SPACE, State.PASS, "Free storage", "$free free.")
+            else -> Check(Id.FREE_SPACE, State.PASS, R.string.check_free_title, R.string.check_free_ok, listOf(free))
         }
     }
 
     private fun phantom(f: Facts): Check {
-        val title = "Background process limit"
+        val title = R.string.check_phantom_title
         if (f.sdk < 31) {
-            return Check(Id.PHANTOM, State.PASS, title, "Android ${androidName(f.sdk)} has no such limit.")
+            return Check(Id.PHANTOM, State.PASS, title, R.string.check_phantom_no_limit, listOf(androidName(f.sdk)))
         }
         val p = f.phantom
         val commands = phantomCommands(f.sdk)
         if (!p.read) {
             return Check(
                 Id.PHANTOM, State.UNKNOWN, title,
-                "Android stops an app's background processes beyond a limit (32 by default), " +
-                    "and a guest needs about 80. Reading the setting needs root, Shizuku or Wireless debugging.",
-                Fix.SHELL, commands,
+                R.string.check_phantom_unknown,
+                fix = Fix.SHELL, commands = commands,
             )
         }
         if (p.monitorDisabled == true) {
-            return Check(Id.PHANTOM, State.PASS, title, "Child process restrictions are turned off.")
+            return Check(Id.PHANTOM, State.PASS, title, R.string.check_phantom_disabled)
         }
         val limit = p.limit ?: PHANTOM_DEFAULT
         return if (limit >= PHANTOM_OK) {
-            Check(Id.PHANTOM, State.PASS, title, "Limit: ${describeLimit(limit)}.")
+            if (limit == Int.MAX_VALUE) {
+                Check(Id.PHANTOM, State.PASS, title, R.string.check_phantom_limit_none)
+            } else {
+                Check(Id.PHANTOM, State.PASS, title, R.string.check_phantom_limit_ok, listOf(limit))
+            }
         } else {
             Check(
                 Id.PHANTOM, State.FAIL, title,
-                "Limit: $limit${if (p.limit == null) " (Android's default)" else ""}. " +
-                    "A guest needs about 80 processes, so Android would stop it. " +
-                    "Use Wireless debugging below to turn it off with no computer.",
-                Fix.SHELL, commands,
+                if (p.limit == null) R.string.check_phantom_limit_bad_default else R.string.check_phantom_limit_bad,
+                listOf(limit),
+                fix = Fix.SHELL, commands = commands,
             )
         }
     }
 
     private fun battery(f: Facts): Check = if (f.batteryExempt) {
-        Check(Id.BATTERY, State.PASS, "Battery optimisation", "Nestbox is exempt, so a running guest keeps its network.")
+        Check(Id.BATTERY, State.PASS, R.string.check_battery_title, R.string.check_battery_ok)
     } else {
         Check(
-            Id.BATTERY, State.WARN, "Battery optimisation",
-            "When the screen is off, Android may cut a running guest's network or stop it. " +
-                "An exemption prevents that.",
-            Fix.BATTERY_DIALOG,
+            Id.BATTERY, State.WARN, R.string.check_battery_title,
+            R.string.check_battery_warn,
+            fix = Fix.BATTERY_DIALOG,
         )
     }
-
-    private fun describeLimit(limit: Int) = if (limit == Int.MAX_VALUE) "none" else limit.toString()
 
     private fun androidName(sdk: Int) = when (sdk) {
         29 -> "10"

@@ -54,7 +54,7 @@ class ChecksActivity : ComponentActivity() {
             ProcessLimit.state.collect { pair ->
                 state = state.copy(pair = pair)
                 if (pair is PairState.Done) {
-                    state = state.copy(message = "Done. The limit is lifted.")
+                    state = state.copy(message = getString(R.string.checks_limit_lifted))
                     recheck()
                 }
             }
@@ -94,14 +94,14 @@ class ChecksActivity : ComponentActivity() {
                 when (ShizukuShell.state(this@ChecksActivity)) {
                     ShizukuShell.State.NOT_INSTALLED -> return
                     ShizukuShell.State.NOT_RUNNING -> {
-                        state = state.copy(message = "Shizuku is not running. Start it in the Shizuku app, then come back.")
+                        state = state.copy(message = getString(R.string.checks_shizuku_not_running))
                         packageManager.getLaunchIntentForPackage(ShizukuShell.PACKAGE)?.let { startActivity(it) }
                         return
                     }
                     ShizukuShell.State.NO_PERMISSION -> {
                         ShizukuShell.requestPermission { granted ->
                             if (granted) shell(check, via, fix)
-                            else state = state.copy(message = "Shizuku's permission was not given.")
+                            else state = state.copy(message = getString(R.string.checks_shizuku_no_permission))
                         }
                         return
                     }
@@ -118,7 +118,7 @@ class ChecksActivity : ComponentActivity() {
 
         override fun copyCommands(text: String) {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("adb commands", text))
-            Toast.makeText(this@ChecksActivity, "Copied.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@ChecksActivity, getString(R.string.checks_copied), Toast.LENGTH_SHORT).show()
         }
 
         override fun startPairing() {
@@ -182,7 +182,7 @@ class ChecksActivity : ComponentActivity() {
         val shell: PrivilegedShell = when (via) {
             Via.ROOT -> RootShell
             Via.SHIZUKU -> {
-                if (!ShizukuShell.connect(this)) return "Shizuku did not start its helper."
+                if (!ShizukuShell.connect(this)) return getString(R.string.checks_shizuku_no_helper)
                 ShizukuShell
             }
         }
@@ -191,18 +191,20 @@ class ChecksActivity : ComponentActivity() {
                 for (cmd in DeviceChecks.phantomCommands(android.os.Build.VERSION.SDK_INT)) {
                     val r = shell.run(cmd)
                     if (r.exit != 0) {
-                        return "\"$cmd\" failed (${r.exit}): ${r.output.trim().take(200)}"
+                        return getString(R.string.checks_command_failed, cmd, r.exit, r.output.trim().take(200))
                     }
                 }
             }
             val p = DeviceProbe.readPrivileged(this, shell)
             return when {
-                !p.read -> if (via == Via.ROOT) "Root was not granted, or the setting could not be read." else "The setting could not be read."
-                fix -> "Done. The limit is lifted."
-                else -> "Read."
+                !p.read -> getString(
+                    if (via == Via.ROOT) R.string.checks_root_not_granted else R.string.checks_setting_not_read,
+                )
+                fix -> getString(R.string.checks_limit_lifted)
+                else -> getString(R.string.checks_read)
             }
         } catch (e: Exception) {
-            return "It did not work: ${e.message}"
+            return getString(R.string.checks_did_not_work, e.message)
         } finally {
             if (via == Via.SHIZUKU) ShizukuShell.disconnect()
         }

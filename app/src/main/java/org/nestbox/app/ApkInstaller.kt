@@ -40,24 +40,26 @@ object ApkInstaller {
     /** Into [containerId], or the first virtual phone that runs. */
     private fun tryInstall(context: Context, uri: Uri, containerId: String?): Outcome {
         val id = containerId?.takeIf { Vm.isRunning(context, it) } ?: if (containerId != null) {
-            return Outcome.Failed("The virtual phone is not running. Start it first.")
+            return Outcome.Failed(context.getString(R.string.install_phone_guest_not_running))
         } else {
-            Vm.runningContainer(context) ?: return Outcome.Failed("No virtual phone is running. Start one first.")
+            Vm.runningContainer(context) ?: return Outcome.Failed(context.getString(R.string.install_phone_no_guest))
         }
         val tmpDir = File(Vm.containerDir(context, id), "root$GUEST_TMP")
-        if (!tmpDir.isDirectory && !tmpDir.mkdirs()) return Outcome.Failed("The file could not be put into the virtual phone.")
+        if (!tmpDir.isDirectory && !tmpDir.mkdirs()) {
+            return Outcome.Failed(context.getString(R.string.install_file_put_failed))
+        }
         val name = "nestbox-install-${System.currentTimeMillis()}.apk"
         val apk = File(tmpDir, name)
         try {
             try {
                 val input = context.contentResolver.openInputStream(uri)
-                    ?: return Outcome.Failed("The file could not be opened.")
+                    ?: return Outcome.Failed(context.getString(R.string.install_file_open_failed))
                 input.use { src -> apk.outputStream().use { src.copyTo(it) } }
             } catch (e: Exception) {
                 val full = e.message?.contains("ENOSPC") == true || e.message?.contains("No space") == true
                 return Outcome.Failed(
-                    if (full) "Your phone is out of storage. Free some space and try again."
-                    else "The file could not be read: ${e.message}",
+                    if (full) context.getString(R.string.install_phone_storage_full)
+                    else context.getString(R.string.install_file_read_failed, e.message),
                 )
             }
             // Readable by every guest uid: pm runs as root, but the guest's

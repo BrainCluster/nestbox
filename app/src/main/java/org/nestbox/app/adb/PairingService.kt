@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import org.nestbox.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,8 +59,8 @@ class PairingService : Service() {
         ServiceCompat.startForeground(
             this, NOTIFICATION_ID,
             notification(
-                "Looking for the pairing screen",
-                "Open Wireless debugging › Pair device with pairing code", false,
+                getString(R.string.notification_pair_looking_title),
+                getString(R.string.notification_pair_looking_sub), false,
             ),
             type,
         )
@@ -70,23 +71,26 @@ class PairingService : Service() {
             ProcessLimit.state.collect { s ->
                 when (s) {
                     is PairState.Ready -> update(
-                        "Enter the pairing code",
-                        "Type the 6 digits shown in Settings", true,
+                        getString(R.string.notification_pair_enter_title),
+                        getString(R.string.notification_pair_enter_sub), true,
                     )
-                    is PairState.Working -> update("${s.step}…", "Nestbox is setting up this phone", false)
+                    is PairState.Working -> update(
+                        getString(R.string.notification_pair_working, s.step),
+                        getString(R.string.notification_pair_setting_up), false,
+                    )
                     PairState.Done -> {
                         update(
-                            "Background process limit is off",
-                            "Virtual phones can now run all their processes", false,
+                            getString(R.string.notification_pair_limit_off_title),
+                            getString(R.string.notification_pair_limit_off_sub), false,
                         )
                         delay(4000)
                         finish()
                         return@collect
                     }
-                    is PairState.Failed -> update("Could not finish setup", s.message, true)
+                    is PairState.Failed -> update(getString(R.string.notification_pair_failed_title), s.message, true)
                     PairState.Searching -> update(
-                        "Looking for the pairing screen",
-                        "Open Wireless debugging › Pair device with pairing code",
+                        getString(R.string.notification_pair_looking_title),
+                        getString(R.string.notification_pair_looking_sub),
                         false,
                     )
                     PairState.Idle -> Unit
@@ -131,14 +135,17 @@ class PairingService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(!askCode)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .addAction(0, "Cancel", cancel)
+            .addAction(0, getString(R.string.action_cancel), cancel)
         if (askCode) {
             val reply = PendingIntent.getService(
                 this, 2, Intent(this, PairingService::class.java).setAction(ACTION_CODE),
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val input = RemoteInput.Builder(KEY_CODE).setLabel("Pairing code").build()
-            b.addAction(NotificationCompat.Action.Builder(0, "Enter code", reply).addRemoteInput(input).build())
+            val input = RemoteInput.Builder(KEY_CODE).setLabel(getString(R.string.setup_pairing_code)).build()
+            b.addAction(
+                NotificationCompat.Action.Builder(0, getString(R.string.notification_enter_code_action), reply)
+                    .addRemoteInput(input).build(),
+            )
         }
         return b.build()
     }
@@ -146,7 +153,7 @@ class PairingService : Service() {
     private fun ensureChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Wireless debugging pairing", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, getString(R.string.pair_notification_channel), NotificationManager.IMPORTANCE_LOW),
         )
     }
 

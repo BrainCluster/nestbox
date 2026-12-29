@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,11 +42,12 @@ fun AndroidBadge(
     darkBackground: Boolean = false,
 ) {
     val version = Library.androidVersion(api)
+    val description = version?.let { stringResource(R.string.android_badge_description, it) } ?: "Android"
     Column(
         modifier
             .width(size + 8.dp)
             .testTag("android-badge")
-            .semantics { contentDescription = version?.let { "Android $it" } ?: "Android" },
+            .semantics { contentDescription = description },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,48 +77,48 @@ fun VmStatsDialog(
                 val s = now
                 Text(
                     listOfNotNull(
-                        Library.androidVersion(header.androidApi)?.let { "Android $it" },
-                        s?.uptimeMs()?.let { "running for ${formatDuration(it)}" },
+                        Library.androidVersion(header.androidApi)?.let { stringResource(R.string.home_android_version, it) },
+                        s?.uptimeMs()?.let { stringResource(R.string.stats_running_for, formatDuration(it)) },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (s == null) {
-                    Text("Reading…", modifier = Modifier.padding(top = 8.dp))
+                    Text(stringResource(R.string.stats_reading), modifier = Modifier.padding(top = 8.dp))
                     return@Column
                 }
 
-                Heading("Memory")
-                StatRow("Virtual phone", "${formatKb(s.guestMemKb)} · ${s.guest.size} processes", "stats-guest-memory")
-                s.service?.let { StatRow("Nestbox services and graphics", formatKb(it.memKb), "stats-service-memory") }
+                Heading(stringResource(R.string.stats_memory))
+                StatRow(stringResource(R.string.menu_virtual_phone), stringResource(R.string.stats_processes, formatKb(s.guestMemKb), s.guest.size), "stats-guest-memory")
+                s.service?.let { StatRow(stringResource(R.string.stats_service), formatKb(it.memKb), "stats-service-memory") }
                 if (s.phoneTotalKb > 0) {
-                    StatRow("Free on this phone", "${formatKb(s.phoneAvailKb)} of ${formatKb(s.phoneTotalKb)}", "stats-phone-memory")
+                    StatRow(stringResource(R.string.stats_free_phone), stringResource(R.string.stats_free_of, formatKb(s.phoneAvailKb), formatKb(s.phoneTotalKb)), "stats-phone-memory")
                     LinearProgressIndicator(
                         progress = { 1f - s.phoneAvailKb.toFloat() / s.phoneTotalKb },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     )
                 }
 
-                Heading("Processor")
+                Heading(stringResource(R.string.stats_processor))
                 StatRow(
-                    "Virtual phone",
-                    cpu?.let { (if (it < 10) "%.1f" else "%.0f").format(it) + " % of ${VmStats.cpus} cores" } ?: "Measuring…",
+                    stringResource(R.string.menu_virtual_phone),
+                    cpu?.let { stringResource(R.string.stats_cpu, (if (it < 10) "%.1f" else "%.0f").format(it), VmStats.cpus) } ?: stringResource(R.string.stats_measuring),
                     "stats-cpu",
                 )
 
                 val top = s.top(5)
                 if (top.isNotEmpty()) {
-                    Heading("Most memory")
+                    Heading(stringResource(R.string.stats_most_memory))
                     for (p in top) StatRow(VmStats.displayName(p.name), formatKb(p.memKb))
                 }
 
-                Heading("Virtual phone")
-                header.screen?.let { StatRow("Screen", "${it.width} × ${it.height}, ${it.dpi} dpi") }
-                header.gpu?.let { StatRow("Drawing", if (it) "Phone's GPU" else "Software") }
-                header.storageBytes?.let { StatRow("Storage", formatBytes(it)) }
+                Heading(stringResource(R.string.menu_virtual_phone))
+                header.screen?.let { StatRow(stringResource(R.string.stats_screen), stringResource(R.string.stats_screen_value, it.width, it.height, it.dpi)) }
+                header.gpu?.let { StatRow(stringResource(R.string.stats_drawing), stringResource(if (it) R.string.stats_gpu else R.string.stats_software)) }
+                header.storageBytes?.let { StatRow(stringResource(R.string.stats_storage), formatBytes(it)) }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
     )
 }
 

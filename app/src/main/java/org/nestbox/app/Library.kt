@@ -52,14 +52,6 @@ object Library {
         listOf(ARM64)
     }
 
-    /** The message for a ROM with 32-bit code on a phone without 32-bit support. */
-    const val NO_32_BIT =
-        "Needs 32-bit support, which this phone does not have: virtual phones made from it cannot start."
-
-    /** The note for a ROM with 32-bit code on a phone that runs it translated. */
-    const val TRANSLATED_32_BIT =
-        "Has 32-bit code, which this phone runs translated: virtual phones made from it are slower."
-
     data class Container(
         val id: String,
         val name: String,

@@ -325,21 +325,21 @@ open class VmService : Service() {
         val j = if (::jobs.isInitialized) jobs.status() else JobStatus()
         val jobTitle = if (j.state == VmJobs.RUNNING) {
             when (j.kind) {
-                VmJobs.IMPORT_ROM -> "Importing a ROM"
-                VmJobs.CREATE_CONTAINER -> "Creating a virtual phone"
-                VmJobs.DELETE_CONTAINER -> "Deleting a virtual phone"
-                VmJobs.DELETE_ROM -> "Deleting a ROM"
+                VmJobs.IMPORT_ROM -> getString(R.string.vm_notification_importing_rom)
+                VmJobs.CREATE_CONTAINER -> getString(R.string.vm_notification_creating_phone)
+                VmJobs.DELETE_CONTAINER -> getString(R.string.vm_notification_deleting_phone)
+                VmJobs.DELETE_ROM -> getString(R.string.vm_notification_deleting_rom)
                 else -> null
             }
         } else {
             null
         }
-        val phone = guestName ?: s.containerId ?: "The virtual phone"
+        val phone = guestName ?: s.containerId ?: getString(R.string.vm_default_phone)
         val title = when (s.state) {
-            VmState.STARTING -> "$phone is starting"
-            VmState.RUNNING -> "$phone is running"
-            VmState.STOPPING -> "$phone is stopping"
-            else -> jobTitle ?: "Nestbox"
+            VmState.STARTING -> getString(R.string.vm_title_starting, phone)
+            VmState.RUNNING -> getString(R.string.vm_title_running, phone)
+            VmState.STOPPING -> getString(R.string.vm_title_stopping, phone)
+            else -> jobTitle ?: getString(R.string.app_name)
         }
         val home = PendingIntent.getActivity(
             this, 10 * slot + 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -349,7 +349,7 @@ open class VmService : Service() {
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(open ?: home)
             .setOngoing(true)
-        if (running != null) b.setContentText("Virtual phone")
+        if (running != null) b.setContentText(getString(R.string.menu_virtual_phone))
         if (jobTitle != null) {
             if (s.state != VmState.STOPPED) b.setSubText(jobTitle)
             if (j.total > 0) {
@@ -359,7 +359,7 @@ open class VmService : Service() {
             }
         }
         if (s.state == VmState.STARTING || s.state == VmState.RUNNING) {
-            b.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            b.addAction(Notification.Action.Builder(null, getString(R.string.vm_notification_stop), stop).build())
         }
         return b.build()
     }
@@ -376,7 +376,9 @@ open class VmService : Service() {
         location: Boolean = withLocation,
     ): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Guest system", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.vm_notification_channel), NotificationManager.IMPORTANCE_LOW),
+        )
         var mic = microphone
         var loc = location
         while (true) {
@@ -444,9 +446,7 @@ open class VmService : Service() {
         if (!Vm.canRun32(canTranslate) && Library.needs32Bit(Library.containerAbis(dir))) {
             Log.e(Vm.TAG, "guest $id needs 32-bit support, which this phone does not have")
             synchronized(lock) {
-                machine.failedToStart(
-                    "This virtual phone's system needs 32-bit support, which this phone does not have.",
-                )
+                machine.failedToStart(getString(R.string.vm_needs_32bit))
             }
             ContainerLock.release(id)
             publish()
@@ -537,7 +537,7 @@ open class VmService : Service() {
             Log.e(Vm.TAG, "cannot start the supervisor", e)
             BatterySync.disconnect()
             NetworkSync.disconnect()
-            synchronized(lock) { machine.failedToStart("The supervisor did not start: $e") }
+            synchronized(lock) { machine.failedToStart(getString(R.string.vm_supervisor_failed, e)) }
             ContainerLock.release(id)
             publish()
             finish()
@@ -600,7 +600,7 @@ open class VmService : Service() {
         val id = synchronized(lock) {
             if (process !== p) return
             process = null
-            machine.exited(code)
+            machine.exited(code, getString(R.string.vm_stopped_by_itself, code))
             machine.status.containerId
         }
         disconnectAll()
@@ -634,7 +634,7 @@ open class VmService : Service() {
         if (p == null) {
             // Stopped before the supervisor was launched.
             val id = synchronized(lock) {
-                machine.exited(0)
+                machine.exited(0, getString(R.string.vm_stopped_by_itself, 0))
                 machine.status.containerId
             }
             id?.let { ContainerLock.release(it) }

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasScrollAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -131,7 +132,8 @@ class HomeScreenTest {
         assertEquals(listOf("start old"), calls)
         systemsTab()
         scrollTo("Nestbox 9")
-        rule.onNodeWithTag("rom-nbox-32bit").assertTextEquals(Library.TRANSLATED_32_BIT)
+        val translated = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.rom_translated_32bit)
+        rule.onNodeWithTag("rom-nbox-32bit").assertTextEquals(translated)
         rule.onNodeWithTag("rom-aosp-7-1-32bit").assertDoesNotExist()
     }
 

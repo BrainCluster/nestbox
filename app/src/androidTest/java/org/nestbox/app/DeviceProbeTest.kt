@@ -22,6 +22,9 @@ class DeviceProbeTest {
         assertTrue(f.abis.toString(), DeviceChecks.HOST_ABI in f.abis)
         assertEquals(4096L, f.pageSize)
         assertTrue(f.freeBytes > 0)
-        for (c in DeviceChecks.evaluate(f)) Log.i("NestboxTest", "check: ${c.id} ${c.state} ${c.detail}")
+        for (c in DeviceChecks.evaluate(f)) {
+            val detail = app.getString(c.detailRes, *c.detailArgs.toTypedArray())
+            Log.i("NestboxTest", "check: ${c.id} ${c.state} $detail")
+        }
     }
 }

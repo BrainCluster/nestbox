@@ -54,7 +54,12 @@ class MainActivity : ComponentActivity() {
         thread(name = "nb-checks") {
             val failing = DeviceChecks.evaluate(DeviceProbe.facts(this))
                 .firstOrNull { it.state == DeviceChecks.State.FAIL }
-            runOnUiThread { checkProblem = failing?.let { "${it.title}: ${it.detail}" } }
+            runOnUiThread {
+                checkProblem = failing?.let {
+                    this@MainActivity.getString(it.titleRes) + ": " +
+                        this@MainActivity.getString(it.detailRes, *it.detailArgs.toTypedArray())
+                }
+            }
         }
     }
 
@@ -102,12 +107,12 @@ class MainActivity : ComponentActivity() {
                     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         val id = installInto
                         if (uri == null || id == null) return@rememberLauncherForActivityResult
-                        installStatus = id to "Installing…"
+                        installStatus = id to this@MainActivity.getString(R.string.main_installing)
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) { ApkInstaller.install(this@MainActivity, uri, id) }
                             installStatus = id to when (outcome) {
-                                is ApkInstaller.Outcome.Installed -> "Installed ${outcome.label}. It is in the virtual phone's app list."
-                                is ApkInstaller.Outcome.Failed -> "Not installed: ${outcome.reason}"
+                                is ApkInstaller.Outcome.Installed -> this@MainActivity.getString(R.string.main_installed, outcome.label)
+                                is ApkInstaller.Outcome.Failed -> this@MainActivity.getString(R.string.main_not_installed, outcome.reason)
                             }
                         }
                     }
@@ -122,9 +127,9 @@ class MainActivity : ComponentActivity() {
                                 when (VmClient.start(containerId, gpu)) {
                                     VmClient.Start.STARTED, VmClient.Start.ALREADY_RUNNING -> {}
                                     VmClient.Start.NO_SLOT -> toast(
-                                        "Nestbox runs up to ${VmSlots.COUNT} virtual phones at once. Stop one to start this one.",
+                                        this@MainActivity.getString(R.string.main_no_slot, VmSlots.COUNT),
                                     )
-                                    VmClient.Start.FAILED -> toast("It could not be started.")
+                                    VmClient.Start.FAILED -> toast(this@MainActivity.getString(R.string.main_could_not_start))
                                 }
                             }
 
@@ -141,11 +146,11 @@ class MainActivity : ComponentActivity() {
                             }
 
                             override fun create(romId: String, name: String, screen: Library.Screen) {
-                                if (!VmClient.createContainer(romId, name, screen)) toast("It could not be created.")
+                                if (!VmClient.createContainer(romId, name, screen)) toast(this@MainActivity.getString(R.string.main_could_not_create))
                             }
 
                             override fun delete(containerId: String) {
-                                if (!VmClient.deleteContainer(containerId)) toast("Stop it before deleting it.")
+                                if (!VmClient.deleteContainer(containerId)) toast(this@MainActivity.getString(R.string.main_stop_before_delete))
                             }
 
                             override fun importFile() = pickRom.launch(arrayOf("*/*"))
@@ -153,7 +158,7 @@ class MainActivity : ComponentActivity() {
                             override fun importUrl(url: String) = runImport(Source.Url(url), allowUnsigned = false)
 
                             override fun deleteRom(romId: String) {
-                                if (!VmClient.deleteRom(romId)) toast("It could not be deleted.")
+                                if (!VmClient.deleteRom(romId)) toast(this@MainActivity.getString(R.string.main_could_not_delete))
                             }
 
                             override fun confirmUnsigned() {
@@ -203,7 +208,7 @@ class MainActivity : ComponentActivity() {
                                 try {
                                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 } catch (_: android.content.ActivityNotFoundException) {
-                                    toast("No browser to open $url")
+                                    toast(this@MainActivity.getString(R.string.main_no_browser, url))
                                 }
                             }
                         }
@@ -258,7 +263,7 @@ class MainActivity : ComponentActivity() {
                 val pfd = try {
                     contentResolver.openFileDescriptor(source.uri, "r")
                 } catch (e: Exception) {
-                    toast("The file could not be opened: ${e.message}")
+                    toast(getString(R.string.main_file_not_opened, e.message.orEmpty()))
                     return
                 } ?: return
                 val size = contentResolver.query(source.uri, arrayOf(OpenableColumns.SIZE), null, null, null)
@@ -266,6 +271,6 @@ class MainActivity : ComponentActivity() {
                 pfd.use { VmClient.importRom(it, size, allowUnsigned) }
             }
         }
-        if (!started) toast("Another task is running, or the address is not https.")
+        if (!started) toast(getString(R.string.main_task_running))
     }
 }

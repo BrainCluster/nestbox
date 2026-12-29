@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 /** One virtual phone's settings screen (cards K7, K8). */
@@ -98,7 +99,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                 TextButton(
                     enabled = changed && name.isNotBlank(),
                     onClick = { actions.save(name.trim(), settings, screen) },
-                ) { Text("Save") }
+                ) { Text(stringResource(R.string.action_save)) }
             }
         },
     ) { padding ->
@@ -111,70 +112,65 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (state.running) {
-                Notice("Changes take effect when the virtual phone starts next.")
+                Notice(stringResource(R.string.settings_changes_next))
             }
             state.message?.let { Notice(it, Modifier.testTag("settings-message")) }
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it.take(40) },
-                label = { Text("Name") },
+                label = { Text(stringResource(R.string.settings_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("settings-name"),
             )
 
-            SectionHeading("Display")
+            SectionHeading(stringResource(R.string.settings_display))
             SwitchRow(
-                "Use the phone's GPU",
-                "Faster. Turn it off if the screen stays black or apps draw wrongly; the guest then draws in software.",
+                stringResource(R.string.settings_gpu_title),
+                stringResource(R.string.settings_gpu_detail),
                 gpu, "settings-gpu",
             ) { gpu = it }
             SwitchRow(
-                "Use ANGLE on a Mali GPU",
-                "Uses ANGLE on Vulkan on phones with a Mali GPU to fix black or striped " +
-                    "graphics. If ANGLE is off or unavailable, the phone's own driver is used. " +
-                    "Takes effect at the virtual phone's next start.",
+                stringResource(R.string.settings_angle_title),
+                stringResource(R.string.settings_angle_detail),
                 angle, "settings-angle",
             ) { angle = it }
             // Android lays its apps out again for a new size; nothing is lost.
             ScreenChoice(screen, state.hostScreen) { screen = it }
 
-            SectionHeading("Shared with this phone")
+            SectionHeading(stringResource(R.string.settings_shared))
             SwitchRow(
-                "Share the clipboard",
-                "Text copied in the virtual phone can be pasted on the phone, and the other way round.",
+                stringResource(R.string.settings_clipboard_title),
+                stringResource(R.string.settings_clipboard_detail),
                 clipboard, "settings-clipboard",
             ) { clipboard = it }
             SwitchRow(
-                "Use the microphone",
-                "Apps in the virtual phone can record from this phone's microphone while they record. " +
-                    "Off: they record silence.",
+                stringResource(R.string.settings_microphone_title),
+                stringResource(R.string.settings_microphone_detail),
                 microphone, "settings-microphone",
             ) { microphone = it }
             SwitchRow(
-                "Play sound beside other apps",
-                "Music on this phone keeps playing while the virtual phone makes sound. " +
-                    "Off: longer sound in the virtual phone pauses it, as an app on this phone would.",
+                stringResource(R.string.settings_mix_sound_title),
+                stringResource(R.string.settings_mix_sound_detail),
                 mixSound, "settings-mix-sound",
             ) { mixSound = it }
-            SectionHeading("Motion sensors")
+            SectionHeading(stringResource(R.string.settings_motion_title))
             Text(
-                "What the virtual phone's accelerometer, gyroscope and compass report while its screen is shown. " +
-                    "Host and Simulated take effect when the screen is opened again; No sensors at the virtual phone's next start.",
+                stringResource(R.string.settings_motion_detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             SensorsChoice(sensors, { sensors = it })
 
-            SectionHeading("Battery")
+            SectionHeading(stringResource(R.string.settings_battery_title))
             Text(
-                "What the virtual phone reports as its battery. A change reaches a running virtual phone.",
+                stringResource(R.string.settings_battery_detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             BatteryChoice(battery, { battery = it })
             if (battery == Library.Settings.BATTERY_SIMULATED) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Charge", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(72.dp))
+                    Text(stringResource(R.string.settings_battery_charge), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(72.dp))
                     Slider(
                         value = batteryLevel.toFloat(),
                         onValueChange = { batteryLevel = it.roundToInt().coerceIn(0, 100) },
@@ -195,65 +191,60 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions, modifier: Mod
                     Text("%", style = MaterialTheme.typography.bodyLarge)
                 }
                 SwitchRow(
-                    "Charging",
-                    "The simulated battery is plugged in and charging.",
+                    stringResource(R.string.settings_battery_charging_title),
+                    stringResource(R.string.settings_battery_charging_detail),
                     batteryCharging, "battery-charging",
                 ) { batteryCharging = it }
             }
 
-            SectionHeading("Location")
+            SectionHeading(stringResource(R.string.settings_location_title))
             Text(
-                "The position apps in the virtual phone get from GPS. Host sends this phone's location; " +
-                    "Simulated reports the position below; off gives no position. Takes effect at the virtual phone's next start.",
+                stringResource(R.string.settings_location_detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             GpsChoice(gps, { gps = it })
             if (gps == Library.Settings.GPS_SIMULATED) {
-                CoordinateField(c.id, "Latitude", gpsLat, -90.0, 90.0, "gps-lat") { gpsLat = it }
-                CoordinateField(c.id, "Longitude", gpsLng, -180.0, 180.0, "gps-lng") { gpsLng = it }
-                CoordinateField(c.id, "Altitude (m)", gpsAlt, -1000.0, 20_000.0, "gps-alt") { gpsAlt = it }
+                CoordinateField(c.id, stringResource(R.string.settings_gps_latitude), gpsLat, -90.0, 90.0, "gps-lat") { gpsLat = it }
+                CoordinateField(c.id, stringResource(R.string.settings_gps_longitude), gpsLng, -180.0, 180.0, "gps-lng") { gpsLng = it }
+                CoordinateField(c.id, stringResource(R.string.settings_gps_altitude), gpsAlt, -1000.0, 20_000.0, "gps-alt") { gpsAlt = it }
             }
 
-            SectionHeading("Apps")
+            SectionHeading(stringResource(R.string.settings_apps))
             SwitchRow(
-                "Block ad servers",
-                "Apps in the virtual phone cannot reach known ad servers. Old games load faster: they no longer " +
-                    "wait for ad servers that are gone. Off: apps reach them as on a phone.",
+                stringResource(R.string.settings_block_ads_title),
+                stringResource(R.string.settings_block_ads_detail),
                 blockAds, "settings-block-ads",
             ) { blockAds = it }
             SwitchRow(
-                "Root access for apps",
-                "Apps in the virtual phone can run su and act as its administrator. " +
-                    "It gives no access to this phone. Off: su is hidden.",
+                stringResource(R.string.settings_root_title),
+                stringResource(R.string.settings_root_detail),
                 rootForApps, "settings-root",
             ) { rootForApps = it }
             // Only for systems with 32-bit code (arm32-translation.md section 3.8).
             if (c.needs32Bit && state.canTranslate32 && state.host32Bit) {
                 SwitchRow(
-                    "Translate 32-bit code",
-                    "Runs the system's 32-bit code through Nestbox's translator instead of this phone's own " +
-                        "32-bit support. Slower: turn it on only if 32-bit apps crash for no other reason.",
+                    stringResource(R.string.settings_translate32_title),
+                    stringResource(R.string.settings_translate32_detail),
                     translate32, "settings-translate32",
                 ) { translate32 = it }
             } else if (c.needs32Bit && state.canTranslate32) {
                 Text(
-                    "This phone has no 32-bit support: the system's 32-bit code runs translated, which is slower.",
+                    stringResource(R.string.settings_translated32_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("settings-translated"),
                 )
             }
 
-            SectionHeading("Logs")
+            SectionHeading(stringResource(R.string.settings_logs_title))
             Text(
-                "Saves the logs of this virtual phone as a zip file, for a bug report. " +
-                    "They can contain the names of apps and websites used in it; look through them before sharing.",
+                stringResource(R.string.settings_logs_note),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton(onClick = actions::exportLogs, enabled = !state.exporting, modifier = Modifier.padding(top = 4.dp)) {
-                Text("Export logs…")
+                Text(stringResource(R.string.settings_export_logs))
             }
             if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
@@ -297,9 +288,18 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, tag: Stri
 @Composable
 private fun BatteryChoice(selected: String, onSelect: (String) -> Unit) {
     val options = listOf(
-        Library.Settings.BATTERY_HOST to ("Use the phone's battery" to "The virtual phone's charge and charging state follow this phone."),
-        Library.Settings.BATTERY_SIMULATED to ("Simulated battery" to "The virtual phone shows the charge and charging state set here."),
-        Library.Settings.BATTERY_OFF to ("No battery" to "The virtual phone has no battery."),
+        Library.Settings.BATTERY_HOST to (
+            stringResource(R.string.settings_battery_host_title) to
+                stringResource(R.string.settings_battery_host_detail)
+            ),
+        Library.Settings.BATTERY_SIMULATED to (
+            stringResource(R.string.settings_battery_sim_title) to
+                stringResource(R.string.settings_battery_sim_detail)
+            ),
+        Library.Settings.BATTERY_OFF to (
+            stringResource(R.string.settings_battery_off_title) to
+                stringResource(R.string.settings_battery_off_detail)
+            ),
     )
     Column {
         for ((mode, labels) in options) {
@@ -330,15 +330,16 @@ private fun BatteryChoice(selected: String, onSelect: (String) -> Unit) {
 private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
     val options = listOf(
         Library.Settings.SENSORS_HOST to (
-            "Use the phone's sensors" to
-                "Apps in the virtual phone read this phone's accelerometer, gyroscope and compass while its screen is shown."
+            stringResource(R.string.settings_sensors_host_title) to
+                stringResource(R.string.settings_sensors_host_detail)
             ),
         Library.Settings.SENSORS_SIMULATED to (
-            "Simulated sensors" to
-                "Apps get fixed readings instead: a phone lying still, pointing north. This phone's sensors are not read."
+            stringResource(R.string.settings_sensors_sim_title) to
+                stringResource(R.string.settings_sensors_sim_detail)
             ),
         Library.Settings.SENSORS_OFF to (
-            "No sensors" to "The virtual phone has no motion sensors."
+            stringResource(R.string.settings_sensors_off_title) to
+                stringResource(R.string.settings_sensors_off_detail)
             ),
     )
     Column {
@@ -368,15 +369,17 @@ private fun SensorsChoice(selected: String, onSelect: (String) -> Unit) {
 private fun GpsChoice(selected: String, onSelect: (String) -> Unit) {
     val options = listOf(
         Library.Settings.GPS_HOST to (
-            "Use the phone's location" to
-                "Apps in the virtual phone see this phone's location as GPS fixes while it runs. " +
-                "Nestbox asks for the location permission when this is chosen."
+            stringResource(R.string.settings_gps_host_title) to
+                stringResource(R.string.settings_gps_host_detail)
             ),
         Library.Settings.GPS_SIMULATED to (
-            "Simulated GPS" to
-                "Apps in the virtual phone see the position set below as GPS fixes. This phone's location is not used."
+            stringResource(R.string.settings_gps_sim_title) to
+                stringResource(R.string.settings_gps_sim_detail)
             ),
-        Library.Settings.GPS_OFF to ("No GPS" to "The virtual phone gets no position from GPS."),
+        Library.Settings.GPS_OFF to (
+            stringResource(R.string.settings_gps_off_title) to
+                stringResource(R.string.settings_gps_off_detail)
+            ),
     )
     Column {
         for ((mode, labels) in options) {
@@ -423,7 +426,7 @@ private fun CoordinateField(key: Any, label: String, value: Double, min: Double,
             singleLine = true,
             isError = bad,
             supportingText = if (bad) {
-                { Text("A number from $min to $max") }
+                { Text(stringResource(R.string.settings_number_range, min, max)) }
             } else null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth().testTag(tag),

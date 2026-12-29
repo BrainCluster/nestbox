@@ -92,7 +92,7 @@
             android:name=".InstallActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:label="Install in Nestbox guest"
+            android:label="@string/install_activity_label"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.Nestbox.Dialog">
             <intent-filter>
