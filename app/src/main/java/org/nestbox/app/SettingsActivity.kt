@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +20,10 @@ import kotlin.concurrent.thread
 
 /** One virtual phone's settings (cards K7, K8) and its log export (K7). */
 class SettingsActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     companion object {
         const val EXTRA_CONTAINER = "container"
     }

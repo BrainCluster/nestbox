@@ -3,6 +3,7 @@ package org.nestbox.app
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -31,6 +32,10 @@ import kotlin.concurrent.thread
  * user taps their buttons.
  */
 class ChecksActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     companion object {
         const val EXTRA_FIRST_RUN = "firstRun"
     }

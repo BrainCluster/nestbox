@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -37,6 +38,10 @@ import kotlin.concurrent.thread
  * ([VmService], [VmJobs]); this screen asks for it and shows its progress.
  */
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     /** What the last import read from, to repeat it after a confirmation. */
     private sealed class Source {
         data class File(val uri: Uri) : Source()

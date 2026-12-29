@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.nestbox.app.AppLanguageStore
 import org.nestbox.app.DeviceChecks
 import org.nestbox.app.R
 import java.net.InetAddress
@@ -93,7 +94,7 @@ object ProcessLimit {
     /** Starts pairing with [code] in the attempt job; a new code replaces an old attempt. */
     fun start(context: Context, code: String) {
         cancelAttempt()
-        val app = context.applicationContext
+        val app = AppLanguageStore.wrap(context.applicationContext)
         attempt = scope.launch { pairAndFix(app, code) }
     }
 

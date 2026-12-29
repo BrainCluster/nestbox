@@ -100,6 +100,10 @@ fun LicenceTextScreen(component: Licences.Component, text: String, modifier: Mod
 }
 
 class LicencesActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

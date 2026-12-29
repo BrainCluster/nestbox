@@ -1,10 +1,7 @@
 package org.nestbox.app
 
-import android.app.LocaleManager
-import android.content.Context
+import android.app.Activity
 import android.os.Build
-import android.os.LocaleList
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -89,7 +86,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
 /** Everything the home screen shows (cards K4, K5). */
 data class HomeState(
@@ -272,7 +268,7 @@ fun HomeScreen(
         }
     }
     if (about) AboutDialog(state.appVersion, actions, onDismiss = { about = false })
-    if (choosingLanguage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (choosingLanguage) {
         AppLanguageDialog(onDismiss = { choosingLanguage = false })
     }
     state.update?.let { UpdateDialog(it, state, actions, onShowSystems = { tab = HomeTab.SYSTEMS }) }
@@ -301,13 +297,11 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit,
             leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
             onClick = { open = false; actions.openChecks() },
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.home_language)) },
-                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                onClick = { open = false; onLanguage() },
-            )
-        }
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.home_language)) },
+            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+            onClick = { open = false; onLanguage() },
+        )
         DropdownMenuItem(
             text = { Text(stringResource(if (state.updateChecking) R.string.home_checking_updates else R.string.home_check_updates)) },
             leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
@@ -1141,38 +1135,18 @@ private fun CreateDialog(
     )
 }
 
-/** The app language chosen for Nestbox's own interface. */
-private enum class AppLanguage { System, Chinese, English }
-
-/** The language stored by the phone's per-app language setting (Android 13+). */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun currentAppLanguage(context: Context): AppLanguage {
-    val chosen = context.getSystemService(LocaleManager::class.java).applicationLocales
-    val locale = chosen.takeIf { !it.isEmpty }?.get(0) ?: return AppLanguage.System
-    return when (locale.language) {
-        "zh" -> AppLanguage.Chinese
-        "en" -> AppLanguage.English
-        else -> AppLanguage.System
-    }
-}
-
-/** Changes the language through LocaleManager, so the phone's per-app setting agrees. */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun setAppLanguage(context: Context, language: AppLanguage) {
-    val locales = when (language) {
-        AppLanguage.System -> LocaleList.getEmptyLocaleList()
-        AppLanguage.Chinese -> LocaleList(Locale.SIMPLIFIED_CHINESE)
-        AppLanguage.English -> LocaleList(Locale.ENGLISH)
-    }
-    context.getSystemService(LocaleManager::class.java).applicationLocales = locales
-}
-
-/** The app language: Follow system, Simplified Chinese or English (Android 13+). */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+/** The app language: Follow system, Simplified Chinese or English. */
 @Composable
 private fun AppLanguageDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val current = currentAppLanguage(context)
+    val current = AppLanguageStore.get(context)
+    fun choose(language: AppLanguage) {
+        onDismiss()
+        if (language != current) {
+            AppLanguageStore.set(context, language)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) (context as? Activity)?.recreate()
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.app_language_title)) },
@@ -1184,18 +1158,12 @@ private fun AppLanguageDialog(onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().selectable(
                             selected = language == current,
-                            onClick = {
-                                if (language != current) setAppLanguage(context, language)
-                                onDismiss()
-                            },
+                            onClick = { choose(language) },
                         ).testTag("app-language-${language.name}"),
                     ) {
                         RadioButton(
                             selected = language == current,
-                            onClick = {
-                                if (language != current) setAppLanguage(context, language)
-                                onDismiss()
-                            },
+                            onClick = { choose(language) },
                         )
                         Text(
                             stringResource(
