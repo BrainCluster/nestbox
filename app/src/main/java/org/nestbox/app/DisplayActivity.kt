@@ -85,6 +85,10 @@ import java.io.IOException
  * phone's name in the phone's recent apps.
  */
 class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     private lateinit var surface: SurfaceView
     private var link: GuestLink? = null
     private var sensors: SensorBridge? = null

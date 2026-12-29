@@ -2,6 +2,15 @@
 <resources>
     <string name="app_name">Nestbox</string>
 
+    <!-- The app language (the phone's per-app language on Android 13+; HomeScreen.kt). -->
+    <string name="home_language">Language</string>
+    <string name="app_language_title">App language</string>
+    <string name="app_language_summary">Language used by the Nestbox interface</string>
+    <string name="app_language_system">Follow system</string>
+    <string name="app_language_chinese">简体中文</string>
+    <string name="app_language_english">English</string>
+    <string name="app_language_note">Changes apply immediately.</string>
+
     <!-- The menu over a running virtual phone (DisplayMenu.kt). -->
     <string name="menu_handle">Nestbox menu</string>
     <string name="menu_virtual_phone">Virtual phone</string>

@@ -1,5 +1,7 @@
 package org.nestbox.app
 
+import android.app.Activity
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -188,6 +191,7 @@ fun HomeScreen(
     var tab by rememberSaveable { mutableStateOf(HomeTab.PHONES) }
     var creating by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
+    var choosingLanguage by remember { mutableStateOf(false) }
     val busy = state.job.state == VmJobs.RUNNING
 
     Scaffold(
@@ -200,7 +204,7 @@ fun HomeScreen(
                         Text(stringResource(R.string.app_name))
                     }
                 },
-                actions = { AppMenu(state, actions, onAbout = { about = true }) },
+                actions = { AppMenu(state, actions, onAbout = { about = true }, onLanguage = { choosingLanguage = true }) },
             )
         },
         bottomBar = {
@@ -264,6 +268,9 @@ fun HomeScreen(
         }
     }
     if (about) AboutDialog(state.appVersion, actions, onDismiss = { about = false })
+    if (choosingLanguage) {
+        AppLanguageDialog(onDismiss = { choosingLanguage = false })
+    }
     state.update?.let { UpdateDialog(it, state, actions, onShowSystems = { tab = HomeTab.SYSTEMS }) }
     if (state.job.state == VmJobs.NEEDS_CONFIRMATION && !state.jobDismissed) {
         AlertDialog(
@@ -279,7 +286,7 @@ fun HomeScreen(
 
 /** The top bar's menu: what is not about one phone or one system. */
 @Composable
-private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit) {
+private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit, onLanguage: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }, modifier = Modifier.testTag("app-menu")) {
         Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.home_more))
@@ -289,6 +296,11 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit)
             text = { Text(stringResource(R.string.home_phone_check)) },
             leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
             onClick = { open = false; actions.openChecks() },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.home_language)) },
+            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+            onClick = { open = false; onLanguage() },
         )
         DropdownMenuItem(
             text = { Text(stringResource(if (state.updateChecking) R.string.home_checking_updates else R.string.home_check_updates)) },
@@ -1120,5 +1132,53 @@ private fun CreateDialog(
             TextButton(enabled = romId != null, onClick = { onCreate(romId!!, name.trim(), screen) }) { Text(stringResource(R.string.create_create)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+
+/** The app language: Follow system, Simplified Chinese or English. */
+@Composable
+private fun AppLanguageDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val current = AppLanguageStore.get(context)
+    fun choose(language: AppLanguage) {
+        onDismiss()
+        if (language != current) {
+            AppLanguageStore.set(context, language)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) (context as? Activity)?.recreate()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.app_language_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.app_language_summary), style = MaterialTheme.typography.bodySmall)
+                AppLanguage.entries.forEach { language ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().selectable(
+                            selected = language == current,
+                            onClick = { choose(language) },
+                        ).testTag("app-language-${language.name}"),
+                    ) {
+                        RadioButton(
+                            selected = language == current,
+                            onClick = { choose(language) },
+                        )
+                        Text(
+                            stringResource(
+                                when (language) {
+                                    AppLanguage.System -> R.string.app_language_system
+                                    AppLanguage.Chinese -> R.string.app_language_chinese
+                                    AppLanguage.English -> R.string.app_language_english
+                                },
+                            ),
+                        )
+                    }
+                }
+                Text(stringResource(R.string.app_language_note), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_ok)) } },
     )
 }

@@ -392,6 +392,18 @@ class HomeScreenTest {
     }
 
     @Test
+    fun languageMenuShowsTheLanguageDialog() {
+        show(HomeState(containers, emptyMap(), roms))
+        appMenu("Language")
+        rule.onNodeWithText("App language").assertExists()
+        rule.onNodeWithText("Follow system").assertExists()
+        rule.onNodeWithText("简体中文").assertExists()
+        rule.onNodeWithText("English").assertExists()
+        rule.onNodeWithText("OK").performClick()
+        rule.onNodeWithText("App language").assertDoesNotExist()
+    }
+
+    @Test
     fun theRunningPhoneIsGroupedFirstWithItsStats() {
         val running = VmStateMachine.Status(VmState.RUNNING, "work", true, null, 720, 1280)
         rule.setContent {

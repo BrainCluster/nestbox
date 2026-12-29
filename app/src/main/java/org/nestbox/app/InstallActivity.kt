@@ -2,6 +2,7 @@ package org.nestbox.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -16,6 +17,10 @@ import kotlin.concurrent.thread
  * the user was in.
  */
 class InstallActivity : Activity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     /** The dialog on screen, replaced when another APK arrives. */
     private var dialog: AlertDialog? = null
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +66,7 @@ class InstallActivity : Activity() {
             .show()
         dialog = progress
         thread(name = "nb-install") {
-            val outcome = ApkInstaller.install(applicationContext, uri, containerId)
+            val outcome = ApkInstaller.install(AppLanguageStore.wrap(applicationContext), uri, containerId)
             runOnUiThread {
                 progress.dismiss()
                 // A newer request has taken over the screen.

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
@@ -32,6 +33,10 @@ import kotlin.concurrent.thread
  * and [ACTION_STOP]. Slot 0 also runs the jobs ([VmJobs]).
  */
 open class VmService : Service() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageStore.wrap(newBase))
+    }
+
     companion object {
         const val ACTION_START = "org.nestbox.app.START"
         const val ACTION_STOP = "org.nestbox.app.STOP"
