@@ -113,6 +113,15 @@ class PairingService : Service() {
                 finish()
             }
         }
+        // NsdManager does not report a pairing screen again when the same
+        // service name reappears with a new port; a fresh discovery listener
+        // is told about the cached service, so retry while still looking.
+        scope.launch {
+            while (true) {
+                delay(DISCOVERY_RETRY_MS)
+                if (ProcessLimit.waitingForScreen()) ProcessLimit.refreshDiscovery(this@PairingService)
+            }
+        }
     }
 
     private fun submit(code: String) {
@@ -173,6 +182,7 @@ class PairingService : Service() {
     companion object {
         private const val CHANNEL = "nb-pairing"
         private const val NOTIFICATION_ID = 900
+        private const val DISCOVERY_RETRY_MS = 2500L
         private const val KEY_CODE = "code"
         private const val ACTION_CODE = "org.nestbox.app.action.PAIR_CODE"
         private const val ACTION_CANCEL = "org.nestbox.app.action.PAIR_CANCEL"
