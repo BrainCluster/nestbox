@@ -80,7 +80,10 @@ object LogExport {
         appendLine("Phone check:")
         try {
             for (c in DeviceChecks.evaluate(DeviceProbe.facts(context))) {
-                appendLine("  ${c.id} ${c.state}: ${c.detail}")
+                appendLine(
+                    "  ${c.id} ${c.state}: " +
+                        context.getString(c.detailRes, *c.detailArgs.toTypedArray()),
+                )
             }
         } catch (e: Exception) {
             appendLine("  failed: $e")

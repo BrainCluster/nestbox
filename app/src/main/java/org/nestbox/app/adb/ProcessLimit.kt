@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.nestbox.app.DeviceChecks
+import org.nestbox.app.R
 import java.net.InetAddress
 
 /** Progress of pairing with Wireless debugging and lifting the background process limit. */
@@ -114,7 +115,7 @@ object ProcessLimit {
     private suspend fun pairAndFix(context: Context, code: String): Boolean = withContext(Dispatchers.IO) {
         val ready = _state.value as? PairState.Ready ?: endpoint
         if (ready == null) {
-            _state.value = PairState.Failed("Open Wireless debugging › Pair device with pairing code first.")
+            _state.value = PairState.Failed(context.getString(R.string.pair_no_endpoint))
             return@withContext false
         }
         val adb = NestboxAdb.newIdentity()
@@ -122,7 +123,7 @@ object ProcessLimit {
         var paired = false
         try {
             ensureActive()
-            _state.value = PairState.Working("Pairing")
+            _state.value = PairState.Working(context.getString(R.string.pair_step_pairing))
             val accepted = try {
                 adb.pair(ready.host, ready.port, code.trim())
             } catch (e: java.net.ConnectException) {
@@ -131,19 +132,19 @@ object ProcessLimit {
                 val newer = waitForOtherPort(ready.port) ?: throw e
                 adb.pair(newer.host, newer.port, code.trim())
             }
-            if (!accepted) error("Pairing was refused. Check the code and try again.")
+            if (!accepted) error(context.getString(R.string.pair_refused))
             paired = true
             ensureActive()
             stopDiscovery()
             endpoint = null
 
-            _state.value = PairState.Working("Connecting")
+            _state.value = PairState.Working(context.getString(R.string.pair_step_connecting))
             if (!adb.isConnected && !adb.connectTls(context, 15_000)) {
-                error("Could not connect. Keep Wireless debugging on and try again.")
+                error(context.getString(R.string.pair_connect_failed))
             }
             ensureActive()
 
-            _state.value = PairState.Working("Turning off the limit")
+            _state.value = PairState.Working(context.getString(R.string.pair_step_turning_off))
             val commands = DeviceChecks.phantomCommands(android.os.Build.VERSION.SDK_INT)
             val out = StringBuilder()
             for (command in commands) {
@@ -152,17 +153,14 @@ object ProcessLimit {
             }
             val text = out.toString()
             if (text.contains("denial", true) || text.contains("SecurityException")) {
-                error(
-                    "The phone refused the change. On HyperOS, turn on \"USB debugging (Security settings)\" " +
-                        "in Developer options, then try again.",
-                )
+                error(context.getString(R.string.pair_blocked))
             }
             ensureActive()
             val read = shell(adb, DeviceChecks.PHANTOM_READ)
             val p = DeviceChecks.parsePhantom(read)
             val lifted = p.read &&
                 (p.monitorDisabled == true || (p.limit ?: DeviceChecks.PHANTOM_DEFAULT) >= DeviceChecks.PHANTOM_OK)
-            if (!lifted) error("The setting did not change: ${read.trim().take(120)}")
+            if (!lifted) error(context.getString(R.string.pair_not_changed, read.trim().take(120)))
             // The phone check cannot read the setting without root or Shizuku;
             // remember what this privileged change left, so it shows "OK".
             ensureActive()

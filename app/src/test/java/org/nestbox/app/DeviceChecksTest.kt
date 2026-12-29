@@ -37,9 +37,9 @@ class DeviceChecksTest {
         // 64-bit only is fine: 32-bit code runs translated (card Y7), and it says so.
         assertEquals(State.PASS, state(GOOD.copy(abis = listOf("arm64-v8a")), Id.ABI))
         val only64 = DeviceChecks.evaluate(GOOD.copy(abis = listOf("arm64-v8a"))).single { it.id == Id.ABI }
-        assertTrue(only64.detail, only64.detail.contains("translates"))
+        assertEquals(R.string.check_abi_supported_64only, only64.detailRes)
         val both = DeviceChecks.evaluate(GOOD).single { it.id == Id.ABI }
-        assertFalse(both.detail, both.detail.contains("translates"))
+        assertEquals(R.string.check_abi_supported_mixed, both.detailRes)
         assertEquals(State.FAIL, state(GOOD.copy(pageSize = 16384), Id.PAGE_SIZE))
         assertFalse(DeviceChecks.canRun(DeviceChecks.evaluate(GOOD.copy(pageSize = 16384))))
     }

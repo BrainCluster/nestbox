@@ -1,6 +1,7 @@
 package org.nestbox.app
 
 import android.content.Context
+import androidx.annotation.StringRes
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -49,7 +50,13 @@ object Updates {
         /** The project has published nothing yet. */
         data object NoRelease : Result()
 
-        data class Failed(val reason: String) : Result()
+        data class Failed(val reason: Reason) : Result()
+    }
+
+    /** Why a check failed: a fixed message, or text from the system. */
+    sealed interface Reason {
+        data class Text(val text: String) : Reason
+        data class Resource(@StringRes val id: Int, val args: List<Any> = emptyList()) : Reason
     }
 
     /** GitHub's release JSON (`releases/latest`). */
@@ -114,12 +121,12 @@ object Updates {
                 Result.Found(r, newer(r.version, appVersion), builds, asked.keys - builds.keys)
             }
             404 -> Result.NoRelease
-            else -> Result.Failed("GitHub answered $code")
+            else -> Result.Failed(Reason.Resource(R.string.updates_github_answered, listOf(code)))
         }
     } catch (e: IOException) {
-        Result.Failed(e.message ?: e.javaClass.simpleName)
+        Result.Failed(Reason.Text(e.message ?: e.javaClass.simpleName))
     } catch (e: org.json.JSONException) {
-        Result.Failed("GitHub's answer could not be read")
+        Result.Failed(Reason.Resource(R.string.updates_bad_answer))
     }
 
     /** What the last successful check found, kept so the Systems tab still shows it later. */

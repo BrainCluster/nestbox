@@ -44,7 +44,7 @@ class InstallActivity : Activity() {
                 if (isFinishing) return@runOnUiThread
                 if (running.size < 2) return@runOnUiThread install(uri, running.firstOrNull()?.id)
                 dialog = AlertDialog.Builder(this)
-                    .setTitle("Install into which virtual phone?")
+                    .setTitle(getString(R.string.install_choose))
                     .setItems(running.map { it.name }.toTypedArray()) { _, i -> install(uri, running[i].id) }
                     .setOnCancelListener { finish() }
                     .show()
@@ -55,7 +55,7 @@ class InstallActivity : Activity() {
     private fun install(uri: Uri, containerId: String?) {
         dialog?.dismiss()
         val progress = AlertDialog.Builder(this)
-            .setTitle("Installing into the virtual phone…")
+            .setTitle(getString(R.string.install_into_guest_title))
             .setView(ProgressBar(this).apply { isIndeterminate = true; setPadding(0, 32, 0, 32) })
             .setCancelable(false)
             .show()
@@ -68,8 +68,8 @@ class InstallActivity : Activity() {
                 if (isFinishing || dialog !== progress) return@runOnUiThread
                 val (title, message) = when (outcome) {
                     is ApkInstaller.Outcome.Installed ->
-                        "Installed" to "${outcome.label} is now in the virtual phone's app list."
-                    is ApkInstaller.Outcome.Failed -> "Could not install the app" to outcome.reason
+                        getString(R.string.install_result_installed) to getString(R.string.install_result_installed_message, outcome.label)
+                    is ApkInstaller.Outcome.Failed -> getString(R.string.menu_install_failed_title) to outcome.reason
                 }
                 dialog = AlertDialog.Builder(this)
                     .setTitle(title)

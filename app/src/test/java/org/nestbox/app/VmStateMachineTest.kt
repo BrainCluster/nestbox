@@ -18,7 +18,7 @@ class VmStateMachineTest {
         assertEquals(VmState.RUNNING, m.status.state)
         assertTrue(m.stop())
         assertEquals(VmState.STOPPING, m.status.state)
-        assertTrue(m.exited(0))
+        assertTrue(m.exited(0, "stopped"))
         assertEquals(VmStateMachine.Status(VmState.STOPPED, "main"), m.status)
     }
 
@@ -28,7 +28,7 @@ class VmStateMachineTest {
         m.start("a", false, 1, 1)
         assertTrue(m.stop())
         assertFalse(m.booted()) // a boot report that arrives late changes nothing
-        assertTrue(m.exited(143))
+        assertTrue(m.exited(143, "stopped"))
         assertNull(m.status.error)
     }
 
@@ -37,7 +37,7 @@ class VmStateMachineTest {
         val m = VmStateMachine()
         m.start("a", false, 1, 1)
         m.booted()
-        assertTrue(m.exited(1))
+        assertTrue(m.exited(1, "The guest system stopped by itself."))
         assertEquals(VmState.STOPPED, m.status.state)
         assertNotNull(m.status.error)
         assertEquals("a", m.status.containerId)
@@ -78,7 +78,7 @@ class VmStateMachineTest {
         val m = VmStateMachine()
         assertFalse(m.booted())
         assertFalse(m.stop())
-        assertFalse(m.exited(0))
+        assertFalse(m.exited(0, "stopped"))
         assertFalse(m.failedToStart("x"))
         m.start("a", false, 1, 1)
         assertFalse(m.start("b", false, 1, 1)) // one container at a time

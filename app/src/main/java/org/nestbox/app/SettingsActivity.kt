@@ -81,11 +81,12 @@ class SettingsActivity : ComponentActivity() {
         state = state?.copy(exporting = true, message = null)
         thread(name = "nb-log-export") {
             val message = try {
-                val out = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("cannot open the file")
+                val out = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException(getString(R.string.settings_cannot_open_file))
                 val names = LogExport.write(this, id, out)
-                "Saved ${names.size} files."
+                getString(R.string.settings_message_export_saved, names.size)
             } catch (e: Exception) {
-                "Not saved: ${e.message}"
+                getString(R.string.settings_message_not_saved, e.message)
             }
             runOnUiThread { state = state?.copy(exporting = false, message = message) }
         }
@@ -107,7 +108,7 @@ class SettingsActivity : ComponentActivity() {
                     if (Vm.mayRecord(this@SettingsActivity)) {
                         askAndStore(name, settings, screen)
                     } else {
-                        denied = "Saved without the microphone: Nestbox may not record."
+                        denied = this@SettingsActivity.getString(R.string.settings_message_saved_no_mic)
                         askAndStore(name, settings.copy(microphone = false), screen)
                     }
                 }
@@ -119,7 +120,7 @@ class SettingsActivity : ComponentActivity() {
                     if (Vm.mayLocate(this@SettingsActivity)) {
                         askAndStore(name, settings, screen)
                     } else {
-                        denied = "Saved without the phone's location: Nestbox may not use location."
+                        denied = this@SettingsActivity.getString(R.string.settings_message_saved_no_location)
                         askAndStore(name, settings.copy(gps = Library.Settings.GPS_OFF), screen)
                     }
                 }
@@ -128,7 +129,7 @@ class SettingsActivity : ComponentActivity() {
                 )
                 return
             }
-            val message = denied ?: "Saved."
+            val message = denied ?: this@SettingsActivity.getString(R.string.settings_message_saved)
             denied = null
             store(name, settings, screen, message)
         }
@@ -138,7 +139,7 @@ class SettingsActivity : ComponentActivity() {
                 Library.updateContainer(Vm.containerDir(this@SettingsActivity, id), name, settings, screen)
                 ok
             } catch (e: Exception) {
-                "Not saved: ${e.message}"
+                this@SettingsActivity.getString(R.string.settings_message_not_saved, e.message)
             }
             reload(message)
         }

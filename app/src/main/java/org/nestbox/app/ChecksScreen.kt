@@ -1,5 +1,6 @@
 package org.nestbox.app
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -84,16 +86,17 @@ interface ChecksActions {
 }
 
 /** The words for a state; also what the UI tests look for. */
-fun stateLabel(s: DeviceChecks.State) = when (s) {
-    DeviceChecks.State.PASS -> "OK"
-    DeviceChecks.State.WARN -> "Advice"
-    DeviceChecks.State.FAIL -> "Problem"
-    DeviceChecks.State.UNKNOWN -> "Not known"
+@StringRes
+fun stateLabel(s: DeviceChecks.State): Int = when (s) {
+    DeviceChecks.State.PASS -> R.string.checks_state_ok
+    DeviceChecks.State.WARN -> R.string.checks_state_advice
+    DeviceChecks.State.FAIL -> R.string.checks_state_problem
+    DeviceChecks.State.UNKNOWN -> R.string.checks_state_unknown
 }
 
 @Composable
 fun ChecksScreen(state: ChecksState, actions: ChecksActions, modifier: Modifier = Modifier) {
-    Scaffold(modifier = modifier, topBar = { BackTopBar("Phone check", onBack = actions::done) }) { padding ->
+    Scaffold(modifier = modifier, topBar = { BackTopBar(stringResource(R.string.checks_title), onBack = actions::done) }) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -115,10 +118,11 @@ fun ChecksScreen(state: ChecksState, actions: ChecksActions, modifier: Modifier 
                         )
                         Text(
                             when {
-                                state.checks.isEmpty() -> "Checking…"
-                                failing > 0 -> "Virtual phones will not run properly until " +
-                                    (if (failing == 1) "the problem below is" else "the problems below are") + " fixed."
-                                else -> "This phone can run virtual phones."
+                                state.checks.isEmpty() -> stringResource(R.string.checks_checking)
+                                failing > 0 -> stringResource(
+                                    if (failing == 1) R.string.checks_summary_one else R.string.checks_summary_many,
+                                )
+                                else -> stringResource(R.string.checks_summary_ok)
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.testTag("checks-summary"),
@@ -131,8 +135,10 @@ fun ChecksScreen(state: ChecksState, actions: ChecksActions, modifier: Modifier 
             items(state.checks, key = { it.id.name }) { c -> CheckCard(c, state, actions) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = actions::done) { Text(if (state.firstRun) "Continue" else "Done") }
-                    OutlinedButton(onClick = actions::recheck, enabled = !state.busy) { Text("Check again") }
+                    Button(onClick = actions::done) {
+                        Text(stringResource(if (state.firstRun) R.string.common_continue else R.string.common_done))
+                    }
+                    OutlinedButton(onClick = actions::recheck, enabled = !state.busy) { Text(stringResource(R.string.common_check_again)) }
                 }
             }
         }
@@ -163,14 +169,18 @@ private fun CheckCard(c: DeviceChecks.Check, state: ChecksState, actions: Checks
                     tint = color,
                     modifier = Modifier.size(20.dp),
                 )
-                Text(c.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Text(stateLabel(c.state), color = color, fontWeight = FontWeight.Bold)
+                Text(stringResource(c.titleRes), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(stringResource(stateLabel(c.state)), color = color, fontWeight = FontWeight.Bold)
             }
-            Text(c.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                stringResource(c.detailRes, *c.detailArgs.toTypedArray()),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             when (c.fix) {
                 DeviceChecks.Fix.SHELL -> ShellFix(c, state, actions)
                 DeviceChecks.Fix.BATTERY_DIALOG -> OutlinedButton(onClick = actions::requestBatteryExemption) {
-                    Text("Allow…")
+                    Text(stringResource(R.string.checks_allow))
                 }
                 null -> {}
             }
@@ -182,25 +192,31 @@ private fun CheckCard(c: DeviceChecks.Check, state: ChecksState, actions: Checks
 private fun ShellFix(c: DeviceChecks.Check, state: ChecksState, actions: ChecksActions) {
     // Unknown: read it first; it may already be fine. A problem: change it.
     val fix = c.state == DeviceChecks.State.FAIL
-    val verb = if (fix) "Fix" else "Check"
+    val verb = stringResource(if (fix) R.string.common_fix else R.string.common_check)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // Wireless debugging is offered only for the phantom-process limit.
         if (c.id == DeviceChecks.Id.PHANTOM) {
             Button(onClick = actions::startPairing, enabled = !state.busy) {
-                Text("$verb with Wireless debugging")
+                Text(stringResource(R.string.checks_with_wireless, verb))
             }
         }
         if (state.root) {
-            Button(onClick = { actions.shell(c.id, Via.ROOT, fix) }, enabled = !state.busy) { Text("$verb with root") }
+            Button(onClick = { actions.shell(c.id, Via.ROOT, fix) }, enabled = !state.busy) {
+                Text(stringResource(R.string.checks_with_root, verb))
+            }
         }
         if (state.shizuku != ShizukuShell.State.NOT_INSTALLED) {
-            Button(onClick = { actions.shell(c.id, Via.SHIZUKU, fix) }, enabled = !state.busy) { Text("$verb with Shizuku") }
+            Button(onClick = { actions.shell(c.id, Via.SHIZUKU, fix) }, enabled = !state.busy) {
+                Text(stringResource(R.string.checks_with_shizuku, verb))
+            }
         }
     }
     val adb = c.commands.joinToString("\n") { "adb shell $it" }
     Text(
-        if (state.root || state.shizuku != ShizukuShell.State.NOT_INSTALLED) "Or from a computer:"
-        else "Without root or Shizuku, run this from a computer with adb:",
+        stringResource(
+            if (state.root || state.shizuku != ShizukuShell.State.NOT_INSTALLED) R.string.checks_from_computer
+            else R.string.checks_from_computer_adb,
+        ),
         style = MaterialTheme.typography.bodySmall,
     )
     SelectionContainer {
@@ -211,7 +227,7 @@ private fun ShellFix(c: DeviceChecks.Check, state: ChecksState, actions: ChecksA
             modifier = Modifier.testTag("adb-${c.id.name}"),
         )
     }
-    TextButton(onClick = { actions.copyCommands(adb) }) { Text("Copy commands") }
+    TextButton(onClick = { actions.copyCommands(adb) }) { Text(stringResource(R.string.checks_copy_commands)) }
 }
 
 /** Wireless debugging pairing: the code is typed here (split screen) or in the notification. */
@@ -220,25 +236,22 @@ private fun PairingDialog(state: ChecksState, actions: ChecksActions) {
     var code by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = actions::cancelPairing,
-        title = { Text("Background process limit") },
+        title = { Text(stringResource(R.string.setup_pairing_title)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "One virtual phone runs more than 32 background processes, so Android would stop it. " +
-                        "Nestbox turns this limit off through the phone's own Wireless debugging, with no computer.",
+                    stringResource(R.string.setup_pairing_body),
                 )
                 Text(
-                    "This gives Nestbox shell access to the phone for a moment: it runs only the fixed commands " +
-                        "that lift this limit (the same as the root and Shizuku buttons) and then deletes its ADB key. " +
-                        "Nothing else is run.",
+                    stringResource(R.string.setup_pairing_shell_access),
                 )
                 listOf(
-                    "Connect to Wi-Fi.",
-                    "In Wireless debugging, turn it on and tap \"Pair device with pairing code\".",
-                    "Type the 6-digit code in the Nestbox notification, or here in split screen.",
+                    stringResource(R.string.setup_step_wifi),
+                    stringResource(R.string.setup_step_pair),
+                    stringResource(R.string.setup_step_code),
                 ).forEachIndexed { i, step ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${i + 1}", fontWeight = FontWeight.Bold)
@@ -247,10 +260,10 @@ private fun PairingDialog(state: ChecksState, actions: ChecksActions) {
                 }
                 val status = when (val s = state.pair) {
                     PairState.Idle -> null
-                    PairState.Searching -> "Waiting for the pairing screen…"
-                    is PairState.Ready -> "Found the pairing screen · port ${s.port}"
+                    PairState.Searching -> stringResource(R.string.setup_waiting)
+                    is PairState.Ready -> stringResource(R.string.setup_pairing_found, s.port)
                     is PairState.Working -> s.step
-                    PairState.Done -> "Done · limit is off"
+                    PairState.Done -> stringResource(R.string.setup_pairing_done)
                     is PairState.Failed -> s.message
                 }
                 status?.let {
@@ -262,8 +275,7 @@ private fun PairingDialog(state: ChecksState, actions: ChecksActions) {
                 }
                 if (state.pair is PairState.Done) {
                     Text(
-                        "Wireless debugging is not needed any more. In Developer options › Wireless debugging, " +
-                            "turn it off and forget Nestbox's pairing there. Nestbox has deleted its ADB key.",
+                        stringResource(R.string.setup_pairing_done_note),
                     )
                 }
                 when (state.pair) {
@@ -273,7 +285,7 @@ private fun PairingDialog(state: ChecksState, actions: ChecksActions) {
                             value = code,
                             onValueChange = { code = it.filter(Char::isDigit).take(6) },
                             singleLine = true,
-                            label = { Text("Pairing code") },
+                            label = { Text(stringResource(R.string.setup_pairing_code)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         )
                     }
@@ -283,18 +295,18 @@ private fun PairingDialog(state: ChecksState, actions: ChecksActions) {
         },
         confirmButton = {
             when (state.pair) {
-                PairState.Done -> TextButton(onClick = actions::cancelPairing) { Text("Close") }
+                PairState.Done -> TextButton(onClick = actions::cancelPairing) { Text(stringResource(R.string.action_close)) }
                 is PairState.Ready, is PairState.Failed -> Button(
                     onClick = { if (code.length == 6) actions.submitPairingCode(code) },
                     enabled = code.length == 6,
-                ) { Text("Pair") }
+                ) { Text(stringResource(R.string.setup_pair)) }
                 is PairState.Working -> {}
-                else -> Button(onClick = actions::openWirelessSettings) { Text("Open Wireless debugging") }
+                else -> Button(onClick = actions::openWirelessSettings) { Text(stringResource(R.string.setup_open_wireless)) }
             }
         },
         dismissButton = {
             if (state.pair !is PairState.Done) {
-                TextButton(onClick = actions::cancelPairing) { Text("Cancel") }
+                TextButton(onClick = actions::cancelPairing) { Text(stringResource(R.string.action_cancel)) }
             }
         },
     )

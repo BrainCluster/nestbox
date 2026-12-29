@@ -52,7 +52,7 @@ class FakeVmService : Service() {
         override fun stop() = synchronized(machine) {
             if (machine.stop()) {
                 publish()
-                machine.exited(0)
+                machine.exited(0, getString(R.string.vm_stopped_by_itself, 0))
                 publish()
             }
         }

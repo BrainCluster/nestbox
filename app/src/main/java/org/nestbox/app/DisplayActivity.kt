@@ -154,13 +154,13 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private val pickApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        toast("Installing…")
+        toast(getString(R.string.main_installing))
         thread(name = "nb-install") {
             val o = ApkInstaller.install(this, uri, containerId)
             runOnUiThread {
                 when (o) {
                     is ApkInstaller.Outcome.Installed ->
-                        Toast.makeText(this, "Installed ${o.label}. It is in the virtual phone's app list.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.main_installed, o.label), Toast.LENGTH_LONG).show()
                     // Too long for a toast: the reason and where the app would go instead.
                     is ApkInstaller.Outcome.Failed -> installFailure = o.reason
                 }
@@ -374,7 +374,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             containerId = id
             val s = id?.let { VmClient.refresh(it) }
             if (id == null || s == null || (s.state != VmState.STARTING && s.state != VmState.RUNNING)) {
-                Toast.makeText(this, "The virtual phone is not running", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.display_guest_not_running), Toast.LENGTH_SHORT).show()
                 finishAndRemoveTask()
                 return@withService
             }
@@ -382,7 +382,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 link = GuestLink.connect(Vm.hostSocket(this, id))
             } catch (e: IOException) {
                 Log.w(Vm.TAG, "no guest to show", e)
-                Toast.makeText(this, "The virtual phone is not running", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.display_guest_not_running), Toast.LENGTH_SHORT).show()
                 finishAndRemoveTask()
                 return@withService
             }
@@ -650,23 +650,23 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun screenshot() {
         val w = surface.width
         val h = surface.height
-        if (w <= 0 || h <= 0 || !surface.holder.surface.isValid) return toast("Nothing to take a picture of yet.")
+        if (w <= 0 || h <= 0 || !surface.holder.surface.isValid) return toast(getString(R.string.display_nothing_to_capture))
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val name = menuState.name.ifEmpty { "virtual phone" }
         try {
             PixelCopy.request(surface, bitmap, { result ->
                 if (result != PixelCopy.SUCCESS) {
                     bitmap.recycle()
-                    toast("The screenshot failed.")
+                    toast(getString(R.string.display_screenshot_failed))
                     return@request
                 }
                 thread(name = "nb-screenshot") {
                     val text = try {
                         saveScreenshot(bitmap, name)
-                        "Screenshot saved to Pictures/Nestbox."
+                        getString(R.string.display_screenshot_saved)
                     } catch (e: Exception) {
                         Log.w(Vm.TAG, "screenshot not saved", e)
-                        "The screenshot could not be saved: ${e.message}"
+                        getString(R.string.display_screenshot_not_saved, e.message)
                     } finally {
                         bitmap.recycle()
                     }
@@ -675,7 +675,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             }, main)
         } catch (e: IllegalArgumentException) {
             bitmap.recycle()
-            toast("The screenshot failed.")
+            toast(getString(R.string.display_screenshot_failed))
         }
     }
 
@@ -689,10 +689,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("no place for it in Pictures")
+            ?: throw IOException(getString(R.string.display_no_place))
         try {
             contentResolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                ?: throw IOException("cannot write it")
+                ?: throw IOException(getString(R.string.display_cannot_write))
             contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             contentResolver.delete(uri, null, null)

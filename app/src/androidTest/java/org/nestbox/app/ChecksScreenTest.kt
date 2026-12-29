@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -61,7 +62,8 @@ class ChecksScreenTest {
 
     private fun assertState(id: Id, state: State) {
         rule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("check-${id.name}"))
-        rule.onNode(hasText(stateLabel(state)) and card(id)).assertExists()
+        val label = InstrumentationRegistry.getInstrumentation().targetContext.getString(stateLabel(state))
+        rule.onNode(hasText(label) and card(id)).assertExists()
     }
 
     @Test
