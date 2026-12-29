@@ -47,4 +47,23 @@ class AppLanguageTest {
         assertEquals(phone.fontScale, chinese.fontScale)
         assertEquals(phone.densityDpi, chinese.densityDpi)
     }
+
+    @Test
+    fun listsUseTheLanguage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val english = AppLanguageStore.localizedContext(context, AppLanguage.English)
+        val chinese = AppLanguageStore.localizedContext(context, AppLanguage.Chinese)
+        val abis = UiList(
+            listOf(UiText(R.string.apk_abi_arm64), UiText(R.string.apk_abi_arm32)),
+            R.string.apk_list_and,
+        )
+        assertEquals("64-bit ARM and 32-bit ARM", english.getString(abis))
+        assertEquals("64 位 ARM 和 32 位 ARM", chinese.getString(abis))
+        val versions = UiList(listOf("9", "13"), R.string.apk_list_or)
+        assertEquals("Android 9 or 13", english.getString(UiText(R.string.apk_android_versions, listOf(versions))))
+        assertEquals("Android 9 或 13", chinese.getString(UiText(R.string.apk_android_versions, listOf(versions))))
+        val three = UiList(listOf("A", "B", "C"), R.string.apk_list_or)
+        assertEquals("A, B or C", english.getString(three))
+        assertEquals("A、B 或 C", chinese.getString(three))
+    }
 }

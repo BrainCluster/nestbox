@@ -149,7 +149,7 @@
     <string name="settings_gps_longitude">经度</string>
     <string name="settings_gps_altitude">海拔（米）</string>
     <string name="settings_number_range">请输入 %1$s 到 %2$s 之间的数字</string>
-    <string name="settings_message_saved_no_location">已保存，但未使用手机位置：Nestbox 可能无法使用位置。</string>
+    <string name="settings_message_saved_no_location">已保存，但未使用手机的位置：Nestbox 可能未获准使用位置。</string>
 
     <!-- Phone checks (DeviceChecks.kt). -->
     <string name="check_abi_unsupported_none">这台手机没有提供 ABI。Nestbox 需要 %1$s。</string>
@@ -340,6 +340,7 @@
     <string name="job_deleted">已删除 %1$s。</string>
     <string name="job_failed">失败</string>
     <string name="vm_stopped_by_itself">虚拟机系统自行停止（supervisor 退出码 %1$d）。日志位于该容器的日志文件夹中。</string>
+    <string name="vm_process_ended">虚拟机进程意外结束。</string>
     <string name="vm_needs_32bit">此虚拟机的系统需要 32 位支持，但这台手机没有。</string>
     <string name="vm_supervisor_failed">supervisor 未能启动：%1$s</string>
     <string name="vm_notification_stop">停止</string>
@@ -445,6 +446,15 @@
 
     <!-- APK install diagnostics (ApkCheck.kt, GuestCrashes.kt). -->
     <string name="apk_the_app">该应用</string>
+
+    <!-- Lists inside the diagnostics are joined by UiText with the language's words. -->
+    <string name="list_separator">、</string>
+    <string name="apk_list_and">%1$s 和 %2$s</string>
+    <string name="apk_list_or">%1$s 或 %2$s</string>
+    <string name="apk_abi_arm64">64 位 ARM</string>
+    <string name="apk_abi_arm32">32 位 ARM</string>
+    <string name="apk_abi_x86">Intel/AMD（%1$s）</string>
+    <string name="apk_android_versions">Android %1$s</string>
 
     <string name="apk_not_app">这不是 Android 应用（APK）文件。</string>
     <string name="apk_app_bundle">这是一个应用包（APKS、XAPK 或 APKM）：应用由多个 APK 文件组成。Nestbox 只安装单个 APK 文件。请寻找该应用的单 APK（“通用”）下载包。</string>
