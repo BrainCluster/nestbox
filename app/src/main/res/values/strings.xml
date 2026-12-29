@@ -340,6 +340,7 @@
     <string name="job_deleted">Deleted %1$s.</string>
     <string name="job_failed">failed</string>
     <string name="vm_stopped_by_itself">The guest system stopped by itself (supervisor exit code %1$d). Its logs are in the container\'s log folder.</string>
+    <string name="vm_process_ended">The guest\'s process ended unexpectedly.</string>
     <string name="vm_needs_32bit">This virtual phone\'s system needs 32-bit support, which this phone does not have.</string>
     <string name="vm_supervisor_failed">The supervisor did not start: %1$s</string>
     <string name="vm_notification_stop">Stop</string>
@@ -445,6 +446,15 @@
 
     <!-- APK install diagnostics (ApkCheck.kt, GuestCrashes.kt). -->
     <string name="apk_the_app">The app</string>
+
+    <!-- Lists inside the diagnostics are joined by UiText with the language's words. -->
+    <string name="list_separator">", "</string>
+    <string name="apk_list_and">%1$s and %2$s</string>
+    <string name="apk_list_or">%1$s or %2$s</string>
+    <string name="apk_abi_arm64">64-bit ARM</string>
+    <string name="apk_abi_arm32">32-bit ARM</string>
+    <string name="apk_abi_x86">Intel/AMD (%1$s)</string>
+    <string name="apk_android_versions">Android %1$s</string>
 
     <string name="apk_not_app">This file is not an Android app (APK).</string>
     <string name="apk_app_bundle">This is an app bundle (APKS, XAPK or APKM): the app is split over several APK files. Nestbox installs single APK files only. Look for a single-APK (\"universal\") download of the app.</string>

@@ -194,14 +194,17 @@ object ApkCheck {
     fun systemName(api: Int): String =
         Library.androidVersion(api)?.let { "Android $it (API $api)" } ?: "API $api"
 
-    private fun abiNames(abis: Set<String>): String = abis.sorted().map {
-        when (it) {
-            "x86", "x86_64" -> "Intel/AMD ($it)"
-            Library.ARM64 -> "64-bit ARM"
-            ARM32, ARM_OLD -> "32-bit ARM"
-            else -> it
-        }
-    }.distinct().joinToString(" and ")
+    private fun abiNames(abis: Set<String>): UiList = UiList(
+        abis.sorted().map { abi ->
+            when (abi) {
+                "x86", "x86_64" -> msg(R.string.apk_abi_x86, abi)
+                Library.ARM64 -> msg(R.string.apk_abi_arm64)
+                ARM32, ARM_OLD -> msg(R.string.apk_abi_arm32)
+                else -> abi
+            }
+        }.distinct(),
+        R.string.apk_list_and,
+    )
 
     /**
      * Where [app] would go instead: the user's other virtual phones, else
@@ -222,14 +225,13 @@ object ApkCheck {
         return null
     }
 
-    private fun versions(app: App, systems: List<System>): String? =
+    private fun versions(app: App, systems: List<System>): UiText? =
         systems.filter { fits(app, it) }.map { it.api }.distinct().sorted()
             .map { Library.androidVersion(it) ?: "API $it" }
             .takeIf { it.isNotEmpty() }
-            ?.let { "Android " + orList(it) }
+            ?.let { msg(R.string.apk_android_versions, orList(it)) }
 
-    private fun orList(items: List<String>): String =
-        if (items.size == 1) items[0] else items.dropLast(1).joinToString(", ") + " or " + items.last()
+    private fun orList(items: List<String>): UiList = UiList(items, R.string.apk_list_or)
 
     // ---- The guest's answer.
 

@@ -54,6 +54,8 @@ object VmClient {
     enum class Start { STARTED, ALREADY_RUNNING, NO_SLOT, FAILED }
 
     private var bound = false
+    /** The UI process's application context, for messages resolved after a service dies. */
+    private var appContext: Context? = null
     private val main = Handler(Looper.getMainLooper())
 
     /** A caller waiting for a service: [ready] is asked again on every answer; then [block] runs once. */
@@ -96,7 +98,10 @@ object VmClient {
             service = null
             val last = _slots.value[index]
             if (last.state != VmState.STOPPED) {
-                set(index, VmStateMachine.Status(VmState.STOPPED, last.containerId, error = "The guest's process ended unexpectedly."))
+                val error = appContext?.let {
+                    AppLanguageStore.wrap(it).getString(R.string.vm_process_ended)
+                }
+                set(index, VmStateMachine.Status(VmState.STOPPED, last.containerId, error = error))
             }
         }
     }
@@ -122,6 +127,7 @@ object VmClient {
         if (bound) return
         bound = true
         val app = context.applicationContext
+        appContext = app
         // Important: the slots count as much as this process does. While the
         // app is on the screen they are in the phone's top-app group, and a
         // guest started then stays in it (host-ipc.md section 2); without,

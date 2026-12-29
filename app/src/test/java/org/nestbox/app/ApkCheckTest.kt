@@ -26,6 +26,7 @@ class ApkCheckTest {
         ApkCheck.App("Game", min, target, abis, v1)
 
     private fun t(id: Int, vararg args: Any) = UiText(id, args.toList())
+    private fun list(conjunction: Int, vararg items: Any) = UiList(items.toList(), conjunction)
 
     @Test
     fun aPlainAppFitsEverywhere() {
@@ -55,7 +56,14 @@ class ApkCheckTest {
     @Test
     fun intelOnlyFitsNowhere() {
         val p = ApkCheck.problem(app(abis = setOf("x86", "x86_64")), pie)!!
-        assertEquals(t(R.string.apk_no_arm_code, "Game", "Intel/AMD (x86) and Intel/AMD (x86_64)"), p)
+        assertEquals(
+            t(
+                R.string.apk_no_arm_code,
+                "Game",
+                list(R.string.apk_list_and, t(R.string.apk_abi_x86, "x86"), t(R.string.apk_abi_x86, "x86_64")),
+            ),
+            p,
+        )
         assertNull(ApkCheck.hint(app(abis = setOf("x86")), emptyList(), listOf(pie), listOf(kitkat, thirteen)))
     }
 
@@ -88,11 +96,17 @@ class ApkCheckTest {
             ApkCheck.hint(a, listOf("Old" to kitkat, "Pie" to pie), listOf(thirteen), emptyList()),
         )
         assertEquals(
-            t(R.string.apk_hint_make_phone, "Android 9 or 13"),
+            t(
+                R.string.apk_hint_make_phone,
+                t(R.string.apk_android_versions, list(R.string.apk_list_or, "9", "13")),
+            ),
             ApkCheck.hint(a, listOf("Old" to kitkat), listOf(pie, thirteen, nougat), emptyList()),
         )
         assertEquals(
-            t(R.string.apk_hint_get_system, "Android 9"),
+            t(
+                R.string.apk_hint_get_system,
+                t(R.string.apk_android_versions, list(R.string.apk_list_or, "9")),
+            ),
             ApkCheck.hint(app(min = 26, abis = setOf("armeabi-v7a")), emptyList(), listOf(nougat), listOf(pie, thirteen)),
         )
     }
