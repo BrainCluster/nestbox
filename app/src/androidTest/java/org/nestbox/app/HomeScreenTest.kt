@@ -23,9 +23,11 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasScrollAction
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -389,6 +391,19 @@ class HomeScreenTest {
         rule.onNodeWithText("Nestbox 0.3.0").assertExists()
         rule.onNodeWithText("Project page").performClick()
         assertEquals(listOf("openPage $PROJECT_PAGE"), calls)
+    }
+
+    @Test
+    fun languageMenuShowsTheLanguageDialog() {
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        show(HomeState(containers, emptyMap(), roms))
+        appMenu("Language")
+        rule.onNodeWithText("App language").assertExists()
+        rule.onNodeWithText("Follow system").assertExists()
+        rule.onNodeWithText("简体中文").assertExists()
+        rule.onNodeWithText("English").assertExists()
+        rule.onNodeWithText("OK").performClick()
+        rule.onNodeWithText("App language").assertDoesNotExist()
     }
 
     @Test
