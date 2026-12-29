@@ -208,7 +208,7 @@ open.
   running. (Rotation: section 11.)
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other. ROMs of Android 4.4
-  to 7.1 built from 2026-12-29 follow the phone instead (section 8.1); from
+  to 7.1 from release 0.7.0 follow the phone instead (section 8.1); from
   Android 9 the ticks come from the emulator's composer, which is not changed
   yet.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at

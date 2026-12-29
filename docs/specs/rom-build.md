@@ -305,7 +305,7 @@ What makes the ROM Nestbox's own rather than the emulator's (2026-11-27):
 | Boot animation | a nest box that fades in over three pulsing dots, 256x256 at 20 fps, drawn by a script at build time (no image files in the repository) | `bootanimation/make.py` |
 | Music starts (from 0.6.3) | its service opened its preferences for every app, which Android 7 refuses | `guest/patches/packages_apps_Music/prefs7.py` |
 | Values old apps expect (4.4, 5.1, 7.1) | there is no phone app, so `TelephonyManager` answered null, which crashed old games. An app with READ_PHONE_STATE now gets a made-up device ID, `01` as its software version and an empty phone number | `guest/patches/frameworks_base/deviceid.py` |
-| Frame times (4.4, 5.1, 7.1; ROMs from 2026-12-29) | surfaceflinger's 60 Hz ticks follow the phone's display (display-input.md section 8.1) | `guest/patches/frameworks_native/vsync.py`, `TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK` in `BoardConfig.mk` |
+| Frame times (4.4, 5.1, 7.1; ROMs from 0.7.0) | surfaceflinger's 60 Hz ticks follow the phone's display (display-input.md section 8.1) | `guest/patches/frameworks_native/vsync.py`, `TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK` in `BoardConfig.mk` |
 | Model name | `Nestbox phone`: old native games copy the model into 20 bytes, and the earlier `Nestbox virtual phone` overran them | `PRODUCT_MODEL` in the device's `.mk` |
 
 Settings' Bluetooth screens crashed without an adapter on Android 5.1, 7.1,
