@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +68,11 @@ object ProcessLimit {
     fun startDiscovery(context: Context) {
         if (mdns?.isRunning == true) return
         _state.value = discoveryStartState(_state.value)
+        startMdns(context)
+    }
+
+    /** Starts mDNS discovery without changing the visible state, for a retry. */
+    private fun startMdns(context: Context) {
         mdns = AdbMdns(context.applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { addr: InetAddress?, port: Int ->
             Log.i(TAG, "pairing service: $addr:$port")
             if (port > 0) {
@@ -75,8 +81,38 @@ object ProcessLimit {
                 if (_state.value.let { it is PairState.Searching || it is PairState.Ready || it is PairState.Failed }) {
                     _state.value = ready
                 }
+            } else {
+                // The pairing screen closed: forget its port, and a Ready
+                // notification goes back to looking for the next screen.
+                endpoint = null
+                if (_state.value is PairState.Ready) _state.value = PairState.Searching
             }
         }.also { it.start() }
+    }
+
+    /**
+     * True while a pairing screen is still to be found: before the first one
+     * appears, or after a failure whose screen has gone.
+     */
+    fun waitingForScreen(): Boolean {
+        val s = _state.value
+        return s is PairState.Searching || (s is PairState.Failed && endpoint == null)
+    }
+
+    /**
+     * Re-registers mDNS discovery. NsdManager can keep a known service name
+     * in its cache and then not call onServiceFound for the next pairing
+     * screen (the same service name again, with a new port). A fresh listener
+     * is told about the cached service. The gap lets NsdManager finish
+     * unregistering the old listener before it starts the new one.
+     */
+    suspend fun refreshDiscovery(context: Context) {
+        stopDiscovery()
+        delay(NSD_RESTART_MS)
+        when (_state.value) {
+            is PairState.Searching, is PairState.Ready, is PairState.Failed, is PairState.Working -> startMdns(context)
+            else -> {}
+        }
     }
 
     fun stopDiscovery() {
@@ -136,7 +172,6 @@ object ProcessLimit {
             if (!accepted) error(context.getString(R.string.pair_refused))
             paired = true
             ensureActive()
-            stopDiscovery()
             endpoint = null
 
             _state.value = PairState.Working(context.getString(R.string.pair_step_connecting))
@@ -200,6 +235,8 @@ object ProcessLimit {
     }
 
     private const val TAG = "NestboxPairing"
+    /** How long NsdManager gets to finish unregistering discovery before it is started again. */
+    private const val NSD_RESTART_MS = 600L
 
     /** Runs [command] and returns its output. libadb ends a finished command with "Stream closed", not EOF. */
     private fun shell(adb: NestboxAdb, command: String): String =
