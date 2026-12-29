@@ -109,6 +109,9 @@ object ProcessLimit {
     suspend fun refreshDiscovery(context: Context) {
         stopDiscovery()
         delay(NSD_RESTART_MS)
+        // Something else started discovery in the meantime (for example after
+        // a failed attempt); keep that listener instead of replacing it.
+        if (mdns != null) return
         when (_state.value) {
             is PairState.Searching, is PairState.Ready, is PairState.Failed, is PairState.Working -> startMdns(context)
             else -> {}
