@@ -25,6 +25,8 @@ class ApkCheckTest {
     private fun app(min: Int = 16, target: Int = 30, abis: Set<String> = emptySet(), v1: Boolean = true) =
         ApkCheck.App("Game", min, target, abis, v1)
 
+    private fun t(id: Int, vararg args: Any) = UiText(id, args.toList())
+
     @Test
     fun aPlainAppFitsEverywhere() {
         for (s in listOf(kitkat, lollipop, nougat, pie, thirteen)) assertNull(ApkCheck.problem(app(), s))
@@ -33,13 +35,13 @@ class ApkCheckTest {
     @Test
     fun tooNewForTheSystem() {
         val p = ApkCheck.problem(app(min = 26), nougat)!!
-        assertEquals("Game needs Android 8.0 (API 26) or newer. This virtual phone runs Android 7.1 (API 25).", p)
+        assertEquals(t(R.string.apk_needs_android, "Game", "Android 8.0 (API 26)", "Android 7.1 (API 25)"), p)
     }
 
     @Test
     fun thirtyTwoBitOnlyOnASixtyFourBitOnlySystem() {
         val p = ApkCheck.problem(app(abis = setOf("armeabi-v7a")), thirteen)!!
-        assertEquals("Game has 32-bit code only, and this virtual phone (Android 13, API 33) runs 64-bit apps only.", p)
+        assertEquals(t(R.string.apk_only_32bit, "Game", "Android 13, API 33"), p)
         assertNull(ApkCheck.problem(app(abis = setOf("armeabi-v7a")), pie))
         assertNull(ApkCheck.problem(app(abis = setOf("armeabi")), kitkat))
     }
@@ -47,13 +49,13 @@ class ApkCheckTest {
     @Test
     fun sixtyFourBitOnlyOnKitKat() {
         val p = ApkCheck.problem(app(abis = setOf("arm64-v8a")), kitkat)!!
-        assertTrue(p, "64-bit code only" in p && "32-bit apps only" in p)
+        assertEquals(R.string.apk_only_64bit, p.id)
     }
 
     @Test
     fun intelOnlyFitsNowhere() {
         val p = ApkCheck.problem(app(abis = setOf("x86", "x86_64")), pie)!!
-        assertTrue(p, "Intel/AMD (x86) and Intel/AMD (x86_64)" in p && "any of them" in p)
+        assertEquals(t(R.string.apk_no_arm_code, "Game", "Intel/AMD (x86) and Intel/AMD (x86_64)"), p)
         assertNull(ApkCheck.hint(app(abis = setOf("x86")), emptyList(), listOf(pie), listOf(kitkat, thirteen)))
     }
 
@@ -67,7 +69,7 @@ class ApkCheckTest {
     @Test
     fun v2OnlySignatureBefore7() {
         val a = app(v1 = false)
-        assertTrue(ApkCheck.problem(a, lollipop)!!.contains("before 7.0"))
+        assertEquals(R.string.apk_v2_only, ApkCheck.problem(a, lollipop)!!.id)
         assertNull(ApkCheck.problem(a, nougat))
     }
 
@@ -75,22 +77,22 @@ class ApkCheckTest {
     fun oldTargetIsRefusedOnlyFromAndroid14() {
         assertNull(ApkCheck.problem(app(target = 19), thirteen))
         val fourteen = ApkCheck.System(34, listOf("arm64-v8a"), 23)
-        assertTrue(ApkCheck.problem(app(target = 19), fourteen)!!.contains("Android 6.0 (API 23) or newer"))
+        assertEquals(R.string.apk_old_target, ApkCheck.problem(app(target = 19), fourteen)!!.id)
     }
 
     @Test
     fun hintPrefersTheUsersOtherPhones() {
         val a = app(min = 26)
         assertEquals(
-            "Your virtual phone \"Pie\" can run it.",
+            t(R.string.apk_hint_phone, "\"Pie\""),
             ApkCheck.hint(a, listOf("Old" to kitkat, "Pie" to pie), listOf(thirteen), emptyList()),
         )
         assertEquals(
-            "Make a virtual phone with Android 9 or 13 to run it.",
+            t(R.string.apk_hint_make_phone, "Android 9 or 13"),
             ApkCheck.hint(a, listOf("Old" to kitkat), listOf(pie, thirteen, nougat), emptyList()),
         )
         assertEquals(
-            "Get Android 9 on the Systems tab and make a virtual phone with it.",
+            t(R.string.apk_hint_get_system, "Android 9"),
             ApkCheck.hint(app(min = 26, abis = setOf("armeabi-v7a")), emptyList(), listOf(nougat), listOf(pie, thirteen)),
         )
     }
@@ -122,21 +124,27 @@ class ApkCheckTest {
     @Test
     fun pmCodes() {
         assertEquals(
-            "Game needs Android 11 (API 30) or newer. This virtual phone runs Android 7.1 (API 25).",
+            t(R.string.apk_needs_android, t(R.string.apk_the_app), "Android 11 (API 30)", "Android 7.1 (API 25)"),
             ApkCheck.pmFailure("Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #30 (current version is #25)]", null, nougat)
-                .replace("The app", "Game"),
         )
-        assertTrue(
+        assertEquals(
+            t(R.string.apk_pm_google_library, "Game", "com.google.android.maps"),
             ApkCheck.pmFailure(
                 "Failure [INSTALL_FAILED_MISSING_SHARED_LIBRARY: Package couldn't be installed: requires unavailable shared library com.google.android.maps; failing!]",
                 app(), nougat,
-            ).contains("Google library (com.google.android.maps)"),
+            ),
         )
-        assertTrue(ApkCheck.pmFailure("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", app(), nougat).contains("newer version"))
-        assertTrue(ApkCheck.pmFailure("Failure [INSTALL_FAILED_SOMETHING_NEW]", app(), nougat).contains("INSTALL_FAILED_SOMETHING_NEW"))
-        assertTrue(ApkCheck.pmFailure("Error: Could not access the Package Manager.  Is the system running?", app(), nougat).contains("still starting"))
-        assertTrue(ApkCheck.pmFailure("\n(timed out after 300 s)", app(), nougat).contains("too long"))
-        assertTrue(ApkCheck.pmFailure("", app(), nougat).contains("did not answer"))
+        assertEquals(t(R.string.apk_pm_newer_installed, "Game"), ApkCheck.pmFailure("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", app(), nougat))
+        assertEquals(
+            t(R.string.apk_pm_refused, "INSTALL_FAILED_SOMETHING_NEW"),
+            ApkCheck.pmFailure("Failure [INSTALL_FAILED_SOMETHING_NEW]", app(), nougat),
+        )
+        assertEquals(
+            t(R.string.apk_pm_still_starting),
+            ApkCheck.pmFailure("Error: Could not access the Package Manager.  Is the system running?", app(), nougat),
+        )
+        assertEquals(t(R.string.apk_pm_too_long), ApkCheck.pmFailure("\n(timed out after 300 s)", app(), nougat))
+        assertEquals(t(R.string.apk_pm_no_answer), ApkCheck.pmFailure("", app(), nougat))
     }
 
     @Test
@@ -178,8 +186,8 @@ class ApkCheckTest {
         assertFalse(ApkCheck.archive(zip("AndroidManifest.xml", "META-INF/com/android/build/gradle/app-metadata.properties")).v1Signed)
 
         val bundle = ApkCheck.archive(zip("manifest.json", "base.apk", "config.arm64_v8a.apk"))
-        assertTrue(ApkCheck.notAnApp(bundle).contains("app bundle"))
+        assertEquals(t(R.string.apk_app_bundle), ApkCheck.notAnApp(bundle))
         val text = tmp.newFile().apply { writeText("hello") }
-        assertEquals("This file is not an Android app (APK).", ApkCheck.notAnApp(ApkCheck.archive(text)))
+        assertEquals(t(R.string.apk_not_app), ApkCheck.notAnApp(ApkCheck.archive(text)))
     }
 }

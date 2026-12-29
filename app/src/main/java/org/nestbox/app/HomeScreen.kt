@@ -882,7 +882,11 @@ private fun InstalledRom(
                 }
             }
             IconButton(onClick = onDelete, enabled = !busy, modifier = Modifier.testTag("delete-rom-${r.id}")) {
-                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.action_delete) + " ${r.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = stringResource(R.string.rom_delete_description, r.name),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

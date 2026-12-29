@@ -70,7 +70,10 @@ object ApkInstaller {
             // parser and the zip's entries (ApkCheck).
             val pm = context.packageManager
             val info = pm.getPackageArchiveInfo(apk.path, 0)
-                ?: return Outcome.Failed(ApkCheck.notAnApp(ApkCheck.archive(apk)))
+                ?: run {
+                    val notApp = ApkCheck.notAnApp(ApkCheck.archive(apk))
+                    return Outcome.Failed(context.getString(notApp))
+                }
             val ai = info.applicationInfo
             ai?.let {
                 it.sourceDir = apk.path
@@ -86,7 +89,10 @@ object ApkInstaller {
                 v1Signed = zip.v1Signed,
             )
             val sys = ApkCheck.system(Vm.containerDir(context, id))
-            ApkCheck.problem(app, sys)?.let { p -> return Outcome.Failed(whereElse(context, app, id)?.let { "$p\n\n$it" } ?: p) }
+            ApkCheck.problem(app, sys)?.let { p ->
+                val problem = context.getString(p)
+                return Outcome.Failed(whereElse(context, app, id)?.let { "$problem\n\n$it" } ?: problem)
+            }
 
             // pm is a shell script; the loader starts native programs only.
             val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
@@ -94,7 +100,8 @@ object ApkInstaller {
             return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)
             } else {
-                Outcome.Failed(ApkCheck.pmFailure(r.output, app, sys))
+                val failure = ApkCheck.pmFailure(r.output, app, sys)
+                Outcome.Failed(context.getString(failure))
             }
         } finally {
             apk.delete()
@@ -191,7 +198,10 @@ object ApkInstaller {
             }
             val base = staged.first().first
             val info = pm.getPackageArchiveInfo(base.path, 0)
-                ?: return Outcome.Failed(ApkCheck.notAnApp(ApkCheck.archive(base)))
+                ?: run {
+                    val notApp = ApkCheck.notAnApp(ApkCheck.archive(base))
+                    return Outcome.Failed(context.getString(notApp))
+                }
             val parsed = info.applicationInfo
             parsed?.let {
                 it.sourceDir = base.path
@@ -207,7 +217,10 @@ object ApkInstaller {
                 v1Signed = zip.v1Signed,
             )
             val sys = ApkCheck.system(Vm.containerDir(context, id))
-            ApkCheck.problem(app, sys)?.let { p -> return Outcome.Failed(whereElse(context, app, id)?.let { "$p\n\n$it" } ?: p) }
+            ApkCheck.problem(app, sys)?.let { p ->
+                val problem = context.getString(p)
+                return Outcome.Failed(whereElse(context, app, id)?.let { "$problem\n\n$it" } ?: problem)
+            }
             val testOnly = parsed != null && (parsed.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
             val r = if (staged.size == 1) {
                 installSingle(context, id, staged[0].second, testOnly, info.packageName)
@@ -217,7 +230,8 @@ object ApkInstaller {
             return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)
             } else {
-                Outcome.Failed(ApkCheck.pmFailure(r.output, app, sys))
+                val failure = ApkCheck.pmFailure(r.output, app, sys)
+                Outcome.Failed(context.getString(failure))
             }
         } finally {
             for ((file, _) in staged) file.delete()
@@ -230,11 +244,12 @@ object ApkInstaller {
             .map { it.name to ApkCheck.system(Vm.containerDir(context, it.id)) }
         val roms = Library.roms(context.filesDir)
         val have = roms.map { it.androidApi }.toSet()
-        return ApkCheck.hint(
+        val hint = ApkCheck.hint(
             app,
             phones,
             roms.map { ApkCheck.system(it) },
             RomCatalog.entries.filter { it.androidApi !in have }.map { ApkCheck.system(it) },
-        )
+        ) ?: return null
+        return context.getString(hint)
     }
 }
