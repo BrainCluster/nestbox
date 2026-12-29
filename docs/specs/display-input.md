@@ -207,14 +207,10 @@ open.
 - The mode is set per container at start (section 10); no resize while
   running. (Rotation: section 11.)
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
-  timer, so guest and host frames beat against each other. Measured on the F3
-  on 2026-12-28 (4.4, an animation at 60 frames a second, `dumpsys
-  SurfaceFlinger --latency` of the guest's surface): the phone's "60 Hz" mode
-  runs at 60.57 Hz (16.51 ms), and 1.4 frames a second stay on the screen for
-  two or more periods; the difference in rate alone accounts for 0.6. ROMs of
-  Android 4.4 to 7.1 built from 2026-12-29 can follow the phone (section
-  8.1); from Android 9 the ticks come from the emulator's composer, which is
-  not changed yet.
+  timer, so guest and host frames beat against each other. ROMs of Android 4.4
+  to 7.1 built from 2026-12-29 follow the phone instead (section 8.1); from
+  Android 9 the ticks come from the emulator's composer, which is not changed
+  yet.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
@@ -242,6 +238,17 @@ the file is more than 5 s old. `TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK` makes
 surfaceflinger listen to the ticks for as long as frames are shown. Without
 it, surfaceflinger stops listening once it knows the rate, and has no fences
 to notice a drift with.
+
+Measured on the F3 on 2026-12-29 (4.4, an animation at 60 frames a second,
+20 s each way): the phone's "60 Hz" mode runs at 60.5 Hz. With the guest's own
+60 Hz, 0.6 frames a second stay on the screen for two periods, as the
+difference in rate predicts; with the phone's times, none do.
+
+To measure it, read `dumpsys SurfaceFlinger --latency` of the guest's surface
+at least twice a second: it keeps about one second of frames, and those missed
+between two readings look like late ones. The guest maps the file once, so to
+switch it off for a comparison move it away and back; a new file in its place
+is not seen until the guest starts again.
 
 ## 9. GPU rendering
 
