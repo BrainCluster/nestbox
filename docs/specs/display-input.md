@@ -209,7 +209,7 @@ open.
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other. ROMs of Android 4.4
   to 7.1 from release 0.7.0 follow the phone instead (section 8.1), and
-  Android 9 to 13 from the next ROM build.
+  those of Android 9 to 13 built since 2026-12-30.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
@@ -261,8 +261,8 @@ Opening and closing the app list four times (four rounds each): 11 to 17
 pictures a round stayed for two periods with the emulator's composer, 3 to 5
 with the patched one.
 
-These were test builds of the two files in an existing virtual phone, not yet
-a whole ROM. An app's own `dumpsys gfxinfo` does not show the difference: it
+These were test builds of the two files in an existing virtual phone. The
+whole ROM, built the same day, has 0 to 0.03 (three runs of 30 s). An app's own `dumpsys gfxinfo` does not show the difference: it
 times the drawing, not when the picture reaches the screen.
 
 Android 11 to 13 have a newer composer
@@ -293,8 +293,10 @@ periods, a second (one to three runs):
 | 13 | 1.16 | 0.54 | 0 |
 
 In "all of it" the composer's ticks were changed by a small library around it
-and surfaceflinger's condition in the binary, in existing virtual phones; the
-source patches are not in a ROM yet.
+and surfaceflinger's condition in the binary, in existing virtual phones. The
+ROMs built from the source patches the same day have none in 11, 12 and 13
+(three runs of 20 to 25 s each). A picture is ready about 40 ms before it is
+shown there; that did not get shorter.
 
 To measure it, read `dumpsys SurfaceFlinger --latency` of the guest's surface
 at least twice a second: it keeps about one second of frames, and those missed
