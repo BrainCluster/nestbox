@@ -208,14 +208,14 @@ open.
   running. (Rotation: section 11.)
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other. ROMs of Android 4.4
-  to 7.1 from release 0.7.0 follow the phone instead (section 8.1); from
-  Android 9 the ticks come from the emulator's composer, which is not changed
-  yet.
+  to 7.1 from release 0.7.0 follow the phone instead (section 8.1), and
+  Android 9 from the next ROM build. In Android 11 to 13 the ticks come from
+  newer versions of the emulator's composer, which are not changed yet.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
 
-### 8.1 The phone's frame times (Android 4.4, 5.1, 7.1)
+### 8.1 The phone's frame times (Android 4.4, 5.1, 7.1, 9)
 
 While a guest is shown, `HostVsync` in the app writes the display's timing
 twice a second to `root/dev/nbvsync`, 24 bytes, little-endian:
@@ -243,6 +243,28 @@ Measured on the F3 on 2026-12-29 (4.4, an animation at 60 frames a second,
 20 s each way): the phone's "60 Hz" mode runs at 60.5 Hz. With the guest's own
 60 Hz, 0.6 frames a second stay on the screen for two periods, as the
 difference in rate predicts; with the phone's times, none do.
+
+Android 9 has a hardware composer, the emulator's
+(`device/generic/goldfish/hwcomposer`), whose own thread makes the ticks. It
+slept for 1/60 s after each one, so it was slower than 60 Hz.
+`guest/patches/device_goldfish/hwcvsync.py` gives it the same phone's times,
+and without them a 60 Hz clock that loses nothing. The composer returns no
+present fences, so Android 9 needs `TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK`
+too. Measured on the F3 on 2026-12-30, the same animation:
+
+| Android 9 | Frames shown for two periods, a second |
+|---|---|
+| the emulator's composer | 1.21 |
+| patched, without the phone's times | 0.52 |
+| patched, with the phone's times | 0 |
+
+Opening and closing the app list four times (four rounds each): 11 to 17
+pictures a round stayed for two periods with the emulator's composer, 3 to 5
+with the patched one.
+
+These were test builds of the two files in an existing virtual phone, not yet
+a whole ROM. An app's own `dumpsys gfxinfo` does not show the difference: it
+times the drawing, not when the picture reaches the screen.
 
 To measure it, read `dumpsys SurfaceFlinger --latency` of the guest's surface
 at least twice a second: it keeps about one second of frames, and those missed

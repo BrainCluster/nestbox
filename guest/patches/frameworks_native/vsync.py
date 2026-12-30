@@ -85,14 +85,20 @@ NEW = """    static nsecs_t lastVsync = 0;
 """
 INCLUDE = "#include <utils/Errors.h>\n"
 
-base = Path(sys.argv[1]) / "services/surfaceflinger/DisplayHardware"
-path = base / "HWComposer_hwc1.cpp"
-if not path.exists():
-    path = base / "HWComposer.cpp"
-s = path.read_bytes().decode("utf-8")
-if s.count(LOOP) != 1 or s.count(OLD) != 1 or s.count(INCLUDE) != 1 or "namespace android {\n" not in s:
-    sys.exit(f"vsync.py: {path} is not as expected")
-s = s.replace(INCLUDE, "#include <fcntl.h>\n#include <sys/mman.h>\n#include <sys/stat.h>\n#include <unistd.h>\n" + INCLUDE)
-s = s.replace(LOOP, HELPER.lstrip("\n") + LOOP).replace(OLD, NEW)
-path.write_bytes(s.encode("utf-8"))
-print("vsync.py: patched", path)
+
+def main():
+    base = Path(sys.argv[1]) / "services/surfaceflinger/DisplayHardware"
+    path = base / "HWComposer_hwc1.cpp"
+    if not path.exists():
+        path = base / "HWComposer.cpp"
+    s = path.read_bytes().decode("utf-8")
+    if s.count(LOOP) != 1 or s.count(OLD) != 1 or s.count(INCLUDE) != 1 or "namespace android {\n" not in s:
+        sys.exit(f"vsync.py: {path} is not as expected")
+    s = s.replace(INCLUDE, "#include <fcntl.h>\n#include <sys/mman.h>\n#include <sys/stat.h>\n#include <unistd.h>\n" + INCLUDE)
+    s = s.replace(LOOP, HELPER.lstrip("\n") + LOOP).replace(OLD, NEW)
+    path.write_bytes(s.encode("utf-8"))
+    print("vsync.py: patched", path)
+
+
+if __name__ == "__main__":
+    main()

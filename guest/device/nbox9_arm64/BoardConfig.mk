@@ -9,5 +9,10 @@ include build/make/target/board/generic_arm64/BoardConfig.mk
 BOARD_SYSTEMIMAGE_PARTITION_SIZE := 2147483648
 BOARD_VENDORIMAGE_PARTITION_SIZE := 209715200
 
+# SurfaceFlinger listens to the composer's ticks for as long as frames are
+# shown (hwcvsync.py): the composer gives it no present fences to notice a
+# drift with.
+TARGET_RUNNING_WITHOUT_SYNC_FRAMEWORK := true
+
 # Compile the framework ahead of time: the first boot has no time for it.
 WITH_DEXPREOPT := true

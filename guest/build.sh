@@ -445,6 +445,9 @@ patches9() {
     git -C "$AOSP/system/extras" checkout -q -- su/su.cpp
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.cpp
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
+    # The composer's ticks from the phone's display.
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- hwcomposer/hwcomposer.cpp
+    python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" "$AOSP/device/generic/goldfish"
     no_bluetooth 9
     sound
 }
