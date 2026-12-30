@@ -40,9 +40,15 @@ struct SockaddrUn {
 
 /// `open` of the device. Without a supervisor (a command run outside a
 /// booted guest) the device does not exist.
+///
+/// `O_NONBLOCK` is ignored. Only `qemu_pipe_open` of Android 11 and later
+/// asks for it (graphics; what polls sets it with `fcntl`), and it answers
+/// `EAGAIN` by trying again at once: a guest thread that waited for the
+/// renderer kept a core busy, at a higher priority than the renderer's
+/// thread, which could then not run there.
 pub fn open(flags: u32) -> isize {
-    // SOCK_CLOEXEC and SOCK_NONBLOCK have the values of the open flags.
-    let kind = SOCK_STREAM | (flags & (O_CLOEXEC | O_NONBLOCK)) as usize;
+    // SOCK_CLOEXEC has the value of the open flag.
+    let kind = SOCK_STREAM | (flags & O_CLOEXEC) as usize;
     // SAFETY: plain syscalls on local data.
     unsafe {
         let fd = sys!(nr::SOCKET, AF_UNIX, kind, 0);

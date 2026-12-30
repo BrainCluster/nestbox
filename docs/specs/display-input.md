@@ -209,13 +209,12 @@ open.
 - No vsync from the host: the guest's surfaceflinger runs its own 60 Hz
   timer, so guest and host frames beat against each other. ROMs of Android 4.4
   to 7.1 from release 0.7.0 follow the phone instead (section 8.1), and
-  Android 9 from the next ROM build. In Android 11 to 13 the ticks come from
-  newer versions of the emulator's composer, which are not changed yet.
+  Android 9 to 13 from the next ROM build.
 - In software mode the guest has OpenGL ES 1 only; its Gallery crashes at
   start. GPU mode (section 9) is the default from the app.
 - No pointer devices (mouse, stylus), no physical keyboard, no IME bridge.
 
-### 8.1 The phone's frame times (Android 4.4, 5.1, 7.1, 9)
+### 8.1 The phone's frame times
 
 While a guest is shown, `HostVsync` in the app writes the display's timing
 twice a second to `root/dev/nbvsync`, 24 bytes, little-endian:
@@ -265,6 +264,37 @@ with the patched one.
 These were test builds of the two files in an existing virtual phone, not yet
 a whole ROM. An app's own `dumpsys gfxinfo` does not show the difference: it
 times the drawing, not when the picture reaches the screen.
+
+Android 11 to 13 have a newer composer
+(`device/generic/goldfish-opengl/system/hwc2`), which kept an exact 60 Hz of
+its own. The same script patches it. SurfaceFlinger is also newer: it learns
+the rate from six ticks and then stops listening. The property that took the
+place of the flag, `ro.surface_flinger.running_without_sync_framework`, makes
+it worse there (Android 13: 1.29 late frames a second), because surfaceflinger
+forgets the rate each time it starts to listen again, several times a second.
+Instead `guest/patches/frameworks_native/keeplistening.py` lets it go on
+listening until 750 ms after an app last asked for a frame.
+
+About half of the late frames of these versions had another cause, in the
+runtime. Their `qemu_pipe_open` opens the pipe with `O_NONBLOCK` and answers
+`EAGAIN` by trying again at once. A guest thread that waited for the renderer
+so kept a core busy, at a higher priority than the renderer's threads, and
+about once a second something waited 10 to 45 ms for one of them. nb-shim now
+ignores `O_NONBLOCK` when the pipe is opened (`gfpipe.rs`). This comes with
+the app and needs no new ROM.
+
+Measured on the F3 on 2026-12-30, the same animation, frames shown for two
+periods, a second (one to three runs):
+
+| Android | before | pipe fix, 0.7.0 ROM | all of it |
+|---|---|---|---|
+| 11 | 0.94 | 0.50-0.51 | 0-0.07 |
+| 12 | 0.65 | 0.50-0.57 | 0 |
+| 13 | 1.16 | 0.54 | 0 |
+
+In "all of it" the composer's ticks were changed by a small library around it
+and surfaceflinger's condition in the binary, in existing virtual phones; the
+source patches are not in a ROM yet.
 
 To measure it, read `dumpsys SurfaceFlinger --latency` of the guest's surface
 at least twice a second: it keeps about one second of frames, and those missed

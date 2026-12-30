@@ -261,9 +261,11 @@ nestbox_new_tree() {
 }
 
 # The patches for Android 10 and later: the libc fast path (R4) in the
-# syscall stub generator (the tree has no stub files any more) and su (R7).
+# syscall stub generator (the tree has no stub files any more), su (R7) and
+# the phone's frame times: the emulator's composer ticks with them, and
+# SurfaceFlinger keeps listening to it.
 patches10() {
-    local bionic=$AOSP/bionic
+    local bionic=$AOSP/bionic composer
     git -C "$bionic" checkout -q -- libc/tools/gensyscalls.py
     python3.8 "$HERE/patches/bionic/fastpath.py" "$bionic"
     git -C "$AOSP/system/extras" checkout -q -- su/su.cpp
@@ -273,6 +275,19 @@ patches10() {
     case "$(cat "$AOSP/.nestbox-tag")" in
         android-12.*|android-13.*) no_bluetooth 12 ;;
     esac
+    case "$(cat "$AOSP/.nestbox-tag")" in
+        android-11.*) composer=EmuHWC2.cpp ;;
+        android-12.*) composer=Display.cpp ;;
+        android-13.*) composer=VsyncThread.cpp ;;
+        *) die "no frame times patch for $(cat "$AOSP/.nestbox-tag")" ;;
+    esac
+    composer=system/hwc2/$composer
+    git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- "$composer"
+    python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" \
+        "$AOSP/device/generic/goldfish-opengl/$composer"
+    git -C "$AOSP/frameworks/native" checkout -q -- \
+        services/surfaceflinger/Scheduler/Scheduler.cpp
+    python3.8 "$HERE/patches/frameworks_native/keeplistening.py" "$AOSP/frameworks/native"
     sound
 }
 
@@ -447,7 +462,8 @@ patches9() {
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # The composer's ticks from the phone's display.
     git -C "$AOSP/device/generic/goldfish" checkout -q -- hwcomposer/hwcomposer.cpp
-    python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" "$AOSP/device/generic/goldfish"
+    python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" \
+        "$AOSP/device/generic/goldfish/hwcomposer/hwcomposer.cpp"
     no_bluetooth 9
     sound
 }
