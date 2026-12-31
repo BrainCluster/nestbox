@@ -18,7 +18,11 @@ This release was chosen because it is self-contained and speaks the base
 protocol (render control, GLES 1.1, GLES 2.0) that an Android 7.1 guest's
 `libEGL_emulation`, `libGLESv1_CM_emulation`, `libGLESv2_emulation` and
 `gralloc.ranchu` use. Later releases add GLES 3 and optional features the
-guest only uses when the host advertises them.
+guest only uses when the host advertises them. The GLES 3 commands (opcodes
+2256 to 2474) come from such a release: `gles2.in`, `gles2.attrib` and
+`gles2.types` have them from branch `emu-31-release`, without the marks its
+snapshots need; their numbers and arguments are those of Android 9 to 13's
+encoders. What they do in `GLESv2Decoder.cpp` is Nestbox's own.
 
 Not copied from upstream: the desktop-GL translator (`Translator/`), the
 Windows, macOS and X11 window code, unit tests, bundled GL headers (the
@@ -41,18 +45,21 @@ Every change is marked with a `Nestbox:` comment.
 | `host/libs/GLESv2_dec/GLESv2Decoder.cpp` | `glShaderString`: whole-word `samplerExternalOES` the guest's encoder left (Android 11's Skia writes `precision mediump samplerExternalOES;`, which the encoder skips after deleting the shader's `#extension` line) becomes `sampler2D`, as the encoder does for declarations; without it the driver refused the shader and hardware bitmaps were not drawn (card E11) |
 | `host/libs/GLESv1_dec/GLESv1Decoder.*`, `host/libs/GLESv2_dec/GLESv2Decoder.*`, `shared/OpenglCodecCommon/GLDecoderContextData.h` | draws leave out enabled vertex arrays that have no data, or client data for fewer vertices than the draw needs (GL ES 1 without vertices: no draw), and indexed draws need an index buffer or enough indices. The driver runs here and read such arrays at address 0, which ended the renderer and with it the whole virtual phone. Guests send them when a program enables an array it never described, describes it in a way the driver refuses, or is made for Android 1.x and passes a buffer that is not direct (Android 4.4 then sends no pointer at all). Tests: `testapps/misbehave`, modes `gl1arrays`, `gl2arrays` |
 | `host/libs/GLESv2_dec/GLESv2Decoder.*` | `GL_MAX_VERTEX_ATTRIBS` is at most 16, the length of the guest library's own list (`CODEC_MAX_VERTEX_ATTRIBUTES`), as in the emulator. Up to Android 11 that library passes the renderer's answer on and checks indices against it: told an Adreno's 32, Android 11's Skia switched off arrays 16 to 31, which wrote past the end of the list and damaged the heap (Settings, SystemUI and the launcher crashed at random). Test: `testapps/misbehave`, mode `gl2limits` |
+| `host/libs/GLESv2_dec/gles2.*`, `GLESv2Decoder.*`, `shared/OpenglCodecCommon/GLDecoderContextData.h` | GLES 3: mapped buffers, sync objects as numbers (a 32-bit guest keeps 32 bits of them), draws with instances, whose arrays without data are left out like the other draws', and no program binaries (display-input.md section 9.8) |
+| `host/libs/libOpenglRender/RenderContext.*`, `FrameBuffer.*`, `ColorBuffer.cpp` | GLES 3 contexts; a frame's copy leaves a program's own read framebuffer and `glReadBuffer` as they were |
 | `host/libs/libOpenglRender/FrameBuffer.cpp`, `.h`, `RenderThread.cpp`, `.h`, `RenderThreadInfo.h` | color buffer references are counted per guest process (each render thread knows its connection's pid); `releaseProcess` drops what a dead process still holds (see Glue) |
 | `host/libs/libOpenglRender/RenderThread.cpp` | a command that has not arrived whole does not go to the decoders: each piece of a video frame or texture waited for the lock of all render threads for nothing |
 | `host/libs/libOpenglRender/FrameFence.cpp`, `.h` (new), used in `RenderThread.cpp`, `ColorBuffer.cpp`, `FrameBuffer.cpp`, `RenderContext.cpp` | the guest's `glFinish` leaves a fence that the other contexts make the GPU wait for, instead of waiting for the GPU with the lock held (display-input.md section 9.7) |
-| `host/libs/libOpenglRender/FbConfig.cpp` | configs do not claim `EGL_OPENGL_ES3_BIT_KHR`: Android 11's compositor asks for an ES 3 context when they do, and the guest's EGL refuses it (card E11) |
-| `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1 and the extension list cut to a whitelist, `ANDROID_EMU_gles_no_host_error` for Android 9 only (display-input.md section 9.5); `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi; the calls emu-2.4 added (opcodes 10029 to 10035, `renderControl.in`) for Android 11's guest: `rcCreateColorBufferDMA` creates a buffer (`GL_RGB` there means RGBX_8888), the fence and DMA calls, which the guest uses only when the host offers them, are stubs (card E11); the later calls (opcodes 10036 to 10067, as in Android 13's guest): Android 13's composer creates the primary display with `rcCreateDisplayById` and `rcSetDisplayPoseDpi` at start whatever the host offers, so they answer success for display 0; the asynchronous forms do what their synchronous ones do; host composition, other displays, Vulkan, buffers and DMA reads are refused or ignored. `ColorBuffer.cpp`: half-float and 10-bit buffers (Android 12's surfaceflinger) are kept as RGBA8 |
+| `host/libs/libOpenglRender/FbConfig.cpp` | configs claim `EGL_OPENGL_ES3_BIT_KHR` only when the guest is offered GLES 3 (display-input.md section 9.8): Android 11's compositor asks for an ES 3 context when they do, and the guest's EGL refuses it otherwise (card E11) |
+| `host/libs/libOpenglRender/RenderControl.cpp` | `rcFBPost` counts frames (`nb_frame_posted`); `rcGetGLString`: version reported as ES 2.0 / ES-CM 1.1, or ES 3.0 for a GLES 3 context, and the extension list cut to a whitelist, `ANDROID_EMU_gles_max_version_3_0` for Android 9 and later (display-input.md section 9.8), `ANDROID_EMU_gles_no_host_error` for Android 9 only (display-input.md section 9.5); `rcQueryEGLString`: fixed EGL 1.4 and two image extensions; display density 320 dpi; the calls emu-2.4 added (opcodes 10029 to 10035, `renderControl.in`) for Android 11's guest: `rcCreateColorBufferDMA` creates a buffer (`GL_RGB` there means RGBX_8888), the fence and DMA calls, which the guest uses only when the host offers them, are stubs (card E11); the later calls (opcodes 10036 to 10067, as in Android 13's guest): Android 13's composer creates the primary display with `rcCreateDisplayById` and `rcSetDisplayPoseDpi` at start whatever the host offers, so they answer success for display 0; the asynchronous forms do what their synchronous ones do; host composition, other displays, Vulkan, buffers and DMA reads are refused or ignored. `ColorBuffer.cpp`: half-float and 10-bit buffers (Android 12's surfaceflinger) are kept as RGBA8 |
 | `host/libs/libOpenglRender/ColorBuffer.*`, `TextureDraw.*`, `FrameBuffer.*`, `RenderControl.cpp` | YUV buffers (Android 11 to 13's video): a color buffer created with the framework format YV12 or YUV_420_888 is RGBA here, and its content comes as one block of planes, which `drawYuv` converts (BT.709 from 1280 pixels up, else BT.601, as Android assumes). The guest's patched encoder (`nb-run.rs`, `PATCHES`) sends every whole buffer as an `rcUpdateColorBuffer` of `GL_LUMINANCE` bytes, height 1, with the real format and type in `x` and `y`. `ANDROID_EMU_YUV_Cache` is advertised, so that the guest leaves the conversion to the host |
 
 Why the string changes matter (each cost a debugging session):
 
 - With the host's `OpenGL ES 3.2` version string the guest's UI renderer
-  (hwui) uses pixel buffer objects, which this protocol cannot carry, and
-  then renders nothing: "Failed to map PBO", zero frames.
+  (hwui) uses pixel buffer objects, which Android 4.4 to 7.1's library
+  cannot carry, and then renders nothing: "Failed to map PBO", zero frames.
+  Only guests that are offered GLES 3 hear of it (display-input.md 9.8).
 - With the host's EGL extensions the guest's compositor sees
   `EGL_ANDROID_native_fence_sync`, fails to create a fence for each
   buffer it releases, and never shows a window's second frame.
@@ -222,8 +229,8 @@ back and the picture is black.
 - (Fixed 2026-12-31: a game that asks for an OpenGL ES 3 uniform block
   (`glGetUniformBlockIndex`) without looking at the version stood still
   with a black window: the decoders do not know the command, and the guest
-  waits for its answer. `RenderThread.cpp` answers "no such block", as a
-  phone's library does. OpenGL ES 3's vertex array objects, which a game
+  waits for its answer. The decoder knows it now, as all of OpenGL ES 3.
+  OpenGL ES 3's vertex array objects, which a game
   engine uses on an ES 2 context too, stopped a game in the same way; they
   now do what the ES 2 extension's calls do (`gles2.in`, opcodes 2256 to
   2259), and the guards against arrays without data follow the bound
@@ -264,4 +271,16 @@ back and the picture is black.
   while drawing. Checked 2026-12-14 with `-PnbGlErrors` on 7.1 and 4.4:
   no GL error. Most likely the failed per-frame copy above, which left
   `GL_INVALID_OPERATION` for the guest's next `glGetError`; card G12.)
+- (Fixed 2026-12-31: on Android 11 a window that software draws kept its old
+  picture where only a part was drawn anew. The mapper sends such a part
+  alone, and the patched encoder dropped its place (`UPDATE64_11` in
+  `nb-run.rs`). And 16-bit buffers read back as black: the driver does not
+  know the format the guest names. Test: `testapps/misbehave`, `part` and
+  `part16`.)
+- Android 12 and 13, with OpenGL ES 3: a program that reads a buffer by
+  mapping it, copies into it with `glCopyBufferSubData` and maps it again gets
+  the old content. The guest's library keeps the first copy and does not
+  notice this one change (`glReadPixels`, transform feedback and
+  `glBufferSubData` are fine). To fix in their next ROM build. Until then
+  check 27 of `nb.py guest cprog es3` fails there; it passes on 9 and 11.
 - No vsync from the host.

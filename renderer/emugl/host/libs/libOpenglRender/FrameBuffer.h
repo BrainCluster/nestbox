@@ -73,6 +73,7 @@ struct FrameBufferCaps {
     bool has_eglimage_renderbuffer;
     EGLint eglMajor;
     EGLint eglMinor;
+    bool gles3;  // Nestbox: the driver has GLES 3 contexts
 };
 
 // The FrameBuffer class holds the global state of the emulation library on
@@ -168,7 +169,7 @@ public:
     // one.
     // Return a new handle value, which will be 0 in case of error.
     HandleType createRenderContext(
-            int p_config, HandleType p_share, bool p_isGL2 = false);
+            int p_config, HandleType p_share, bool p_isGL2 = false, bool p_isGL3 = false);
 
     // Create a new WindowSurface instance from this display instance.
     // |p_config| is the index of one of the configs returned by getConfigs().

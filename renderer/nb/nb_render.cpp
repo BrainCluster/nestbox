@@ -78,6 +78,7 @@ std::vector<RenderThread*> s_threads;
 std::map<int, unsigned long long> s_procStart;
 // Set before a guest starts, read by the render threads (RenderControl.cpp).
 std::atomic<bool> s_noHostErrors{false};
+std::atomic<bool> s_gles3{false};
 
 void logLine(const char* fmt, ...) {
     va_list ap;
@@ -293,6 +294,8 @@ void nb_client_gone(void) {
 
 bool nb_no_host_errors(void) { return s_noHostErrors; }
 
+bool nb_gles3(void) { return s_gles3; }
+
 void nb_frame_posted(void) {
     uint32_t* t = s_trailer;
     if (t) __atomic_add_fetch(&t[1], 1, __ATOMIC_RELAXED);
@@ -436,6 +439,14 @@ Java_org_nestbox_app_Renderer_nativeSetSurface(JNIEnv* env, jobject, jobject sur
 JNIEXPORT void JNICALL
 Java_org_nestbox_app_Renderer_nativeSetNoHostErrors(JNIEnv*, jobject, jboolean on) {
     s_noHostErrors = on == JNI_TRUE;
+}
+
+// Offers the next guest GLES 3 if |on| and the driver has it; true if so.
+JNIEXPORT jboolean JNICALL
+Java_org_nestbox_app_Renderer_nativeSetGles3(JNIEnv*, jobject, jboolean on) {
+    FrameBuffer* fb = FrameBuffer::getFB();
+    s_gles3 = on == JNI_TRUE && fb && fb->getCaps().gles3;
+    return s_gles3 ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

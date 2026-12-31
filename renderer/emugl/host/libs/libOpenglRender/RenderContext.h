@@ -37,10 +37,12 @@ public:
     // |sharedContext| is either EGL_NO_CONTEXT of a host EGLContext handle.
     // |isGl2| is true iff the new context will be used with GLESv2, or
     // GLESv1 otherwise.
+    // Nestbox: |isGl3| asks for a GLES 3 context (with |isGl2|).
     static RenderContext *create(EGLDisplay display,
                                  EGLConfig config,
                                  EGLContext sharedContext,
-                                 bool isGL2 = false);
+                                 bool isGL2 = false,
+                                 bool isGl3 = false);
 
     // Destructor.
     ~RenderContext();
@@ -50,6 +52,9 @@ public:
 
     // Return true iff this is a GLESv2 context.
     bool isGL2() const { return mIsGl2; }
+
+    // Nestbox: true iff this is a GLES 3 context, which is a GLESv2 one too.
+    bool isGL3() const { return mIsGl3; }
 
     // Retrieve GLDecoderContextData instance reference for this
     // RenderContext instance.
@@ -68,11 +73,13 @@ private:
 
     RenderContext(EGLDisplay display,
                   EGLContext context,
-                  bool isGl2);
+                  bool isGl2,
+                  bool isGl3);
 
 private:
     EGLDisplay mDisplay;
     EGLContext mContext;
+    bool mIsGl3;
     bool mIsGl2;
     GLDecoderContextData mContextData;
     // Nestbox: imageTexture's cache, oldest first.

@@ -433,7 +433,8 @@ buffers are freed on the next create, open, close or posted frame.
 
 ### 9.5 What the guest is told
 
-GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`), a whitelist of GL
+GL version `OpenGL ES 2.0` (or `OpenGL ES-CM 1.1`; `OpenGL ES 3.0` where
+section 9.8 offers it), a whitelist of GL
 extensions, EGL 1.4 with `EGL_KHR_image_base` and
 `EGL_KHR_gl_texture_2D_image`, 320 dpi, 60 Hz. The reasons are in
 `renderer/README.md`. The 320 dpi no longer decides the guest's density:
@@ -458,7 +459,7 @@ libhwui asks once a frame and got no faster, so no other version is told.
 ### 9.6 Not done
 
 Vsync from the host; screenshots and the UI test's drawer check in this
-mode (card G11); GLES 1 (G9); GLES 3; parallel decoding (G14).
+mode (card G11); GLES 1 (G9); GLES 3.1 and later; parallel decoding (G14).
 
 ### 9.7 The end of a frame
 
@@ -500,6 +501,36 @@ each (scrolling Settings; the third column is the slowest tenth of frames):
 Opening and closing the app list there runs at the display's 60 Hz either
 way. Android 11 and 13 changed little (two runs each: late frames in the app
 list 71-73 to 67-71% on 11, 14-20 to 12-16% on 13).
+
+### 9.8 OpenGL ES 3 (2026-12-31)
+
+Android 9 to 13's guest library (`libGLESv2_emulation`) carries all of
+OpenGL ES 3.0 and 3.1, and uses it if the renderer's extension list has
+`ANDROID_EMU_gles_max_version_3_0`. Android 4.4 to 7.1's does not know the
+commands. So `Renderer.setGuestApi` offers ES 3 from API level 28 on, if the
+phone's driver can make an ES 3 context. No ROM change is needed.
+
+With the offer:
+
+- the guest makes every GLES 2 context a GLES 3 one, as phones do, also the
+  UI toolkit's and the compositor's;
+- `glGetString` says `OpenGL ES 3.0` and `OpenGL ES GLSL ES 3.00` in such a
+  context, and the whitelist also lets float color buffers, anisotropic
+  filtering, ASTC and `GL_OES_EGL_image_external_essl3` through;
+- the EGL configs keep `EGL_OPENGL_ES3_BIT_KHR`;
+- `ro.opengles.version` is 196608, which apps read as
+  `reqGlEsVersion`: `nb-run --gles3` puts `qemu.opengles.version` (Android 9
+  to 11's init reads it) and `androidboot.opengles.version` (later ones) on
+  the guest's kernel command line.
+
+No program binaries are offered (`GL_NUM_PROGRAM_BINARY_FORMATS` is 0, which
+ES 3 allows). The guest's library does not learn from `glProgramBinary` that
+the program is linked, and then refuses to look up its uniforms: an app that
+keeps its shaders this way drew nothing from its second start.
+
+A `no-gles3` file in the container turns the offer off in debuggable builds,
+to compare. The test is `nb.py guest cprog es3`, also with `--arm32`: 28
+checks against known pixels.
 
 ## 10. Display mode (card K8)
 

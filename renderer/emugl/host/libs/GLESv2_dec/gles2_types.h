@@ -16,6 +16,7 @@
 #ifndef _GL_2_TYPES_H_
 #define _GL_2_TYPES_H_
 #include "gl_base_types.h"
+#include <GLES3/gl31.h>  // Nestbox: GLsync, GLint64
 
 typedef void *GLvoidptr;
 #endif

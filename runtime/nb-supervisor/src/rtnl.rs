@@ -225,8 +225,14 @@ fn change_rule(rules: &mut Vec<Rule>, add: bool, body: &[u8]) -> i32 {
 fn answer_one(h: Header, msg: &[u8]) -> Vec<Vec<u8>> {
     let body = &msg[16..];
     let family = body.first().copied().unwrap_or(AF_UNSPEC);
+    // The kernel takes either bit of NLM_F_DUMP for a dump: WebRTC's and
+    // Some getifaddrs send only NLM_F_ROOT, and waited for ever. The low
+    // bits of a type say new, delete or get; only for a get do these flags
+    // mean a dump.
+    let get = h.ty & 3 == 2;
+    let dump = get && h.flags & NLM_F_DUMP != 0;
     match h.ty {
-        RTM_GETLINK if h.flags & NLM_F_DUMP == NLM_F_DUMP => {
+        RTM_GETLINK if dump => {
             let mut p: Vec<u8> = Vec::new();
             for i in &IFACES {
                 p.extend(link(i, h, NLM_F_MULTI));
@@ -243,7 +249,7 @@ fn answer_one(h: Header, msg: &[u8]) -> Vec<Vec<u8>> {
                 None => vec![error(h, 19, msg)], // ENODEV
             }
         }
-        RTM_GETADDR if h.flags & NLM_F_DUMP == NLM_F_DUMP => {
+        RTM_GETADDR if dump => {
             let mut p: Vec<u8> = Vec::new();
             if family == AF_UNSPEC || family == AF_INET {
                 for i in &IFACES {
@@ -260,7 +266,9 @@ fn answer_one(h: Header, msg: &[u8]) -> Vec<Vec<u8>> {
             }
         }
         // Any other dump: nothing to list.
-        _ if h.flags & NLM_F_DUMP == NLM_F_DUMP => vec![done(h)],
+        _ if dump => vec![done(h)],
+        // A single route or address: a get is never left without an answer.
+        _ if get => vec![error(h, 95, msg)], // EOPNOTSUPP
         RTM_NEWRULE | RTM_DELRULE => {
             let mut rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
             let e = change_rule(&mut rules, h.ty == RTM_NEWRULE, body);
@@ -397,6 +405,20 @@ mod tests {
             AF_INET6,
         ));
         assert_eq!(parse(&v6[0]).len(), 1);
+    }
+
+    #[test]
+    fn one_dump_bit_is_a_dump_and_every_get_is_answered() {
+        for flag in [0x100, 0x200] {
+            let p = answer(&request(RTM_GETADDR, NLM_F_REQUEST | flag, 1, AF_UNSPEC));
+            assert_eq!(parse(&p[0]).len(), 3);
+            assert_eq!(parse(&p[1])[0].0, NLMSG_DONE);
+        }
+        let one = answer(&request(26, NLM_F_REQUEST, 3, AF_INET)); // RTM_GETROUTE
+        assert_eq!(parse(&one[0])[0].0, NLMSG_ERROR);
+        // RTM_NEWROUTE with NLM_F_REPLACE and NLM_F_EXCL, the same bits.
+        let new = answer(&request(24, NLM_F_REQUEST | NLM_F_ACK | 0x300, 3, AF_INET));
+        assert_eq!(parse(&new[0])[0].0, NLMSG_ERROR);
     }
 
     #[test]

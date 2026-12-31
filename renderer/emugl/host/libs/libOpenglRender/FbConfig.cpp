@@ -14,6 +14,9 @@
 
 #include "FbConfig.h"
 
+// Nestbox: whether the guest is offered GLES 3 (renderer/nb/nb_render.cpp).
+extern "C" bool nb_gles3(void);
+
 #include "OpenGLESDispatch/EGLDispatch.h"
 
 #include <stdio.h>
@@ -110,12 +113,6 @@ FbConfig::FbConfig(EGLConfig hostConfig, EGLDisplay hostDisplay) :
         // them around host Pbuffers, so always report it to the guest.
         if (kConfigAttributes[i] == EGL_SURFACE_TYPE) {
             mAttribValues[i] |= EGL_WINDOW_BIT;
-        }
-        // Nestbox: this protocol carries GLES 1.1 and 2.0 only. A config
-        // that says ES 3 makes Android 11's compositor ask for an ES 3
-        // context, which the guest's EGL then refuses (card E11).
-        if (kConfigAttributes[i] == EGL_RENDERABLE_TYPE) {
-            mAttribValues[i] &= ~0x40;  // EGL_OPENGL_ES3_BIT_KHR
         }
     }
 }
@@ -300,6 +297,14 @@ EGLint FbConfigList::packConfigs(GLuint bufferByteSize, GLuint* buffer) const {
         memcpy(buffer + (i + 1) * kConfigAttributesLen,
                mConfigs[i]->mAttribValues,
                kConfigAttributesLen * kGLuintSize);
+        // Nestbox: a config that says ES 3 makes Android 11's compositor ask
+        // for an ES 3 context, which the guest's EGL refuses unless ES 3 is
+        // offered (card E11).
+        for (size_t k = 0; !nb_gles3() && k < kConfigAttributesLen; ++k) {
+            if (kConfigAttributes[k] == EGL_RENDERABLE_TYPE) {
+                buffer[(i + 1) * kConfigAttributesLen + k] &= ~0x40u;  // EGL_OPENGL_ES3_BIT_KHR
+            }
+        }
     }
     return mCount;
 }

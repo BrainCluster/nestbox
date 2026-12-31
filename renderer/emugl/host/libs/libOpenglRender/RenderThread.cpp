@@ -72,32 +72,22 @@ static int finishRoundTrip(void*) {
     return 0;
 }
 
-// Nestbox: glGetUniformBlockIndex, a call of OpenGL ES 3 (opcode 2281 in the
-// encoders of Android 9 and later). Some games ask it on any version; on a
-// phone the library answers that there is no such block. The guest waits for
-// the answer, so without one the game stood still. Returns the bytes used.
-static size_t answerUniformBlockIndex(unsigned char* buf, size_t len, IOStream* stream)
-{
-    uint32_t cmd[2];
-    if (len < sizeof(cmd)) return 0;
-    memcpy(cmd, buf, sizeof(cmd));
-    const size_t checksumSize = ChecksumCalculatorThreadInfo::checksumByteSize();
-    if (cmd[0] != 2281 || cmd[1] > len || cmd[1] < sizeof(cmd) + checksumSize) return 0;
-    const bool useChecksum = ChecksumCalculatorThreadInfo::getVersion() > 0;
-    if (useChecksum) {
-        ChecksumCalculatorThreadInfo::validOrDie(buf, cmd[1] - checksumSize,
-                buf + cmd[1] - checksumSize, checksumSize,
-                "glGetUniformBlockIndex: GL checksumCalculator failure\n");
-    }
-    const uint32_t none = 0xFFFFFFFFu;  // GL_INVALID_INDEX
-    unsigned char* out = (unsigned char*)stream->alloc(sizeof(none) + checksumSize);
-    memcpy(out, &none, sizeof(none));
-    if (useChecksum) {
-        ChecksumCalculatorThreadInfo::writeChecksum(out, sizeof(none), out + sizeof(none),
-                                                    checksumSize);
-    }
-    stream->flush();
-    return cmd[1];
+// Nestbox: a program that waits for the GPU (glClientWaitSync) must not stop
+// the others: it waits without the lock of all render threads.
+static thread_local emugl::Mutex* tLock = nullptr;
+
+static GLenum clientWaitSync(void* self, uint64_t handle, GLbitfield flags, GLuint64 timeout) {
+    GLESv2Decoder* ctx = (GLESv2Decoder*)self;
+    const GLsync sync = GLESv2Decoder::syncOf(handle);
+    if (!sync) return GL_WAIT_FAILED;
+    GLenum r = ctx->glClientWaitSync(sync, flags, 0);
+    if (r != GL_TIMEOUT_EXPIRED || !timeout) return r;
+    // A program may ask to wait for ever for something that never comes.
+    const GLuint64 kMost = 2000000000;
+    tLock->unlock();
+    r = ctx->glClientWaitSync(sync, flags, timeout < kMost ? timeout : kMost);
+    tLock->lock();
+    return r;
 }
 
 // Nestbox (nb/nb_render.cpp): a guest connection has ended.
@@ -121,6 +111,8 @@ intptr_t RenderThread::main() {
             imageTargetRenderbuffer<GLESv2Dispatch, &s_gles2>;
     tInfo.m_glDec.glFinishRoundTrip = finishRoundTrip<GLESv1Dispatch, &s_gles1>;
     tInfo.m_gl2Dec.glFinishRoundTrip = finishRoundTrip<GLESv2Dispatch, &s_gles2>;
+    tInfo.m_gl2Dec.glClientWaitSyncAEMU = clientWaitSync;
+    tLock = m_lock;
     initRenderControlContext(&tInfo.m_rcDec);
 
     ReadBuffer readBuf(STREAM_BUFFER_SIZE);
@@ -213,12 +205,6 @@ intptr_t RenderThread::main() {
             // renderControl decoder
             //
             last = tInfo.m_rcDec.decode(readBuf.buf(), readBuf.validData(), m_stream);
-            if (last > 0) {
-                readBuf.consume(last);
-                progress = true;
-            }
-
-            last = answerUniformBlockIndex(readBuf.buf(), readBuf.validData(), m_stream);
             if (last > 0) {
                 readBuf.consume(last);
                 progress = true;

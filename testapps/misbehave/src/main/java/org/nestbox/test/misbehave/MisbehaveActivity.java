@@ -21,7 +21,7 @@ import java.io.IOException;
  * Does one thing wrong, picked by the file /data/local/tmp/misbehave: good,
  * crash, native (a fatal signal), exit, hang (on the first touch), black or
  * leak (a child process that outlives it). Or it does something unusual that
- * is allowed and must look right: see {@link GlBoard}.
+ * is allowed and must look right: see {@link GlBoard} and {@link PartBoard}.
  */
 public class MisbehaveActivity extends Activity {
     private String mode = "good";
@@ -37,7 +37,8 @@ public class MisbehaveActivity extends Activity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setContentView(mode.equals("black") ? blank()
-                : mode.startsWith("gl") ? new GlBoard(this, mode) : new Board(this));
+                : mode.startsWith("gl") ? new GlBoard(this, mode)
+                : mode.startsWith("part") ? new PartBoard(this, mode) : new Board(this));
         new Handler().postDelayed(new Runnable() {
             @Override
             public void run() {

@@ -474,7 +474,9 @@ open class VmService : Service() {
             Renderer.start(s.width, s.height, libDir = libDir, angle = angleFor(dir)) && !Renderer.onCpu
         val rendered = onGpu ||
             ((s.gpu || api >= 26) && Renderer.start(s.width, s.height, cpu = true, libDir = libDir))
-        Renderer.setGuestApi(api)
+        // Debuggable builds: a `no-gles3` file in the container compares with ES 2.
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val gles3 = Renderer.setGuestApi(api, gles3 = !(debuggable && File(dir, "no-gles3").exists())) && rendered
         synchronized(lock) { machine.drawing(onGpu, rendered) }
         publish()
         val driver = when {
@@ -487,6 +489,7 @@ open class VmService : Service() {
         val gpu = rendered
         val command = mutableListOf("${applicationInfo.nativeLibraryDir}/libnb_run.so", "run", dir.absolutePath, "--boot")
         if (gpu) command += "--gpu"
+        if (gles3) command += "--gles3"
         if (Library.settings(dir).rootForApps) command += "--su"
         if (Library.settings(dir).blockAds) command += "--block-ads"
         // The guest's motion sensors (sensors.md): with host readings the
@@ -517,7 +520,7 @@ open class VmService : Service() {
         // Debuggable builds: every binder transaction into supervisor.log
         // when the container has a `trace-binder` file (nb.py guest boot
         // --gpu --trace-binder).
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && File(dir, "trace-binder").exists()) {
+        if (debuggable && File(dir, "trace-binder").exists()) {
             command += "--trace-binder"
         }
         // The size the machine was started with (the renderer has it too),
@@ -550,7 +553,6 @@ open class VmService : Service() {
         }
         synchronized(lock) { process = p }
         if (gpu) Renderer.connect(Vm.glSocket(this, id))
-        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         AudioOut.connect(this, File(dir, "run/audio"), mix = Library.settings(dir).mixSound, logLevels = debuggable)
         // The guest's microphone: the phone's if the user turned it on and
         // allowed it, else silence; a test tone in debuggable builds' tests.

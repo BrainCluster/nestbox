@@ -67,6 +67,8 @@ pub struct Rom {
 pub struct Options {
     /// The guest renders through the host's GPU (`--gpu`).
     pub gpu: bool,
+    /// The host offers OpenGL ES 3 to the guest (`--gles3`).
+    pub gles3: bool,
     /// Apps may use su (`--su`, card R7).
     pub su: bool,
     /// Log traps (`--trace`).
@@ -307,6 +309,13 @@ impl Rom {
         // loader and gralloc read.
         if o.gpu && bits & GOLDFISH != 0 {
             words.push("qemu.gles=1".into());
+            // The image's init makes one of them ro.opengles.version (3.0),
+            // which the framework's feature list has: Android 9 to 11 the
+            // first, later ones the second.
+            if o.gles3 && self.android_api >= 28 {
+                words.push("qemu.opengles.version=196608".into());
+                words.push("androidboot.opengles.version=196608".into());
+            }
         }
         if o.su {
             words.push("androidboot.nestbox.su=1".into());
@@ -431,6 +440,7 @@ mod tests {
         let mut rom = Rom::legacy();
         let o = || Options {
             gpu: false,
+            gles3: false,
             su: false,
             trace: false,
         };
@@ -490,7 +500,14 @@ mod tests {
             for gpu in [false, true] {
                 for su in [false, true] {
                     for trace in [false, true] {
-                        let b = rom.boot(Options { gpu, su, trace }).unwrap();
+                        let b = rom
+                            .boot(Options {
+                                gpu,
+                                su,
+                                trace,
+                                ..Options::default()
+                            })
+                            .unwrap();
                         assert_eq!(b.cmdline, before_e0(gpu, su));
                         assert_eq!(b.bits, GOLDFISH | if trace { TRACE } else { 0 });
                         assert_eq!(b.hardware, "ranchu");
@@ -521,6 +538,23 @@ mod tests {
         );
         assert_eq!(b.props, [("ro.config.low_ram".into(), "false".into())]);
         assert_eq!(b.env, [("ANDROID_ASSETS".into(), "/system/app".into())]);
+    }
+
+    #[test]
+    fn gles3_only_for_guests_that_know_it() {
+        let mut rom = Rom::legacy();
+        let o = Options {
+            gpu: true,
+            gles3: true,
+            ..Options::default()
+        };
+        assert!(!rom.boot(o).unwrap().cmdline.contains("opengles"));
+        rom.android_api = 28;
+        let line = rom.boot(o).unwrap().cmdline;
+        assert!(line.contains(" qemu.opengles.version=196608"));
+        assert!(line.contains(" androidboot.opengles.version=196608"));
+        let o = Options { gles3: false, ..o };
+        assert!(!rom.boot(o).unwrap().cmdline.contains("opengles"));
     }
 
     #[test]

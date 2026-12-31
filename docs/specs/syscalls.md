@@ -86,7 +86,7 @@ fn dispatch(nr: usize, args: &[usize; 6], ctx: Option<&mut SigContext>) -> isize
 | `readlinkat` | `/proc` self-view rules (section 4) first; else translate, pass, reverse-translate absolute targets |
 | `chdir` | translate; pass |
 | `fchdir` | not trapped |
-| `getcwd` | `readlink("/proc/self/cwd")`, reverse-translate (`ERANGE` if the buffer is too small). Not cached; see SP1 section 4 |
+| `getcwd` | `readlink("/proc/self/cwd")`, reverse-translate (`ERANGE` if the buffer is too small). A directory below `/data/media/<user>` gets its name in the shared storage, `/storage/emulated/<user>`, as `/proc/self/fd` links do: a game that compared the two did not find its files (2026-12-31). Not cached; see SP1 section 4 |
 | `chroot` | success if the target is `/` or `.`, else `-EPERM` |
 | `mkdirat`, `mknodat`, `symlinkat` | translate (symlink target per SP3 section 5); pass with real mode; creation metadata |
 | `unlinkat`, `renameat`, `renameat2` | translate; hard-link rules; pass |
@@ -320,7 +320,7 @@ Files the launcher writes and binds over guest paths:
 |---|---|
 | `/proc/cmdline` | `androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1` |
 | `/fstab.ranchu`, `/fstab.ranchu-noencrypt` | one `tmpfs /mnt/nbox` entry. The image's fstab waits 20 s per missing block device; an empty fstab is an error, and init only reaches the later boot stages after a successful `mount_all` |
-| `/proc/mounts`, `/proc/self/mounts` | static table (root, dev, devpts, proc, sysfs, system, cache, data). Without it `vold` reads the host's mounts and tries to unmount them |
+| `/proc/mounts`, `/proc/self/mounts` | static table (root, dev, devpts, proc, sysfs, system, cache, data; from Android 11 also `/mnt/pass_through/0/emulated`, where installd looks for the shared storage in which it deletes the files of an uninstalled app: they stayed, before 2026-12-31). Without it `vold` reads the host's mounts and tries to unmount them |
 | `/proc/filesystems` | static list |
 | `/sbin/adbd` | bound to a non-existent path so the service cannot start. The emulator image's adbd listens on TCP 5555, which would expose a guest root shell on the phone's network |
 | `/system/priv-app/MtpDocumentsProvider` (Android 7) | bound to a non-existent path. It asks vold for a FUSE mount the guest cannot have and crashed at every file picker; there is no USB port to serve |

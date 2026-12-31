@@ -223,7 +223,7 @@ fixed `lo` (127.0.0.1/8, ::1) and `eth0` (10.0.2.15/24, MAC
 
 | What the guest asks | Answered by |
 |---|---|
-| `socket(AF_NETLINK, NETLINK_ROUTE)`: `getifaddrs`, Java from Android 7, `ip` | the shim connects a packet socket to the supervisor's `run/rtnl`; `nb-supervisor/src/rtnl.rs` answers `RTM_GETLINK` and `RTM_GETADDR` dumps, an empty dump for other dumps, and success to other requests that ask for an acknowledgement (netd's route changes; routing rules are kept, section 11). A packet socket keeps netlink's message boundaries and ignores the netlink address of `sendto`/`sendmsg` |
+| `socket(AF_NETLINK, NETLINK_ROUTE)`: `getifaddrs`, Java from Android 7, `ip` | the shim connects a packet socket to the supervisor's `run/rtnl`; `nb-supervisor/src/rtnl.rs` answers `RTM_GETLINK` and `RTM_GETADDR` dumps, an empty dump for other dumps (either bit of `NLM_F_DUMP` asks for one, as in the kernel: some programs' own `getifaddrs` sends only `NLM_F_ROOT`, and waited for ever before 2026-12-31), an error for any other get, and success to other requests that ask for an acknowledgement (netd's route changes; routing rules are kept, section 11). A packet socket keeps netlink's message boundaries and ignores the netlink address of `sendto`/`sendmsg` |
 | `ioctl` `SIOCGIFFLAGS`, `ADDR`, `BRDADDR`, `NETMASK`, `MTU`, `HWADDR`, `INDEX` for `lo` or `eth0`: Android 5's Java, `if_nametoindex` | the shim (`net::ifreq_ioctl`); other names go to the kernel. `SIOCSIFFLAGS` on them returns 0 and changes nothing (Android 11's emulator RIL sets `eth0`'s flags, card E11) |
 | `/sys/class/net/<if>/{ifindex,address,mtu,flags,type,operstate,carrier}`, `/proc/net/if_inet6`: Android 5's Java | files nb-run writes in the container (`sysnet/`, `if_inet6`) and binds there |
 

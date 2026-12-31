@@ -102,34 +102,54 @@ public:
     // The array's data is the |len| bytes stored for it.
     void setClientArray(unsigned loc, size_t element, size_t len) {
         if (loc >= kMaxVertexAttributes) return;
-        mArrays[loc] = Array{0, element, element ? len / element : 0};
-        mInBuffer &= ~bit(loc);
+        mArrays[loc] = Array{0, element, element ? len / element : 0, mArrays[loc].divisor, loc};
+        updateInBuffer();
     }
 
     // The array's data is in buffer object |buffer| (0: nowhere).
     void setBufferArray(unsigned loc, unsigned buffer) {
         if (loc >= kMaxVertexAttributes) return;
-        mArrays[loc] = Array{buffer, 0, 0};
-        if (buffer) mInBuffer |= bit(loc); else mInBuffer &= ~bit(loc);
+        mArrays[loc] = Array{buffer, 0, 0, mArrays[loc].divisor, loc};
+        updateInBuffer();
+    }
+
+    // OpenGL ES 3.1's way to say the same: arrays read from bindings, and
+    // buffers are bound to those. (A pointer call uses the binding with the
+    // array's own number.)
+    void setBinding(unsigned loc, unsigned binding) {
+        if (loc >= kMaxVertexAttributes || binding >= kMaxVertexAttributes) return;
+        mArrays[loc].binding = binding;
+        updateInBuffer();
+    }
+    void setBindingBuffer(unsigned binding, unsigned buffer) {
+        if (binding >= kMaxVertexAttributes) return;
+        mArrays[binding].buffer = buffer;
+        updateInBuffer();
+    }
+
+    // The array moves on once per |divisor| instances (0: with each vertex).
+    void setDivisor(unsigned loc, unsigned divisor) {
+        if (loc < kMaxVertexAttributes) mArrays[loc].divisor = divisor;
     }
 
     // Deleting a buffer detaches it from the current context's arrays.
     void deleteBuffer(unsigned buffer) {
         if (!buffer) return;
         for (unsigned i = 0; i < kMaxVertexAttributes; i++) {
-            if (mArrays[i].buffer == buffer) setBufferArray(i, 0);
+            if (mArrays[i].buffer == buffer) mArrays[i].buffer = 0;
         }
+        updateInBuffer();
     }
 
     // The arrays belong to the bound vertex array object; 0 is the
     // context's own set.
     void bindVertexArray(unsigned name) {
         if (name == mVertexArray) return;
-        memcpy(mSaved[mVertexArray].arrays, mArrays, sizeof(mArrays));
+        mSaved[mVertexArray].arrays = mArrays;
         mSaved[mVertexArray].enabled = mEnabled;
         mSaved[mVertexArray].inBuffer = mInBuffer;
         const Saved& to = mSaved[name];
-        memcpy(mArrays, to.arrays, sizeof(mArrays));
+        mArrays = to.arrays;
         mEnabled = to.enabled;
         mInBuffer = to.inBuffer;
         mVertexArray = name;
@@ -142,15 +162,24 @@ public:
         mSaved.erase(name);
     }
 
+    // A buffer object of our own for the client data of array |loc| while a
+    // vertex array object is bound (GLESv2Decoder::clientArray); the caller
+    // names it.
+    unsigned& ownBuffer(unsigned loc) { return mOwnBuffers[loc]; }
+    bool hasVertexArray() const { return mVertexArray != 0; }
+
     // Is an array enabled whose data did not come from a buffer object?
     bool hasClientArrays() const { return (mEnabled & ~mInBuffer) != 0; }
 
-    // The enabled arrays (a bit each) without data for |vertices| vertices.
-    uint64_t missingArrays(uint64_t vertices) const {
+    // The enabled arrays (a bit each) without data for |vertices| vertices
+    // of |instances| instances.
+    uint64_t missingArrays(uint64_t vertices, uint64_t instances = 1) const {
         uint64_t out = 0;
         for (uint64_t left = mEnabled & ~mInBuffer; left; left &= left - 1) {
             const unsigned i = __builtin_ctzll(left);
-            if (mArrays[i].count == 0 || mArrays[i].count < vertices) out |= bit(i);
+            const uint64_t d = mArrays[i].divisor;
+            const uint64_t need = d ? (instances + d - 1) / d : vertices;
+            if (mArrays[i].count == 0 || mArrays[i].count < need) out |= bit(i);
         }
         return out;
     }
@@ -177,20 +206,35 @@ private:
         unsigned buffer;   // its buffer object, 0: client data
         size_t element;    // bytes of one vertex's value
         size_t count;      // vertices there is client data for
+        unsigned divisor;  // glVertexAttribDivisor
+        unsigned binding;  // where its buffer is bound: the array's own number, but for ES 3.1
     };
+    struct Arrays {
+        Array a[kMaxVertexAttributes];
+        Arrays() { for (unsigned i = 0; i < kMaxVertexAttributes; i++) a[i] = Array{0, 0, 0, 0, i}; }
+        Array& operator[](unsigned i) { return a[i]; }
+        const Array& operator[](unsigned i) const { return a[i]; }
+    };
+    void updateInBuffer() {
+        mInBuffer = 0;
+        for (unsigned i = 0; i < kMaxVertexAttributes; i++) {
+            if (mArrays[mArrays[i].binding].buffer) mInBuffer |= bit(i);
+        }
+    }
     static uint64_t bit(unsigned i) { return 1ull << i; }
 
-    Array mArrays[kMaxVertexAttributes] = {};
+    Arrays mArrays;
     uint64_t mEnabled = 0;
     uint64_t mInBuffer = 0;
 
     struct Saved {
-        Array arrays[kMaxVertexAttributes] = {};
+        Arrays arrays;
         uint64_t enabled = 0;
         uint64_t inBuffer = 0;
     };
     std::map<unsigned, Saved> mSaved;  // vertex array objects not bound now
     unsigned mVertexArray = 0;
+    std::map<unsigned, unsigned> mOwnBuffers;
 
     std::vector<std::string> mPointerData;
     unsigned mNumLocations = 0;

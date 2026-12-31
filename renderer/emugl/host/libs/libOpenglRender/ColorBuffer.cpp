@@ -117,6 +117,7 @@ static inline void* SafePointerFromUInt(unsigned int handle) {
 #include "OpenGLESDispatch/EGLDispatch.h"
 
 #include <stdio.h>
+#include <vector>
 #include <atomic>
 
 namespace {
@@ -355,7 +356,21 @@ void ColorBuffer::readPixels(int x,
     }
 
     if (bindFbo(&m_fbo, m_tex)) {
-        s_gles2.glReadPixels(x, y, width, height, p_format, p_type, pixels);
+        if (p_type == GL_UNSIGNED_SHORT_5_6_5 && width > 0 && height > 0) {
+            // Nestbox: a driver need not read this format, and the guest
+            // wants its rows without a gap. (Android 11 reads a window's old
+            // picture before software draws a part of the next: it was
+            // black.)
+            std::vector<uint8_t> all((size_t)width * height * 4);
+            s_gles2.glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, all.data());
+            for (size_t i = 0; i < all.size() / 4; i++) {
+                const uint8_t* p = &all[i * 4];
+                const uint16_t v = (p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3;
+                memcpy((uint8_t*)pixels + i * 2, &v, 2);
+            }
+        } else {
+            s_gles2.glReadPixels(x, y, width, height, p_format, p_type, pixels);
+        }
         unbindFbo();
     }
 }
@@ -454,18 +469,36 @@ bool ColorBuffer::blitFromCurrentReadBuffer()
     typedef void (GL_APIENTRY *BindFramebufferOES)(GLenum, GLuint);
     static const BindFramebufferOES bindFramebuffer1 =
             (BindFramebufferOES)gles1_dispatch_get_proc_func("glBindFramebufferOES", NULL);
-    GLint guestFbo = 0;
+    typedef void (GL_APIENTRY *ReadBuffer)(GLenum);
+    static const ReadBuffer readBuffer =
+            (ReadBuffer)gles2_dispatch_get_proc_func("glReadBuffer", NULL);
+    const GLenum kReadFramebufferBinding = 0x8CAA, kReadFramebuffer = 0x8CA8;
+    const GLenum kDrawFramebuffer = 0x8CA9, kReadBuffer = 0x0C02;
+    const GLint kBack = 0x0405;
+    const bool gl3 = tInfo->currContext->isGL3() && readBuffer;
+    GLint guestFbo = 0, guestReadFbo = 0, guestReadBuffer = kBack;
     if (gl2) {
         s_gles2.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &guestFbo);
-        if (guestFbo) s_gles2.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (gl3) {
+            // ES 3 has a framebuffer to read from beside the one to draw to,
+            // and a program can turn off reading the window's color.
+            s_gles2.glGetIntegerv(kReadFramebufferBinding, &guestReadFbo);
+            if (guestReadFbo) s_gles2.glBindFramebuffer(kReadFramebuffer, 0);
+            s_gles2.glGetIntegerv(kReadBuffer, &guestReadBuffer);
+            if (guestReadBuffer != kBack) readBuffer(kBack);
+        }
+        if (guestFbo) s_gles2.glBindFramebuffer(gl3 ? kDrawFramebuffer : GL_FRAMEBUFFER, 0);
     } else {
         s_gles1.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &guestFbo);
         if (guestFbo) bindFramebuffer1(GL_FRAMEBUFFER, 0);
     }
     const auto restoreFbo = [&]() {
+        // (The read buffer is state of the framebuffer bound for reading.)
+        if (guestReadBuffer != kBack) readBuffer(guestReadBuffer);
+        if (guestReadFbo) s_gles2.glBindFramebuffer(kReadFramebuffer, guestReadFbo);
         if (!guestFbo) return;
         if (gl2) {
-            s_gles2.glBindFramebuffer(GL_FRAMEBUFFER, guestFbo);
+            s_gles2.glBindFramebuffer(gl3 ? kDrawFramebuffer : GL_FRAMEBUFFER, guestFbo);
         } else {
             bindFramebuffer1(GL_FRAMEBUFFER, guestFbo);
         }

@@ -1481,6 +1481,9 @@ pub unsafe fn chdir(p: *const u8) -> R {
 pub unsafe fn getcwd(buf: *mut u8, size: usize) -> R {
     let mut g = [0u8; PATH_MAX + 1];
     let n = fd_guest_path(AT_FDCWD, &mut g[..PATH_MAX]).map_err(|_| err(ENOENT))?;
+    // A program that went to /storage/emulated/0/x must not hear of
+    // /data/media: a game compared the two and did not find its files.
+    let n = shared_storage_name(&mut g, n);
     if n + 1 > size {
         return Err(err(ERANGE));
     }

@@ -264,6 +264,16 @@ bool FrameBuffer::initialize(int width, int height, bool useSubWindow)
         return false;
     }
 
+    // Nestbox: whether this driver can give a guest GLES 3 contexts.
+    static const GLint gl3ContextAttribs[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 3,
+        EGL_NONE
+    };
+    EGLContext gl3 = s_egl.eglCreateContext(fb->m_eglDisplay, fb->m_eglConfig,
+                                            EGL_NO_CONTEXT, gl3ContextAttribs);
+    fb->m_caps.gles3 = gl3 != EGL_NO_CONTEXT;
+    if (gl3 != EGL_NO_CONTEXT) s_egl.eglDestroyContext(fb->m_eglDisplay, gl3);
+
     GL_LOG("attempting to create egl pbuffer context");
     //
     // Create another context which shares with the eglContext to be used
@@ -679,7 +689,7 @@ HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
 }
 
 HandleType FrameBuffer::createRenderContext(int p_config, HandleType p_share,
-                                            bool p_isGL2)
+                                            bool p_isGL2, bool p_isGL3)
 {
     emugl::Mutex::AutoLock mutex(m_lock);
     HandleType ret = 0;
@@ -703,7 +713,8 @@ HandleType FrameBuffer::createRenderContext(int p_config, HandleType p_share,
             share.Ptr() ? share->getEGLContext() : EGL_NO_CONTEXT;
 
     RenderContextPtr rctx(RenderContext::create(
-        m_eglDisplay, config->getEglConfig(), sharedContext, p_isGL2));
+        m_eglDisplay, config->getEglConfig(), sharedContext, p_isGL2,
+        p_isGL3 && m_caps.gles3));
     if (rctx.Ptr() != NULL) {
         ret = genHandle();
         m_contexts[ret] = rctx;

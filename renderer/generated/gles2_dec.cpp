@@ -3120,6 +3120,3406 @@ size_t gles2_decoder_context_t::decode(void *buf, size_t len, IOStream *stream)
 			SET_LASTCALL("glIsVertexArray");
 			break;
 		}
+		case OP_glMapBufferRange: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMapBufferRange: GL checksumCalculator failure\n");
+			}
+			this->glMapBufferRange(var_target, var_offset, var_length, var_access);
+			SET_LASTCALL("glMapBufferRange");
+			break;
+		}
+		case OP_glUnmapBuffer: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUnmapBuffer: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glUnmapBuffer(var_target);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glUnmapBuffer");
+			break;
+		}
+		case OP_glFlushMappedBufferRange: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFlushMappedBufferRange: GL checksumCalculator failure\n");
+			}
+			this->glFlushMappedBufferRange(var_target, var_offset, var_length);
+			SET_LASTCALL("glFlushMappedBufferRange");
+			break;
+		}
+		case OP_glMapBufferRangeAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_mapped __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMapBufferRangeAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_mapped;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_mapped(&tmpBuf[0], size_mapped);
+			this->glMapBufferRangeAEMU(this, var_target, var_offset, var_length, var_access, size_mapped == 0 ? NULL : (void*)(outptr_mapped.get()));
+			outptr_mapped.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glMapBufferRangeAEMU");
+			break;
+		}
+		case OP_glUnmapBufferAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_guest_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_guest_buffer(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_guest_buffer);
+			uint32_t size_out_res __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUnmapBufferAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_out_res;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_out_res(&tmpBuf[0], size_out_res);
+			this->glUnmapBufferAEMU(this, var_target, var_offset, var_length, var_access, size_guest_buffer == 0 ? NULL : (void*)(inptr_guest_buffer.get()), (GLboolean*)(outptr_out_res.get()));
+			outptr_out_res.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glUnmapBufferAEMU");
+			break;
+		}
+		case OP_glFlushMappedBufferRangeAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_guest_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_guest_buffer(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_guest_buffer);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFlushMappedBufferRangeAEMU: GL checksumCalculator failure\n");
+			}
+			this->glFlushMappedBufferRangeAEMU(this, var_target, var_offset, var_length, var_access, size_guest_buffer == 0 ? NULL : (void*)(inptr_guest_buffer.get()));
+			SET_LASTCALL("glFlushMappedBufferRangeAEMU");
+			break;
+		}
+		case OP_glReadPixelsOffsetAEMU: {
+			GLint var_x = Unpack<GLint,uint32_t>(ptr + 8);
+			GLint var_y = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glReadPixelsOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glReadPixelsOffsetAEMU(this, var_x, var_y, var_width, var_height, var_format, var_type, var_offset);
+			SET_LASTCALL("glReadPixelsOffsetAEMU");
+			break;
+		}
+		case OP_glCompressedTexImage2DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexImage2DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexImage2DOffsetAEMU(this, var_target, var_level, var_internalformat, var_width, var_height, var_border, var_imageSize, var_offset);
+			SET_LASTCALL("glCompressedTexImage2DOffsetAEMU");
+			break;
+		}
+		case OP_glCompressedTexSubImage2DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexSubImage2DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexSubImage2DOffsetAEMU(this, var_target, var_level, var_xoffset, var_yoffset, var_width, var_height, var_format, var_imageSize, var_offset);
+			SET_LASTCALL("glCompressedTexSubImage2DOffsetAEMU");
+			break;
+		}
+		case OP_glTexImage2DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_internalformat = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexImage2DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glTexImage2DOffsetAEMU(this, var_target, var_level, var_internalformat, var_width, var_height, var_border, var_format, var_type, var_offset);
+			SET_LASTCALL("glTexImage2DOffsetAEMU");
+			break;
+		}
+		case OP_glTexSubImage2DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexSubImage2DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glTexSubImage2DOffsetAEMU(this, var_target, var_level, var_xoffset, var_yoffset, var_width, var_height, var_format, var_type, var_offset);
+			SET_LASTCALL("glTexSubImage2DOffsetAEMU");
+			break;
+		}
+		case OP_glBindBufferRange: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_buffer = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizeiptr var_size = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindBufferRange: GL checksumCalculator failure\n");
+			}
+			this->glBindBufferRange(var_target, var_index, var_buffer, var_offset, var_size);
+			SET_LASTCALL("glBindBufferRange");
+			break;
+		}
+		case OP_glBindBufferBase: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_buffer = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindBufferBase: GL checksumCalculator failure\n");
+			}
+			this->glBindBufferBase(var_target, var_index, var_buffer);
+			SET_LASTCALL("glBindBufferBase");
+			break;
+		}
+		case OP_glCopyBufferSubData: {
+			GLenum var_readtarget = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_writetarget = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLintptr var_readoffset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLintptr var_writeoffset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizeiptr var_size = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCopyBufferSubData: GL checksumCalculator failure\n");
+			}
+			this->glCopyBufferSubData(var_readtarget, var_writetarget, var_readoffset, var_writeoffset, var_size);
+			SET_LASTCALL("glCopyBufferSubData");
+			break;
+		}
+		case OP_glClearBufferiv: {
+			GLenum var_buffer = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_drawBuffer = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClearBufferiv: GL checksumCalculator failure\n");
+			}
+			this->glClearBufferiv(var_buffer, var_drawBuffer, (const GLint*)(inptr_value.get()));
+			SET_LASTCALL("glClearBufferiv");
+			break;
+		}
+		case OP_glClearBufferuiv: {
+			GLenum var_buffer = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_drawBuffer = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClearBufferuiv: GL checksumCalculator failure\n");
+			}
+			this->glClearBufferuiv(var_buffer, var_drawBuffer, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glClearBufferuiv");
+			break;
+		}
+		case OP_glClearBufferfv: {
+			GLenum var_buffer = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_drawBuffer = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClearBufferfv: GL checksumCalculator failure\n");
+			}
+			this->glClearBufferfv(var_buffer, var_drawBuffer, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glClearBufferfv");
+			break;
+		}
+		case OP_glClearBufferfi: {
+			GLenum var_buffer = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_drawBuffer = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLfloat var_depth = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_stencil = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClearBufferfi: GL checksumCalculator failure\n");
+			}
+			this->glClearBufferfi(var_buffer, var_drawBuffer, var_depth, var_stencil);
+			SET_LASTCALL("glClearBufferfi");
+			break;
+		}
+		case OP_glGetBufferParameteri64v: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_value = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4, size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_data, ptr + 8 + 4 + 4 + 4 + size_data, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetBufferParameteri64v: GL checksumCalculator failure\n");
+			}
+			this->glGetBufferParameteri64v(var_target, var_value, (GLint64*)(inptr_data.get()));
+			SET_LASTCALL("glGetBufferParameteri64v");
+			break;
+		}
+		case OP_glGetBufferPointerv: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_params(ptr + 8 + 4 + 4 + 4, size_params);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_params, ptr + 8 + 4 + 4 + 4 + size_params, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetBufferPointerv: GL checksumCalculator failure\n");
+			}
+			this->glGetBufferPointerv(var_target, var_pname, (GLvoid**)(inptr_params.get()));
+			SET_LASTCALL("glGetBufferPointerv");
+			break;
+		}
+		case OP_glUniformBlockBinding: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_uniformBlockIndex = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_uniformBlockBinding = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformBlockBinding: GL checksumCalculator failure\n");
+			}
+			this->glUniformBlockBinding(var_program, var_uniformBlockIndex, var_uniformBlockBinding);
+			SET_LASTCALL("glUniformBlockBinding");
+			break;
+		}
+		case OP_glGetUniformBlockIndex: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			uint32_t size_uniformBlockName __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_uniformBlockName(ptr + 8 + 4 + 4, size_uniformBlockName);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_uniformBlockName, ptr + 8 + 4 + 4 + size_uniformBlockName, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetUniformBlockIndex: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLuint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLuint *)(&tmpBuf[0]) = 			this->glGetUniformBlockIndex(var_program, (const GLchar*)(inptr_uniformBlockName.get()));
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetUniformBlockIndex");
+			break;
+		}
+		case OP_glGetUniformIndices: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_uniformCount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_uniformNames __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_uniformNames(ptr + 8 + 4 + 4 + 4, size_uniformNames);
+			uint32_t size_uniformIndices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_uniformNames);
+			InputBuffer inptr_uniformIndices(ptr + 8 + 4 + 4 + 4 + size_uniformNames + 4, size_uniformIndices);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_uniformNames + 4 + size_uniformIndices, ptr + 8 + 4 + 4 + 4 + size_uniformNames + 4 + size_uniformIndices, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetUniformIndices: GL checksumCalculator failure\n");
+			}
+			this->glGetUniformIndices(var_program, var_uniformCount, (const GLchar**)(inptr_uniformNames.get()), (GLuint*)(inptr_uniformIndices.get()));
+			SET_LASTCALL("glGetUniformIndices");
+			break;
+		}
+		case OP_glGetUniformIndicesAEMU: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_uniformCount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_packedUniformNames __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_packedUniformNames(ptr + 8 + 4 + 4 + 4, size_packedUniformNames);
+			GLsizei var_packedLen = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_packedUniformNames);
+			uint32_t size_uniformIndices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_packedUniformNames + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_packedUniformNames + 4 + 4, ptr + 8 + 4 + 4 + 4 + size_packedUniformNames + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetUniformIndicesAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_uniformIndices;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_uniformIndices(&tmpBuf[0], size_uniformIndices);
+			this->glGetUniformIndicesAEMU(this, var_program, var_uniformCount, (const GLchar*)(inptr_packedUniformNames.get()), var_packedLen, (GLuint*)(outptr_uniformIndices.get()));
+			outptr_uniformIndices.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetUniformIndicesAEMU");
+			break;
+		}
+		case OP_glGetActiveUniformBlockiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_uniformBlockIndex = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetActiveUniformBlockiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetActiveUniformBlockiv(var_program, var_uniformBlockIndex, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetActiveUniformBlockiv");
+			break;
+		}
+		case OP_glGetActiveUniformBlockName: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_uniformBlockIndex = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_uniformBlockName __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetActiveUniformBlockName: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_uniformBlockName;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_uniformBlockName(&tmpBuf[0 + size_length], size_uniformBlockName);
+			this->glGetActiveUniformBlockName(var_program, var_uniformBlockIndex, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), size_uniformBlockName == 0 ? NULL : (GLchar*)(outptr_uniformBlockName.get()));
+			outptr_length.flush();
+			outptr_uniformBlockName.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetActiveUniformBlockName");
+			break;
+		}
+		case OP_glUniform1ui: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLuint var_v0 = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform1ui: GL checksumCalculator failure\n");
+			}
+			this->glUniform1ui(var_location, var_v0);
+			SET_LASTCALL("glUniform1ui");
+			break;
+		}
+		case OP_glUniform2ui: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLuint var_v0 = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_v1 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform2ui: GL checksumCalculator failure\n");
+			}
+			this->glUniform2ui(var_location, var_v0, var_v1);
+			SET_LASTCALL("glUniform2ui");
+			break;
+		}
+		case OP_glUniform3ui: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLuint var_v0 = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_v1 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_v2 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform3ui: GL checksumCalculator failure\n");
+			}
+			this->glUniform3ui(var_location, var_v0, var_v1, var_v2);
+			SET_LASTCALL("glUniform3ui");
+			break;
+		}
+		case OP_glUniform4ui: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLuint var_v1 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_v2 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLuint var_v3 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform4ui: GL checksumCalculator failure\n");
+			}
+			this->glUniform4ui(var_location, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glUniform4ui");
+			break;
+		}
+		case OP_glUniform1uiv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform1uiv: GL checksumCalculator failure\n");
+			}
+			this->glUniform1uiv(var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glUniform1uiv");
+			break;
+		}
+		case OP_glUniform2uiv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform2uiv: GL checksumCalculator failure\n");
+			}
+			this->glUniform2uiv(var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glUniform2uiv");
+			break;
+		}
+		case OP_glUniform3uiv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform3uiv: GL checksumCalculator failure\n");
+			}
+			this->glUniform3uiv(var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glUniform3uiv");
+			break;
+		}
+		case OP_glUniform4uiv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniform4uiv: GL checksumCalculator failure\n");
+			}
+			this->glUniform4uiv(var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glUniform4uiv");
+			break;
+		}
+		case OP_glUniformMatrix2x3fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix2x3fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix2x3fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix2x3fv");
+			break;
+		}
+		case OP_glUniformMatrix3x2fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix3x2fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix3x2fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix3x2fv");
+			break;
+		}
+		case OP_glUniformMatrix2x4fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix2x4fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix2x4fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix2x4fv");
+			break;
+		}
+		case OP_glUniformMatrix4x2fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix4x2fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix4x2fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix4x2fv");
+			break;
+		}
+		case OP_glUniformMatrix3x4fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix3x4fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix3x4fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix3x4fv");
+			break;
+		}
+		case OP_glUniformMatrix4x3fv: {
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUniformMatrix4x3fv: GL checksumCalculator failure\n");
+			}
+			this->glUniformMatrix4x3fv(var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glUniformMatrix4x3fv");
+			break;
+		}
+		case OP_glGetUniformuiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetUniformuiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetUniformuiv(var_program, var_location, (GLuint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetUniformuiv");
+			break;
+		}
+		case OP_glGetActiveUniformsiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_uniformCount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_uniformIndices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_uniformIndices(ptr + 8 + 4 + 4 + 4, size_uniformIndices);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_uniformIndices);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_uniformIndices + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_uniformIndices + 4 + 4, ptr + 8 + 4 + 4 + 4 + size_uniformIndices + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetActiveUniformsiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetActiveUniformsiv(var_program, var_uniformCount, (const GLuint*)(inptr_uniformIndices.get()), var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetActiveUniformsiv");
+			break;
+		}
+		case OP_glVertexAttribI4i: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v2 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_v3 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribI4i: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribI4i(var_index, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glVertexAttribI4i");
+			break;
+		}
+		case OP_glVertexAttribI4ui: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_v0 = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_v1 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_v2 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLuint var_v3 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribI4ui: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribI4ui(var_index, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glVertexAttribI4ui");
+			break;
+		}
+		case OP_glVertexAttribI4iv: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			uint32_t size_v __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_v(ptr + 8 + 4 + 4, size_v);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_v, ptr + 8 + 4 + 4 + size_v, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribI4iv: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribI4iv(var_index, (const GLint*)(inptr_v.get()));
+			SET_LASTCALL("glVertexAttribI4iv");
+			break;
+		}
+		case OP_glVertexAttribI4uiv: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			uint32_t size_v __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_v(ptr + 8 + 4 + 4, size_v);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_v, ptr + 8 + 4 + 4 + size_v, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribI4uiv: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribI4uiv(var_index, (const GLuint*)(inptr_v.get()));
+			SET_LASTCALL("glVertexAttribI4uiv");
+			break;
+		}
+		case OP_glVertexAttribIPointer: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_size = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_stride = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_pointer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_pointer(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_pointer);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_pointer, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_pointer, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribIPointer: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribIPointer(var_index, var_size, var_type, var_stride, (const GLvoid*)(inptr_pointer.get()));
+			SET_LASTCALL("glVertexAttribIPointer");
+			break;
+		}
+		case OP_glVertexAttribIPointerOffsetAEMU: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_size = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_stride = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribIPointerOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribIPointerOffsetAEMU(this, var_index, var_size, var_type, var_stride, var_offset);
+			SET_LASTCALL("glVertexAttribIPointerOffsetAEMU");
+			break;
+		}
+		case OP_glVertexAttribIPointerDataAEMU: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_size = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_stride = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_data);
+			GLuint var_datalen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_data + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_data + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribIPointerDataAEMU: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribIPointerDataAEMU(this, var_index, var_size, var_type, var_stride, (void*)(inptr_data.get()), var_datalen);
+			SET_LASTCALL("glVertexAttribIPointerDataAEMU");
+			break;
+		}
+		case OP_glGetVertexAttribIiv: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetVertexAttribIiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetVertexAttribIiv(var_index, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetVertexAttribIiv");
+			break;
+		}
+		case OP_glGetVertexAttribIuiv: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetVertexAttribIuiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetVertexAttribIuiv(var_index, var_pname, (GLuint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetVertexAttribIuiv");
+			break;
+		}
+		case OP_glVertexAttribDivisor: {
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_divisor = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribDivisor: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribDivisor(var_index, var_divisor);
+			SET_LASTCALL("glVertexAttribDivisor");
+			break;
+		}
+		case OP_glDrawArraysInstanced: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_first = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_primcount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawArraysInstanced: GL checksumCalculator failure\n");
+			}
+			this->glDrawArraysInstanced(var_mode, var_first, var_count, var_primcount);
+			SET_LASTCALL("glDrawArraysInstanced");
+			break;
+		}
+		case OP_glDrawElementsInstanced: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_indices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_indices(ptr + 8 + 4 + 4 + 4 + 4, size_indices);
+			GLsizei var_primcount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + size_indices);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_indices + 4, ptr + 8 + 4 + 4 + 4 + 4 + size_indices + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsInstanced: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsInstanced(var_mode, var_count, var_type, (const void*)(inptr_indices.get()), var_primcount);
+			SET_LASTCALL("glDrawElementsInstanced");
+			break;
+		}
+		case OP_glDrawElementsInstancedDataAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_indices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_indices(ptr + 8 + 4 + 4 + 4 + 4, size_indices);
+			GLsizei var_primcount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + size_indices);
+			GLsizei var_datalen = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + size_indices + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_indices + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + size_indices + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsInstancedDataAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsInstancedDataAEMU(this, var_mode, var_count, var_type, (const void*)(inptr_indices.get()), var_primcount, var_datalen);
+			SET_LASTCALL("glDrawElementsInstancedDataAEMU");
+			break;
+		}
+		case OP_glDrawElementsInstancedOffsetAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_primcount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsInstancedOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsInstancedOffsetAEMU(this, var_mode, var_count, var_type, var_offset, var_primcount);
+			SET_LASTCALL("glDrawElementsInstancedOffsetAEMU");
+			break;
+		}
+		case OP_glDrawRangeElements: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_start = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_end = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint32_t size_indices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_indices(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, size_indices);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + size_indices, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + size_indices, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawRangeElements: GL checksumCalculator failure\n");
+			}
+			this->glDrawRangeElements(var_mode, var_start, var_end, var_count, var_type, (const GLvoid*)(inptr_indices.get()));
+			SET_LASTCALL("glDrawRangeElements");
+			break;
+		}
+		case OP_glDrawRangeElementsDataAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_start = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_end = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint32_t size_indices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_indices(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, size_indices);
+			GLsizei var_datalen = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + size_indices);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + size_indices + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + size_indices + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawRangeElementsDataAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawRangeElementsDataAEMU(this, var_mode, var_start, var_end, var_count, var_type, (const GLvoid*)(inptr_indices.get()), var_datalen);
+			SET_LASTCALL("glDrawRangeElementsDataAEMU");
+			break;
+		}
+		case OP_glDrawRangeElementsOffsetAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_start = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_end = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawRangeElementsOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawRangeElementsOffsetAEMU(this, var_mode, var_start, var_end, var_count, var_type, var_offset);
+			SET_LASTCALL("glDrawRangeElementsOffsetAEMU");
+			break;
+		}
+		case OP_glFenceSync: {
+			GLenum var_condition = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFenceSync: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLsync);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLsync *)(&tmpBuf[0]) = 			this->glFenceSync(var_condition, var_flags);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glFenceSync");
+			break;
+		}
+		case OP_glClientWaitSync: {
+			GLsync var_wait_on = Unpack<GLsync,uint64_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 8);
+			GLuint64 var_timeout = Unpack<GLuint64,uint64_t>(ptr + 8 + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 8, ptr + 8 + 8 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClientWaitSync: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLenum);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLenum *)(&tmpBuf[0]) = 			this->glClientWaitSync(var_wait_on, var_flags, var_timeout);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glClientWaitSync");
+			break;
+		}
+		case OP_glWaitSync: {
+			GLsync var_wait_on = Unpack<GLsync,uint64_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 8);
+			GLuint64 var_timeout = Unpack<GLuint64,uint64_t>(ptr + 8 + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 8, ptr + 8 + 8 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glWaitSync: GL checksumCalculator failure\n");
+			}
+			this->glWaitSync(var_wait_on, var_flags, var_timeout);
+			SET_LASTCALL("glWaitSync");
+			break;
+		}
+		case OP_glDeleteSync: {
+			GLsync var_to_delete = Unpack<GLsync,uint64_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8, ptr + 8 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteSync: GL checksumCalculator failure\n");
+			}
+			this->glDeleteSync(var_to_delete);
+			SET_LASTCALL("glDeleteSync");
+			break;
+		}
+		case OP_glIsSync: {
+			GLsync var_sync = Unpack<GLsync,uint64_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8, ptr + 8 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsSync: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsSync(var_sync);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsSync");
+			break;
+		}
+		case OP_glGetSynciv: {
+			GLsync var_sync = Unpack<GLsync,uint64_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 8);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 8 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 8 + 4 + 4);
+			InputBuffer inptr_length(ptr + 8 + 8 + 4 + 4 + 4, size_length);
+			uint32_t size_values __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 8 + 4 + 4 + 4 + size_length);
+			InputBuffer inptr_values(ptr + 8 + 8 + 4 + 4 + 4 + size_length + 4, size_values);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 4 + 4 + size_length + 4 + size_values, ptr + 8 + 8 + 4 + 4 + 4 + size_length + 4 + size_values, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetSynciv: GL checksumCalculator failure\n");
+			}
+			this->glGetSynciv(var_sync, var_pname, var_bufSize, (GLsizei*)(inptr_length.get()), (GLint*)(inptr_values.get()));
+			SET_LASTCALL("glGetSynciv");
+			break;
+		}
+		case OP_glFenceSyncAEMU: {
+			GLenum var_condition = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFenceSyncAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(uint64_t);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(uint64_t *)(&tmpBuf[0]) = 			this->glFenceSyncAEMU(this, var_condition, var_flags);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glFenceSyncAEMU");
+			break;
+		}
+		case OP_glClientWaitSyncAEMU: {
+			uint64_t var_wait_on = Unpack<uint64_t,uint64_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 8);
+			GLuint64 var_timeout = Unpack<GLuint64,uint64_t>(ptr + 8 + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 8, ptr + 8 + 8 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glClientWaitSyncAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLenum);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLenum *)(&tmpBuf[0]) = 			this->glClientWaitSyncAEMU(this, var_wait_on, var_flags, var_timeout);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glClientWaitSyncAEMU");
+			break;
+		}
+		case OP_glWaitSyncAEMU: {
+			uint64_t var_wait_on = Unpack<uint64_t,uint64_t>(ptr + 8);
+			GLbitfield var_flags = Unpack<GLbitfield,uint32_t>(ptr + 8 + 8);
+			GLuint64 var_timeout = Unpack<GLuint64,uint64_t>(ptr + 8 + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 8, ptr + 8 + 8 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glWaitSyncAEMU: GL checksumCalculator failure\n");
+			}
+			this->glWaitSyncAEMU(this, var_wait_on, var_flags, var_timeout);
+			SET_LASTCALL("glWaitSyncAEMU");
+			break;
+		}
+		case OP_glDeleteSyncAEMU: {
+			uint64_t var_to_delete = Unpack<uint64_t,uint64_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8, ptr + 8 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteSyncAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDeleteSyncAEMU(this, var_to_delete);
+			SET_LASTCALL("glDeleteSyncAEMU");
+			break;
+		}
+		case OP_glIsSyncAEMU: {
+			uint64_t var_sync = Unpack<uint64_t,uint64_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8, ptr + 8 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsSyncAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsSyncAEMU(this, var_sync);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsSyncAEMU");
+			break;
+		}
+		case OP_glGetSyncivAEMU: {
+			uint64_t var_sync = Unpack<uint64_t,uint64_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 8);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 8 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 8 + 4 + 4);
+			uint32_t size_values __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 8 + 4 + 4 + 4 + 4, ptr + 8 + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetSyncivAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_values;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_values(&tmpBuf[0 + size_length], size_values);
+			this->glGetSyncivAEMU(this, var_sync, var_pname, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (GLint*)(outptr_values.get()));
+			outptr_length.flush();
+			outptr_values.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetSyncivAEMU");
+			break;
+		}
+		case OP_glDrawBuffers: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_bufs __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_bufs(ptr + 8 + 4 + 4, size_bufs);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_bufs, ptr + 8 + 4 + 4 + size_bufs, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawBuffers: GL checksumCalculator failure\n");
+			}
+			this->glDrawBuffers(var_n, (const GLenum*)(inptr_bufs.get()));
+			SET_LASTCALL("glDrawBuffers");
+			break;
+		}
+		case OP_glReadBuffer: {
+			GLenum var_src = Unpack<GLenum,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glReadBuffer: GL checksumCalculator failure\n");
+			}
+			this->glReadBuffer(var_src);
+			SET_LASTCALL("glReadBuffer");
+			break;
+		}
+		case OP_glBlitFramebuffer: {
+			GLint var_srcX0 = Unpack<GLint,uint32_t>(ptr + 8);
+			GLint var_srcY0 = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_srcX1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_srcY1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_dstX0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLint var_dstY0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_dstX1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLint var_dstY1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLbitfield var_mask = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_filter = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBlitFramebuffer: GL checksumCalculator failure\n");
+			}
+			this->glBlitFramebuffer(var_srcX0, var_srcY0, var_srcX1, var_srcY1, var_dstX0, var_dstY0, var_dstX1, var_dstY1, var_mask, var_filter);
+			SET_LASTCALL("glBlitFramebuffer");
+			break;
+		}
+		case OP_glInvalidateFramebuffer: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_numAttachments = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_attachments __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_attachments(ptr + 8 + 4 + 4 + 4, size_attachments);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_attachments, ptr + 8 + 4 + 4 + 4 + size_attachments, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glInvalidateFramebuffer: GL checksumCalculator failure\n");
+			}
+			this->glInvalidateFramebuffer(var_target, var_numAttachments, (const GLenum*)(inptr_attachments.get()));
+			SET_LASTCALL("glInvalidateFramebuffer");
+			break;
+		}
+		case OP_glInvalidateSubFramebuffer: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_numAttachments = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_attachments __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_attachments(ptr + 8 + 4 + 4 + 4, size_attachments);
+			GLint var_x = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_attachments);
+			GLint var_y = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_attachments + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_attachments + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_attachments + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_attachments + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + size_attachments + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glInvalidateSubFramebuffer: GL checksumCalculator failure\n");
+			}
+			this->glInvalidateSubFramebuffer(var_target, var_numAttachments, (const GLenum*)(inptr_attachments.get()), var_x, var_y, var_width, var_height);
+			SET_LASTCALL("glInvalidateSubFramebuffer");
+			break;
+		}
+		case OP_glFramebufferTextureLayer: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_attachment = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLuint var_texture = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_layer = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFramebufferTextureLayer: GL checksumCalculator failure\n");
+			}
+			this->glFramebufferTextureLayer(var_target, var_attachment, var_texture, var_level, var_layer);
+			SET_LASTCALL("glFramebufferTextureLayer");
+			break;
+		}
+		case OP_glRenderbufferStorageMultisample: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_samples = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glRenderbufferStorageMultisample: GL checksumCalculator failure\n");
+			}
+			this->glRenderbufferStorageMultisample(var_target, var_samples, var_internalformat, var_width, var_height);
+			SET_LASTCALL("glRenderbufferStorageMultisample");
+			break;
+		}
+		case OP_glTexStorage2D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_levels = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexStorage2D: GL checksumCalculator failure\n");
+			}
+			this->glTexStorage2D(var_target, var_levels, var_internalformat, var_width, var_height);
+			SET_LASTCALL("glTexStorage2D");
+			break;
+		}
+		case OP_glGetInternalformativ: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetInternalformativ: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetInternalformativ(var_target, var_internalformat, var_pname, var_bufSize, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetInternalformativ");
+			break;
+		}
+		case OP_glBeginTransformFeedback: {
+			GLenum var_primitiveMode = Unpack<GLenum,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBeginTransformFeedback: GL checksumCalculator failure\n");
+			}
+			this->glBeginTransformFeedback(var_primitiveMode);
+			SET_LASTCALL("glBeginTransformFeedback");
+			break;
+		}
+		case OP_glEndTransformFeedback: {
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8, ptr + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glEndTransformFeedback: GL checksumCalculator failure\n");
+			}
+			this->glEndTransformFeedback();
+			SET_LASTCALL("glEndTransformFeedback");
+			break;
+		}
+		case OP_glGenTransformFeedbacks: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_ids __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGenTransformFeedbacks: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_ids;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_ids(&tmpBuf[0], size_ids);
+			this->glGenTransformFeedbacks(var_n, (GLuint*)(outptr_ids.get()));
+			outptr_ids.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGenTransformFeedbacks");
+			break;
+		}
+		case OP_glDeleteTransformFeedbacks: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_ids __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_ids(ptr + 8 + 4 + 4, size_ids);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_ids, ptr + 8 + 4 + 4 + size_ids, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteTransformFeedbacks: GL checksumCalculator failure\n");
+			}
+			this->glDeleteTransformFeedbacks(var_n, (const GLuint*)(inptr_ids.get()));
+			SET_LASTCALL("glDeleteTransformFeedbacks");
+			break;
+		}
+		case OP_glBindTransformFeedback: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_id = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindTransformFeedback: GL checksumCalculator failure\n");
+			}
+			this->glBindTransformFeedback(var_target, var_id);
+			SET_LASTCALL("glBindTransformFeedback");
+			break;
+		}
+		case OP_glPauseTransformFeedback: {
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8, ptr + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glPauseTransformFeedback: GL checksumCalculator failure\n");
+			}
+			this->glPauseTransformFeedback();
+			SET_LASTCALL("glPauseTransformFeedback");
+			break;
+		}
+		case OP_glResumeTransformFeedback: {
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8, ptr + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glResumeTransformFeedback: GL checksumCalculator failure\n");
+			}
+			this->glResumeTransformFeedback();
+			SET_LASTCALL("glResumeTransformFeedback");
+			break;
+		}
+		case OP_glIsTransformFeedback: {
+			GLuint var_id = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsTransformFeedback: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsTransformFeedback(var_id);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsTransformFeedback");
+			break;
+		}
+		case OP_glTransformFeedbackVaryings: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_varyings __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_varyings(ptr + 8 + 4 + 4 + 4, size_varyings);
+			GLenum var_bufferMode = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_varyings);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_varyings + 4, ptr + 8 + 4 + 4 + 4 + size_varyings + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTransformFeedbackVaryings: GL checksumCalculator failure\n");
+			}
+			this->glTransformFeedbackVaryings(var_program, var_count, (const char**)(inptr_varyings.get()), var_bufferMode);
+			SET_LASTCALL("glTransformFeedbackVaryings");
+			break;
+		}
+		case OP_glTransformFeedbackVaryingsAEMU: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_packedVaryings __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_packedVaryings(ptr + 8 + 4 + 4 + 4, size_packedVaryings);
+			GLuint var_packedVaryingsLen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_packedVaryings);
+			GLenum var_bufferMode = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_packedVaryings + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_packedVaryings + 4 + 4, ptr + 8 + 4 + 4 + 4 + size_packedVaryings + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTransformFeedbackVaryingsAEMU: GL checksumCalculator failure\n");
+			}
+			this->glTransformFeedbackVaryingsAEMU(this, var_program, var_count, (const char*)(inptr_packedVaryings.get()), var_packedVaryingsLen, var_bufferMode);
+			SET_LASTCALL("glTransformFeedbackVaryingsAEMU");
+			break;
+		}
+		case OP_glGetTransformFeedbackVarying: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_size __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint32_t size_type __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_name __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetTransformFeedbackVarying: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_size;
+			totalTmpSize += size_type;
+			totalTmpSize += size_name;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_size(&tmpBuf[0 + size_length], size_size);
+			OutputBuffer outptr_type(&tmpBuf[0 + size_length + size_size], size_type);
+			OutputBuffer outptr_name(&tmpBuf[0 + size_length + size_size + size_type], size_name);
+			this->glGetTransformFeedbackVarying(var_program, var_index, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (GLsizei*)(outptr_size.get()), size_type == 0 ? NULL : (GLenum*)(outptr_type.get()), size_name == 0 ? NULL : (char*)(outptr_name.get()));
+			outptr_length.flush();
+			outptr_size.flush();
+			outptr_type.flush();
+			outptr_name.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetTransformFeedbackVarying");
+			break;
+		}
+		case OP_glGenSamplers: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_samplers __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGenSamplers: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_samplers;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_samplers(&tmpBuf[0], size_samplers);
+			this->glGenSamplers(var_n, (GLuint*)(outptr_samplers.get()));
+			outptr_samplers.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGenSamplers");
+			break;
+		}
+		case OP_glDeleteSamplers: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_samplers __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_samplers(ptr + 8 + 4 + 4, size_samplers);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_samplers, ptr + 8 + 4 + 4 + size_samplers, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteSamplers: GL checksumCalculator failure\n");
+			}
+			this->glDeleteSamplers(var_n, (const GLuint*)(inptr_samplers.get()));
+			SET_LASTCALL("glDeleteSamplers");
+			break;
+		}
+		case OP_glBindSampler: {
+			GLuint var_unit = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindSampler: GL checksumCalculator failure\n");
+			}
+			this->glBindSampler(var_unit, var_sampler);
+			SET_LASTCALL("glBindSampler");
+			break;
+		}
+		case OP_glSamplerParameterf: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLfloat var_param = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glSamplerParameterf: GL checksumCalculator failure\n");
+			}
+			this->glSamplerParameterf(var_sampler, var_pname, var_param);
+			SET_LASTCALL("glSamplerParameterf");
+			break;
+		}
+		case OP_glSamplerParameteri: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLint var_param = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glSamplerParameteri: GL checksumCalculator failure\n");
+			}
+			this->glSamplerParameteri(var_sampler, var_pname, var_param);
+			SET_LASTCALL("glSamplerParameteri");
+			break;
+		}
+		case OP_glSamplerParameterfv: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_params(ptr + 8 + 4 + 4 + 4, size_params);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_params, ptr + 8 + 4 + 4 + 4 + size_params, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glSamplerParameterfv: GL checksumCalculator failure\n");
+			}
+			this->glSamplerParameterfv(var_sampler, var_pname, (const GLfloat*)(inptr_params.get()));
+			SET_LASTCALL("glSamplerParameterfv");
+			break;
+		}
+		case OP_glSamplerParameteriv: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_params(ptr + 8 + 4 + 4 + 4, size_params);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_params, ptr + 8 + 4 + 4 + 4 + size_params, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glSamplerParameteriv: GL checksumCalculator failure\n");
+			}
+			this->glSamplerParameteriv(var_sampler, var_pname, (const GLint*)(inptr_params.get()));
+			SET_LASTCALL("glSamplerParameteriv");
+			break;
+		}
+		case OP_glGetSamplerParameterfv: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetSamplerParameterfv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetSamplerParameterfv(var_sampler, var_pname, (GLfloat*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetSamplerParameterfv");
+			break;
+		}
+		case OP_glGetSamplerParameteriv: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetSamplerParameteriv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetSamplerParameteriv(var_sampler, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetSamplerParameteriv");
+			break;
+		}
+		case OP_glIsSampler: {
+			GLuint var_sampler = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsSampler: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsSampler(var_sampler);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsSampler");
+			break;
+		}
+		case OP_glGenQueries: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_queries __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGenQueries: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_queries;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_queries(&tmpBuf[0], size_queries);
+			this->glGenQueries(var_n, (GLuint*)(outptr_queries.get()));
+			outptr_queries.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGenQueries");
+			break;
+		}
+		case OP_glDeleteQueries: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_queries __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_queries(ptr + 8 + 4 + 4, size_queries);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_queries, ptr + 8 + 4 + 4 + size_queries, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteQueries: GL checksumCalculator failure\n");
+			}
+			this->glDeleteQueries(var_n, (const GLuint*)(inptr_queries.get()));
+			SET_LASTCALL("glDeleteQueries");
+			break;
+		}
+		case OP_glBeginQuery: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_query = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBeginQuery: GL checksumCalculator failure\n");
+			}
+			this->glBeginQuery(var_target, var_query);
+			SET_LASTCALL("glBeginQuery");
+			break;
+		}
+		case OP_glEndQuery: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glEndQuery: GL checksumCalculator failure\n");
+			}
+			this->glEndQuery(var_target);
+			SET_LASTCALL("glEndQuery");
+			break;
+		}
+		case OP_glGetQueryiv: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetQueryiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetQueryiv(var_target, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetQueryiv");
+			break;
+		}
+		case OP_glGetQueryObjectuiv: {
+			GLuint var_query = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetQueryObjectuiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetQueryObjectuiv(var_query, var_pname, (GLuint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetQueryObjectuiv");
+			break;
+		}
+		case OP_glIsQuery: {
+			GLuint var_query = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsQuery: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsQuery(var_query);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsQuery");
+			break;
+		}
+		case OP_glProgramParameteri: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLint var_value = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramParameteri: GL checksumCalculator failure\n");
+			}
+			this->glProgramParameteri(var_program, var_pname, var_value);
+			SET_LASTCALL("glProgramParameteri");
+			break;
+		}
+		case OP_glProgramBinary: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_binaryFormat = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_binary __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_binary(ptr + 8 + 4 + 4 + 4, size_binary);
+			GLsizei var_length = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_binary);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_binary + 4, ptr + 8 + 4 + 4 + 4 + size_binary + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramBinary: GL checksumCalculator failure\n");
+			}
+			this->glProgramBinary(var_program, var_binaryFormat, (const void*)(inptr_binary.get()), var_length);
+			SET_LASTCALL("glProgramBinary");
+			break;
+		}
+		case OP_glGetProgramBinary: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_binaryFormat __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_binary __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramBinary: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_binaryFormat;
+			totalTmpSize += size_binary;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_binaryFormat(&tmpBuf[0 + size_length], size_binaryFormat);
+			OutputBuffer outptr_binary(&tmpBuf[0 + size_length + size_binaryFormat], size_binary);
+			this->glGetProgramBinary(var_program, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (GLenum*)(outptr_binaryFormat.get()), (void*)(outptr_binary.get()));
+			outptr_length.flush();
+			outptr_binaryFormat.flush();
+			outptr_binary.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramBinary");
+			break;
+		}
+		case OP_glGetFragDataLocation: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			uint32_t size_name __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_name(ptr + 8 + 4 + 4, size_name);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_name, ptr + 8 + 4 + 4 + size_name, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetFragDataLocation: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLint *)(&tmpBuf[0]) = 			this->glGetFragDataLocation(var_program, (const char*)(inptr_name.get()));
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetFragDataLocation");
+			break;
+		}
+		case OP_glGetInteger64v: {
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetInteger64v: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_data;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_data(&tmpBuf[0], size_data);
+			this->glGetInteger64v(var_pname, (GLint64*)(outptr_data.get()));
+			outptr_data.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetInteger64v");
+			break;
+		}
+		case OP_glGetIntegeri_v: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetIntegeri_v: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_data;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_data(&tmpBuf[0], size_data);
+			this->glGetIntegeri_v(var_target, var_index, (GLint*)(outptr_data.get()));
+			outptr_data.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetIntegeri_v");
+			break;
+		}
+		case OP_glGetInteger64i_v: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetInteger64i_v: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_data;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_data(&tmpBuf[0], size_data);
+			this->glGetInteger64i_v(var_target, var_index, (GLint64*)(outptr_data.get()));
+			outptr_data.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetInteger64i_v");
+			break;
+		}
+		case OP_glTexImage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_internalFormat = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexImage3D: GL checksumCalculator failure\n");
+			}
+			this->glTexImage3D(var_target, var_level, var_internalFormat, var_width, var_height, var_depth, var_border, var_format, var_type, size_data == 0 ? NULL : (const GLvoid*)(inptr_data.get()));
+			SET_LASTCALL("glTexImage3D");
+			break;
+		}
+		case OP_glTexImage3DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_internalFormat = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexImage3DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glTexImage3DOffsetAEMU(this, var_target, var_level, var_internalFormat, var_width, var_height, var_depth, var_border, var_format, var_type, var_offset);
+			SET_LASTCALL("glTexImage3DOffsetAEMU");
+			break;
+		}
+		case OP_glTexStorage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_levels = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexStorage3D: GL checksumCalculator failure\n");
+			}
+			this->glTexStorage3D(var_target, var_levels, var_internalformat, var_width, var_height, var_depth);
+			SET_LASTCALL("glTexStorage3D");
+			break;
+		}
+		case OP_glTexSubImage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_zoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexSubImage3D: GL checksumCalculator failure\n");
+			}
+			this->glTexSubImage3D(var_target, var_level, var_xoffset, var_yoffset, var_zoffset, var_width, var_height, var_depth, var_format, var_type, size_data == 0 ? NULL : (const GLvoid*)(inptr_data.get()));
+			SET_LASTCALL("glTexSubImage3D");
+			break;
+		}
+		case OP_glTexSubImage3DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_zoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexSubImage3DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glTexSubImage3DOffsetAEMU(this, var_target, var_level, var_xoffset, var_yoffset, var_zoffset, var_width, var_height, var_depth, var_format, var_type, var_offset);
+			SET_LASTCALL("glTexSubImage3DOffsetAEMU");
+			break;
+		}
+		case OP_glCompressedTexImage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexImage3D: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexImage3D(var_target, var_level, var_internalformat, var_width, var_height, var_depth, var_border, var_imageSize, size_data == 0 ? NULL : (const GLvoid*)(inptr_data.get()));
+			SET_LASTCALL("glCompressedTexImage3D");
+			break;
+		}
+		case OP_glCompressedTexImage3DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_border = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexImage3DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexImage3DOffsetAEMU(this, var_target, var_level, var_internalformat, var_width, var_height, var_depth, var_border, var_imageSize, var_offset);
+			SET_LASTCALL("glCompressedTexImage3DOffsetAEMU");
+			break;
+		}
+		case OP_glCompressedTexSubImage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_zoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + size_data, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexSubImage3D: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexSubImage3D(var_target, var_level, var_xoffset, var_yoffset, var_zoffset, var_width, var_height, var_depth, var_format, var_imageSize, size_data == 0 ? NULL : (const GLvoid*)(inptr_data.get()));
+			SET_LASTCALL("glCompressedTexSubImage3D");
+			break;
+		}
+		case OP_glCompressedTexSubImage3DOffsetAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_zoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_depth = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_imageSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLuint var_data = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCompressedTexSubImage3DOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glCompressedTexSubImage3DOffsetAEMU(this, var_target, var_level, var_xoffset, var_yoffset, var_zoffset, var_width, var_height, var_depth, var_format, var_imageSize, var_data);
+			SET_LASTCALL("glCompressedTexSubImage3DOffsetAEMU");
+			break;
+		}
+		case OP_glCopyTexSubImage3D: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_xoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_yoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_zoffset = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLint var_x = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLint var_y = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCopyTexSubImage3D: GL checksumCalculator failure\n");
+			}
+			this->glCopyTexSubImage3D(var_target, var_level, var_xoffset, var_yoffset, var_zoffset, var_x, var_y, var_width, var_height);
+			SET_LASTCALL("glCopyTexSubImage3D");
+			break;
+		}
+		case OP_glGetStringi: {
+			GLenum var_name = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetStringi: GL checksumCalculator failure\n");
+			}
+			this->glGetStringi(var_name, var_index);
+			SET_LASTCALL("glGetStringi");
+			break;
+		}
+		case OP_glGetBooleani_v: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetBooleani_v: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_data;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_data(&tmpBuf[0], size_data);
+			this->glGetBooleani_v(var_target, var_index, (GLboolean*)(outptr_data.get()));
+			outptr_data.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetBooleani_v");
+			break;
+		}
+		case OP_glMemoryBarrier: {
+			GLbitfield var_barriers = Unpack<GLbitfield,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMemoryBarrier: GL checksumCalculator failure\n");
+			}
+			this->glMemoryBarrier(var_barriers);
+			SET_LASTCALL("glMemoryBarrier");
+			break;
+		}
+		case OP_glMemoryBarrierByRegion: {
+			GLbitfield var_barriers = Unpack<GLbitfield,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMemoryBarrierByRegion: GL checksumCalculator failure\n");
+			}
+			this->glMemoryBarrierByRegion(var_barriers);
+			SET_LASTCALL("glMemoryBarrierByRegion");
+			break;
+		}
+		case OP_glGenProgramPipelines: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_pipelines __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGenProgramPipelines: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_pipelines;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_pipelines(&tmpBuf[0], size_pipelines);
+			this->glGenProgramPipelines(var_n, (GLuint*)(outptr_pipelines.get()));
+			outptr_pipelines.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGenProgramPipelines");
+			break;
+		}
+		case OP_glDeleteProgramPipelines: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_pipelines __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_pipelines(ptr + 8 + 4 + 4, size_pipelines);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_pipelines, ptr + 8 + 4 + 4 + size_pipelines, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteProgramPipelines: GL checksumCalculator failure\n");
+			}
+			this->glDeleteProgramPipelines(var_n, (const GLuint*)(inptr_pipelines.get()));
+			SET_LASTCALL("glDeleteProgramPipelines");
+			break;
+		}
+		case OP_glBindProgramPipeline: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindProgramPipeline: GL checksumCalculator failure\n");
+			}
+			this->glBindProgramPipeline(var_pipeline);
+			SET_LASTCALL("glBindProgramPipeline");
+			break;
+		}
+		case OP_glGetProgramPipelineiv: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramPipelineiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetProgramPipelineiv(var_pipeline, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramPipelineiv");
+			break;
+		}
+		case OP_glGetProgramPipelineInfoLog: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_infoLog __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramPipelineInfoLog: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_infoLog;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_infoLog(&tmpBuf[0 + size_length], size_infoLog);
+			this->glGetProgramPipelineInfoLog(var_pipeline, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (GLchar*)(outptr_infoLog.get()));
+			outptr_length.flush();
+			outptr_infoLog.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramPipelineInfoLog");
+			break;
+		}
+		case OP_glValidateProgramPipeline: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glValidateProgramPipeline: GL checksumCalculator failure\n");
+			}
+			this->glValidateProgramPipeline(var_pipeline);
+			SET_LASTCALL("glValidateProgramPipeline");
+			break;
+		}
+		case OP_glIsProgramPipeline: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsProgramPipeline: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsProgramPipeline(var_pipeline);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsProgramPipeline");
+			break;
+		}
+		case OP_glUseProgramStages: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLbitfield var_stages = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4);
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUseProgramStages: GL checksumCalculator failure\n");
+			}
+			this->glUseProgramStages(var_pipeline, var_stages, var_program);
+			SET_LASTCALL("glUseProgramStages");
+			break;
+		}
+		case OP_glActiveShaderProgram: {
+			GLuint var_pipeline = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glActiveShaderProgram: GL checksumCalculator failure\n");
+			}
+			this->glActiveShaderProgram(var_pipeline, var_program);
+			SET_LASTCALL("glActiveShaderProgram");
+			break;
+		}
+		case OP_glCreateShaderProgramv: {
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_strings __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_strings(ptr + 8 + 4 + 4 + 4, size_strings);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_strings, ptr + 8 + 4 + 4 + 4 + size_strings, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCreateShaderProgramv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLuint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLuint *)(&tmpBuf[0]) = 			this->glCreateShaderProgramv(var_type, var_count, (const char**)(inptr_strings.get()));
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glCreateShaderProgramv");
+			break;
+		}
+		case OP_glCreateShaderProgramvAEMU: {
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			uint32_t size_packedStrings __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_packedStrings(ptr + 8 + 4 + 4 + 4, size_packedStrings);
+			GLuint var_packedLen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_packedStrings);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_packedStrings + 4, ptr + 8 + 4 + 4 + 4 + size_packedStrings + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glCreateShaderProgramvAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLuint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLuint *)(&tmpBuf[0]) = 			this->glCreateShaderProgramvAEMU(this, var_type, var_count, (const char*)(inptr_packedStrings.get()), var_packedLen);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glCreateShaderProgramvAEMU");
+			break;
+		}
+		case OP_glProgramUniform1f: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLfloat var_v0 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1f: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1f(var_program, var_location, var_v0);
+			SET_LASTCALL("glProgramUniform1f");
+			break;
+		}
+		case OP_glProgramUniform2f: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLfloat var_v0 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			GLfloat var_v1 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2f: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2f(var_program, var_location, var_v0, var_v1);
+			SET_LASTCALL("glProgramUniform2f");
+			break;
+		}
+		case OP_glProgramUniform3f: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLfloat var_v0 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			GLfloat var_v1 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLfloat var_v2 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3f: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3f(var_program, var_location, var_v0, var_v1, var_v2);
+			SET_LASTCALL("glProgramUniform3f");
+			break;
+		}
+		case OP_glProgramUniform4f: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLfloat var_v0 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4);
+			GLfloat var_v1 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLfloat var_v2 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLfloat var_v3 = Unpack<GLfloat,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4f: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4f(var_program, var_location, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glProgramUniform4f");
+			break;
+		}
+		case OP_glProgramUniform1i: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1i: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1i(var_program, var_location, var_v0);
+			SET_LASTCALL("glProgramUniform1i");
+			break;
+		}
+		case OP_glProgramUniform2i: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2i: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2i(var_program, var_location, var_v0, var_v1);
+			SET_LASTCALL("glProgramUniform2i");
+			break;
+		}
+		case OP_glProgramUniform3i: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_v2 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3i: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3i(var_program, var_location, var_v0, var_v1, var_v2);
+			SET_LASTCALL("glProgramUniform3i");
+			break;
+		}
+		case OP_glProgramUniform4i: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_v2 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLint var_v3 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4i: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4i(var_program, var_location, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glProgramUniform4i");
+			break;
+		}
+		case OP_glProgramUniform1ui: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLuint var_v0 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1ui: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1ui(var_program, var_location, var_v0);
+			SET_LASTCALL("glProgramUniform1ui");
+			break;
+		}
+		case OP_glProgramUniform2ui: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_v1 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2ui: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2ui(var_program, var_location, var_v0, var_v1);
+			SET_LASTCALL("glProgramUniform2ui");
+			break;
+		}
+		case OP_glProgramUniform3ui: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLuint var_v2 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3ui: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3ui(var_program, var_location, var_v0, var_v1, var_v2);
+			SET_LASTCALL("glProgramUniform3ui");
+			break;
+		}
+		case OP_glProgramUniform4ui: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLint var_v0 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLint var_v1 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_v2 = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLuint var_v3 = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4ui: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4ui(var_program, var_location, var_v0, var_v1, var_v2, var_v3);
+			SET_LASTCALL("glProgramUniform4ui");
+			break;
+		}
+		case OP_glProgramUniform1fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1fv(var_program, var_location, var_count, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform1fv");
+			break;
+		}
+		case OP_glProgramUniform2fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2fv(var_program, var_location, var_count, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform2fv");
+			break;
+		}
+		case OP_glProgramUniform3fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3fv(var_program, var_location, var_count, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform3fv");
+			break;
+		}
+		case OP_glProgramUniform4fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4fv(var_program, var_location, var_count, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform4fv");
+			break;
+		}
+		case OP_glProgramUniform1iv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1iv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1iv(var_program, var_location, var_count, (const GLint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform1iv");
+			break;
+		}
+		case OP_glProgramUniform2iv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2iv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2iv(var_program, var_location, var_count, (const GLint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform2iv");
+			break;
+		}
+		case OP_glProgramUniform3iv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3iv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3iv(var_program, var_location, var_count, (const GLint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform3iv");
+			break;
+		}
+		case OP_glProgramUniform4iv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4iv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4iv(var_program, var_location, var_count, (const GLint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform4iv");
+			break;
+		}
+		case OP_glProgramUniform1uiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform1uiv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform1uiv(var_program, var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform1uiv");
+			break;
+		}
+		case OP_glProgramUniform2uiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform2uiv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform2uiv(var_program, var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform2uiv");
+			break;
+		}
+		case OP_glProgramUniform3uiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform3uiv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform3uiv(var_program, var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform3uiv");
+			break;
+		}
+		case OP_glProgramUniform4uiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniform4uiv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniform4uiv(var_program, var_location, var_count, (const GLuint*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniform4uiv");
+			break;
+		}
+		case OP_glProgramUniformMatrix2fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix2fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix2fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix2fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix3fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix3fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix3fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix3fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix4fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix4fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix4fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix4fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix2x3fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix2x3fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix2x3fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix2x3fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix3x2fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix3x2fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix3x2fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix3x2fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix2x4fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix2x4fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix2x4fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix2x4fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix4x2fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix4x2fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix4x2fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix4x2fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix3x4fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix3x4fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix3x4fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix3x4fv");
+			break;
+		}
+		case OP_glProgramUniformMatrix4x3fv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_transpose = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			InputBuffer inptr_value(ptr + 8 + 4 + 4 + 4 + 1 + 4, size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + size_value, ptr + 8 + 4 + 4 + 4 + 1 + 4 + size_value, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glProgramUniformMatrix4x3fv: GL checksumCalculator failure\n");
+			}
+			this->glProgramUniformMatrix4x3fv(var_program, var_location, var_count, var_transpose, (const GLfloat*)(inptr_value.get()));
+			SET_LASTCALL("glProgramUniformMatrix4x3fv");
+			break;
+		}
+		case OP_glGetProgramInterfaceiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_programInterface = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramInterfaceiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetProgramInterfaceiv(var_program, var_programInterface, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramInterfaceiv");
+			break;
+		}
+		case OP_glGetProgramResourceiv: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_programInterface = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_propCount = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_props __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_props(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_props);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_props);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_props + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_props + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_props + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_props + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramResourceiv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_params(&tmpBuf[0 + size_length], size_params);
+			this->glGetProgramResourceiv(var_program, var_programInterface, var_index, var_propCount, (const GLenum*)(inptr_props.get()), var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (GLint*)(outptr_params.get()));
+			outptr_length.flush();
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramResourceiv");
+			break;
+		}
+		case OP_glGetProgramResourceIndex: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_programInterface = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_name __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_name(ptr + 8 + 4 + 4 + 4, size_name);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_name, ptr + 8 + 4 + 4 + 4 + size_name, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramResourceIndex: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLuint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLuint *)(&tmpBuf[0]) = 			this->glGetProgramResourceIndex(var_program, var_programInterface, (const char*)(inptr_name.get()));
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramResourceIndex");
+			break;
+		}
+		case OP_glGetProgramResourceLocation: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_programInterface = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_name __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_name(ptr + 8 + 4 + 4 + 4, size_name);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_name, ptr + 8 + 4 + 4 + 4 + size_name, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramResourceLocation: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLint);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLint *)(&tmpBuf[0]) = 			this->glGetProgramResourceLocation(var_program, var_programInterface, (const char*)(inptr_name.get()));
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramResourceLocation");
+			break;
+		}
+		case OP_glGetProgramResourceName: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLenum var_programInterface = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_length __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint32_t size_name __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetProgramResourceName: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_length;
+			totalTmpSize += size_name;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_length(&tmpBuf[0], size_length);
+			OutputBuffer outptr_name(&tmpBuf[0 + size_length], size_name);
+			this->glGetProgramResourceName(var_program, var_programInterface, var_index, var_bufSize, size_length == 0 ? NULL : (GLsizei*)(outptr_length.get()), (char*)(outptr_name.get()));
+			outptr_length.flush();
+			outptr_name.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetProgramResourceName");
+			break;
+		}
+		case OP_glBindImageTexture: {
+			GLuint var_unit = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_texture = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_layered = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			GLint var_layer = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			GLenum var_access = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 1 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindImageTexture: GL checksumCalculator failure\n");
+			}
+			this->glBindImageTexture(var_unit, var_texture, var_level, var_layered, var_layer, var_access, var_format);
+			SET_LASTCALL("glBindImageTexture");
+			break;
+		}
+		case OP_glDispatchCompute: {
+			GLuint var_num_groups_x = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_num_groups_y = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLuint var_num_groups_z = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDispatchCompute: GL checksumCalculator failure\n");
+			}
+			this->glDispatchCompute(var_num_groups_x, var_num_groups_y, var_num_groups_z);
+			SET_LASTCALL("glDispatchCompute");
+			break;
+		}
+		case OP_glDispatchComputeIndirect: {
+			GLintptr var_indirect = Unpack<GLintptr,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDispatchComputeIndirect: GL checksumCalculator failure\n");
+			}
+			this->glDispatchComputeIndirect(var_indirect);
+			SET_LASTCALL("glDispatchComputeIndirect");
+			break;
+		}
+		case OP_glBindVertexBuffer: {
+			GLuint var_bindingindex = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_buffer = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLintptr var_stride = Unpack<GLintptr,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindVertexBuffer: GL checksumCalculator failure\n");
+			}
+			this->glBindVertexBuffer(var_bindingindex, var_buffer, var_offset, var_stride);
+			SET_LASTCALL("glBindVertexBuffer");
+			break;
+		}
+		case OP_glVertexAttribBinding: {
+			GLuint var_attribindex = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_bindingindex = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribBinding: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribBinding(var_attribindex, var_bindingindex);
+			SET_LASTCALL("glVertexAttribBinding");
+			break;
+		}
+		case OP_glVertexAttribFormat: {
+			GLuint var_attribindex = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_size = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLboolean var_normalized = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4);
+			GLuint var_relativeoffset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 1);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 1 + 4, ptr + 8 + 4 + 4 + 4 + 1 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribFormat: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribFormat(var_attribindex, var_size, var_type, var_normalized, var_relativeoffset);
+			SET_LASTCALL("glVertexAttribFormat");
+			break;
+		}
+		case OP_glVertexAttribIFormat: {
+			GLuint var_attribindex = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_size = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_relativeoffset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexAttribIFormat: GL checksumCalculator failure\n");
+			}
+			this->glVertexAttribIFormat(var_attribindex, var_size, var_type, var_relativeoffset);
+			SET_LASTCALL("glVertexAttribIFormat");
+			break;
+		}
+		case OP_glVertexBindingDivisor: {
+			GLuint var_bindingindex = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLuint var_divisor = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glVertexBindingDivisor: GL checksumCalculator failure\n");
+			}
+			this->glVertexBindingDivisor(var_bindingindex, var_divisor);
+			SET_LASTCALL("glVertexBindingDivisor");
+			break;
+		}
+		case OP_glDrawArraysIndirect: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			uint32_t size_indirect __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_indirect(ptr + 8 + 4 + 4, size_indirect);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_indirect, ptr + 8 + 4 + 4 + size_indirect, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawArraysIndirect: GL checksumCalculator failure\n");
+			}
+			this->glDrawArraysIndirect(var_mode, (const void*)(inptr_indirect.get()));
+			SET_LASTCALL("glDrawArraysIndirect");
+			break;
+		}
+		case OP_glDrawArraysIndirectDataAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			uint32_t size_indirect __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_indirect(ptr + 8 + 4 + 4, size_indirect);
+			GLuint var_datalen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + size_indirect);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_indirect + 4, ptr + 8 + 4 + 4 + size_indirect + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawArraysIndirectDataAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawArraysIndirectDataAEMU(this, var_mode, (const void*)(inptr_indirect.get()), var_datalen);
+			SET_LASTCALL("glDrawArraysIndirectDataAEMU");
+			break;
+		}
+		case OP_glDrawArraysIndirectOffsetAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawArraysIndirectOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawArraysIndirectOffsetAEMU(this, var_mode, var_offset);
+			SET_LASTCALL("glDrawArraysIndirectOffsetAEMU");
+			break;
+		}
+		case OP_glDrawElementsIndirect: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_indirect __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_indirect(ptr + 8 + 4 + 4 + 4, size_indirect);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_indirect, ptr + 8 + 4 + 4 + 4 + size_indirect, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsIndirect: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsIndirect(var_mode, var_type, (const void*)(inptr_indirect.get()));
+			SET_LASTCALL("glDrawElementsIndirect");
+			break;
+		}
+		case OP_glDrawElementsIndirectDataAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_indirect __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_indirect(ptr + 8 + 4 + 4 + 4, size_indirect);
+			GLuint var_datalen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_indirect);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_indirect + 4, ptr + 8 + 4 + 4 + 4 + size_indirect + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsIndirectDataAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsIndirectDataAEMU(this, var_mode, var_type, (const void*)(inptr_indirect.get()), var_datalen);
+			SET_LASTCALL("glDrawElementsIndirectDataAEMU");
+			break;
+		}
+		case OP_glDrawElementsIndirectOffsetAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsIndirectOffsetAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsIndirectOffsetAEMU(this, var_mode, var_type, var_offset);
+			SET_LASTCALL("glDrawElementsIndirectOffsetAEMU");
+			break;
+		}
+		case OP_glTexStorage2DMultisample: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_samples = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_internalformat = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLboolean var_fixedsamplelocations = Unpack<GLboolean,uint8_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 1, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 1, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glTexStorage2DMultisample: GL checksumCalculator failure\n");
+			}
+			this->glTexStorage2DMultisample(var_target, var_samples, var_internalformat, var_width, var_height, var_fixedsamplelocations);
+			SET_LASTCALL("glTexStorage2DMultisample");
+			break;
+		}
+		case OP_glSampleMaski: {
+			GLuint var_maskNumber = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLbitfield var_mask = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glSampleMaski: GL checksumCalculator failure\n");
+			}
+			this->glSampleMaski(var_maskNumber, var_mask);
+			SET_LASTCALL("glSampleMaski");
+			break;
+		}
+		case OP_glGetMultisamplefv: {
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLuint var_index = Unpack<GLuint,uint32_t>(ptr + 8 + 4);
+			uint32_t size_val __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetMultisamplefv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_val;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_val(&tmpBuf[0], size_val);
+			this->glGetMultisamplefv(var_pname, var_index, (GLfloat*)(outptr_val.get()));
+			outptr_val.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetMultisamplefv");
+			break;
+		}
+		case OP_glFramebufferParameteri: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			GLint var_param = Unpack<GLint,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFramebufferParameteri: GL checksumCalculator failure\n");
+			}
+			this->glFramebufferParameteri(var_target, var_pname, var_param);
+			SET_LASTCALL("glFramebufferParameteri");
+			break;
+		}
+		case OP_glGetFramebufferParameteriv: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetFramebufferParameteriv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetFramebufferParameteriv(var_target, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetFramebufferParameteriv");
+			break;
+		}
+		case OP_glGetTexLevelParameterfv: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetTexLevelParameterfv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetTexLevelParameterfv(var_target, var_level, var_pname, (GLfloat*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetTexLevelParameterfv");
+			break;
+		}
+		case OP_glGetTexLevelParameteriv: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_level = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLenum var_pname = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetTexLevelParameteriv: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetTexLevelParameteriv(var_target, var_level, var_pname, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetTexLevelParameteriv");
+			break;
+		}
+		case OP_glMapBufferRangeDMA: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint64_t var_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 8, ptr + 8 + 4 + 4 + 4 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMapBufferRangeDMA: GL checksumCalculator failure\n");
+			}
+			this->glMapBufferRangeDMA(this, var_target, var_offset, var_length, var_access, var_paddr);
+			SET_LASTCALL("glMapBufferRangeDMA");
+			break;
+		}
+		case OP_glUnmapBufferDMA: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint64_t var_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint32_t size_out_res __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 8 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUnmapBufferDMA: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_out_res;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_out_res(&tmpBuf[0], size_out_res);
+			this->glUnmapBufferDMA(this, var_target, var_offset, var_length, var_access, var_paddr, (GLboolean*)(outptr_out_res.get()));
+			outptr_out_res.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glUnmapBufferDMA");
+			break;
+		}
+		case OP_glMapBufferRangeDirect: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint64_t var_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 8, ptr + 8 + 4 + 4 + 4 + 4 + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glMapBufferRangeDirect: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(uint64_t);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(uint64_t *)(&tmpBuf[0]) = 			this->glMapBufferRangeDirect(this, var_target, var_offset, var_length, var_access, var_paddr);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glMapBufferRangeDirect");
+			break;
+		}
+		case OP_glUnmapBufferDirect: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint64_t var_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			uint64_t var_guest_ptr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4 + 8);
+			uint32_t size_out_res __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 8 + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 8 + 8 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 8 + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUnmapBufferDirect: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_out_res;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_out_res(&tmpBuf[0], size_out_res);
+			this->glUnmapBufferDirect(this, var_target, var_offset, var_length, var_access, var_paddr, var_guest_ptr, (GLboolean*)(outptr_out_res.get()));
+			outptr_out_res.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glUnmapBufferDirect");
+			break;
+		}
+		case OP_glFlushMappedBufferRangeDirect: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFlushMappedBufferRangeDirect: GL checksumCalculator failure\n");
+			}
+			this->glFlushMappedBufferRangeDirect(this, var_target, var_offset, var_length, var_access);
+			SET_LASTCALL("glFlushMappedBufferRangeDirect");
+			break;
+		}
+		case OP_glGetGraphicsResetStatusEXT: {
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8, ptr + 8, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetGraphicsResetStatusEXT: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLenum);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLenum *)(&tmpBuf[0]) = 			this->glGetGraphicsResetStatusEXT();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetGraphicsResetStatusEXT");
+			break;
+		}
+		case OP_glReadnPixelsEXT: {
+			GLint var_x = Unpack<GLint,uint32_t>(ptr + 8);
+			GLint var_y = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_width = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			GLsizei var_height = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glReadnPixelsEXT: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_data;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_data(&tmpBuf[0], size_data);
+			this->glReadnPixelsEXT(var_x, var_y, var_width, var_height, var_format, var_type, var_bufSize, (GLvoid*)(outptr_data.get()));
+			outptr_data.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glReadnPixelsEXT");
+			break;
+		}
+		case OP_glGetnUniformfvEXT: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetnUniformfvEXT: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetnUniformfvEXT(var_program, var_location, var_bufSize, (GLfloat*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetnUniformfvEXT");
+			break;
+		}
+		case OP_glGetnUniformivEXT: {
+			GLuint var_program = Unpack<GLuint,uint32_t>(ptr + 8);
+			GLint var_location = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_bufSize = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_params __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGetnUniformivEXT: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_params;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_params(&tmpBuf[0], size_params);
+			this->glGetnUniformivEXT(var_program, var_location, var_bufSize, (GLint*)(outptr_params.get()));
+			outptr_params.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGetnUniformivEXT");
+			break;
+		}
+		case OP_glDrawArraysNullAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLint var_first = Unpack<GLint,uint32_t>(ptr + 8 + 4);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawArraysNullAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawArraysNullAEMU(var_mode, var_first, var_count);
+			SET_LASTCALL("glDrawArraysNullAEMU");
+			break;
+		}
+		case OP_glDrawElementsNullAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_indices __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_indices(ptr + 8 + 4 + 4 + 4 + 4, size_indices);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_indices, ptr + 8 + 4 + 4 + 4 + 4 + size_indices, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsNullAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsNullAEMU(var_mode, var_count, var_type, (const GLvoid*)(inptr_indices.get()));
+			SET_LASTCALL("glDrawElementsNullAEMU");
+			break;
+		}
+		case OP_glDrawElementsOffsetNullAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			GLuint var_offset = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4, ptr + 8 + 4 + 4 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsOffsetNullAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsOffsetNullAEMU(this, var_mode, var_count, var_type, var_offset);
+			SET_LASTCALL("glDrawElementsOffsetNullAEMU");
+			break;
+		}
+		case OP_glDrawElementsDataNullAEMU: {
+			GLenum var_mode = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizei var_count = Unpack<GLsizei,uint32_t>(ptr + 8 + 4);
+			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4 + 4, size_data);
+			GLuint var_datalen = Unpack<GLuint,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + size_data + 4, ptr + 8 + 4 + 4 + 4 + 4 + size_data + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDrawElementsDataNullAEMU: GL checksumCalculator failure\n");
+			}
+			this->glDrawElementsDataNullAEMU(this, var_mode, var_count, var_type, (void*)(inptr_data.get()), var_datalen);
+			SET_LASTCALL("glDrawElementsDataNullAEMU");
+			break;
+		}
+		case OP_glUnmapBufferAsyncAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_guest_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_guest_buffer(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_guest_buffer);
+			uint32_t size_out_res __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer);
+			InputBuffer inptr_out_res(ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer + 4, size_out_res);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer + 4 + size_out_res, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer + 4 + size_out_res, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glUnmapBufferAsyncAEMU: GL checksumCalculator failure\n");
+			}
+			this->glUnmapBufferAsyncAEMU(this, var_target, var_offset, var_length, var_access, size_guest_buffer == 0 ? NULL : (void*)(inptr_guest_buffer.get()), (GLboolean*)(inptr_out_res.get()));
+			SET_LASTCALL("glUnmapBufferAsyncAEMU");
+			break;
+		}
+		case OP_glFlushMappedBufferRangeAEMU2: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLintptr var_offset = Unpack<GLintptr,uint32_t>(ptr + 8 + 4);
+			GLsizeiptr var_length = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4 + 4);
+			GLbitfield var_access = Unpack<GLbitfield,uint32_t>(ptr + 8 + 4 + 4 + 4);
+			uint32_t size_guest_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4);
+			InputBuffer inptr_guest_buffer(ptr + 8 + 4 + 4 + 4 + 4 + 4, size_guest_buffer);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer, ptr + 8 + 4 + 4 + 4 + 4 + 4 + size_guest_buffer, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glFlushMappedBufferRangeAEMU2: GL checksumCalculator failure\n");
+			}
+			this->glFlushMappedBufferRangeAEMU2(this, var_target, var_offset, var_length, var_access, size_guest_buffer == 0 ? NULL : (void*)(inptr_guest_buffer.get()));
+			SET_LASTCALL("glFlushMappedBufferRangeAEMU2");
+			break;
+		}
+		case OP_glBufferDataSyncAEMU: {
+			GLenum var_target = Unpack<GLenum,uint32_t>(ptr + 8);
+			GLsizeiptr var_size = Unpack<GLsizeiptr,uint32_t>(ptr + 8 + 4);
+			uint32_t size_data __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4);
+			InputBuffer inptr_data(ptr + 8 + 4 + 4 + 4, size_data);
+			GLenum var_usage = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + size_data);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + 4 + size_data + 4, ptr + 8 + 4 + 4 + 4 + size_data + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBufferDataSyncAEMU: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glBufferDataSyncAEMU(this, var_target, var_size, size_data == 0 ? NULL : (const GLvoid*)(inptr_data.get()), var_usage);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glBufferDataSyncAEMU");
+			break;
+		}
 			default:
 				unknownOpcode = true;
 		} //switch

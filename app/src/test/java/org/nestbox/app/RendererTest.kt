@@ -81,5 +81,6 @@ class RendererTest {
     @Test
     fun onlyAndroid9HidesHostErrors() {
         assertEquals(listOf(28), (19..36).filter { Renderer.hidesHostErrors(it) })
+        assertEquals((28..36).toList(), (19..36).filter { Renderer.knowsGles3(it) })
     }
 }

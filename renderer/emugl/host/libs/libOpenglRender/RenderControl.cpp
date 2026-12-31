@@ -20,6 +20,8 @@
 extern "C" void nb_frame_posted(void);
 // Nestbox: whether the guest's library answers glGetError itself.
 extern "C" bool nb_no_host_errors(void);
+// Nestbox: whether the guest is offered GLES 3.
+extern "C" bool nb_gles3(void);
 
 #include "DispatchTables.h"
 #include "FbConfig.h"
@@ -89,6 +91,11 @@ static const char kYuvCache[] = "ANDROID_EMU_YUV_Cache ";
 // asking here. Only Android 9 is told of it (display-input.md section 9.5).
 static const char kNoHostError[] = "ANDROID_EMU_gles_no_host_error ";
 
+// Nestbox: with this feature the guest's library offers GLES 3 and makes
+// every GLES 2 context a GLES 3 one, as phones do. Only guests whose library
+// has the GLES 3 commands are told (display-input.md section 9.8).
+static const char kGles3[] = "ANDROID_EMU_gles_max_version_3_0 ";
+
 static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
 {
     RenderThreadInfo *tInfo = RenderThreadInfo::get();
@@ -101,15 +108,18 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
         else {
             str = (const char *)s_gles1.glGetString(name);
         }
-        // Nestbox: the host is a real GLES driver, usually ES 3.x. This
-        // protocol carries ES 1.1 and ES 2.0 only, so the guest must not
-        // learn about anything newer: Android's UI renderer switches to
-        // ES 3 features (pixel buffer objects, R8 textures) as soon as the
-        // version string says 3, and then draws nothing. The emulator's
-        // desktop-GL translator answered the same way.
+        // Nestbox: the host is a real GLES driver, usually ES 3.2. The guest
+        // learns only what the protocol carries for its context: Android's
+        // UI renderer switches to ES 3 features (pixel buffer objects, R8
+        // textures) as soon as the version string says 3, and draws nothing
+        // if they do not work.
+        const bool gl3 = tInfo->currContext->isGL3();
         static __thread char filtered[2048];
         if (str && name == GL_VERSION) {
-            str = tInfo->currContext->isGL2() ? "OpenGL ES 2.0" : "OpenGL ES-CM 1.1";
+            str = gl3 ? "OpenGL ES 3.0"
+                : tInfo->currContext->isGL2() ? "OpenGL ES 2.0" : "OpenGL ES-CM 1.1";
+        } else if (str && gl3 && name == GL_SHADING_LANGUAGE_VERSION) {
+            str = "OpenGL ES GLSL ES 3.00";
         } else if (str && name == GL_EXTENSIONS) {
             static const char* const kAllowed[] = {
                 "GL_OES_EGL_image", "GL_OES_EGL_image_external", "GL_OES_depth24",
@@ -128,6 +138,14 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
                 "GL_OES_texture_env_crossbar", "GL_OES_query_matrix", "GL_OES_stencil8",
                 "GL_OES_matrix_get", "GL_EXT_texture_format_BGRA8888",
             };
+            // Extensions of ES 3 contexts that need no commands of their own.
+            static const char* const kAllowed3[] = {
+                "GL_EXT_color_buffer_float", "GL_EXT_color_buffer_half_float",
+                "GL_EXT_texture_filter_anisotropic", "GL_KHR_texture_compression_astc_ldr",
+                "GL_OES_EGL_image_external_essl3",
+            };
+            const size_t plain = sizeof(kAllowed) / sizeof(kAllowed[0]);
+            const size_t all = plain + (gl3 ? sizeof(kAllowed3) / sizeof(kAllowed3[0]) : 0);
             size_t used = 0;
             filtered[0] = 0;
             const char* p = str;
@@ -135,8 +153,9 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
                 while (*p == ' ') p++;
                 const char* end = strchr(p, ' ');
                 size_t n = end ? (size_t)(end - p) : strlen(p);
-                for (size_t k = 0; k < sizeof(kAllowed) / sizeof(kAllowed[0]); k++) {
-                    if (strlen(kAllowed[k]) == n && !strncmp(kAllowed[k], p, n) &&
+                for (size_t k = 0; k < all; k++) {
+                    const char* ext = k < plain ? kAllowed[k] : kAllowed3[k - plain];
+                    if (strlen(ext) == n && !strncmp(ext, p, n) &&
                         used + n + 2 < sizeof(filtered)) {
                         memcpy(filtered + used, p, n);
                         used += n;
@@ -156,10 +175,12 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
     // We add the maximum supported GL protocol number into GL_EXTENSIONS
     const char* glProtocolStr = NULL;
     const char* noHostError = nb_no_host_errors() ? kNoHostError : "";
+    const char* gles3 = nb_gles3() ? kGles3 : "";
     if (name == GL_EXTENSIONS) {
         glProtocolStr = ChecksumCalculatorThreadInfo::getMaxVersionString();
         if (len==0) len = 1; // the last byte
-        len += strlen(glProtocolStr) + 1 + strlen(kYuvCache) + strlen(noHostError);
+        len += strlen(glProtocolStr) + 1 + strlen(kYuvCache) + strlen(noHostError) +
+               strlen(gles3);
     }
 
     if (!buffer || len > bufferSize) {
@@ -167,7 +188,8 @@ static EGLint rcGetGLString(EGLenum name, void* buffer, EGLint bufferSize)
     }
 
     if (name == GL_EXTENSIONS) {
-        snprintf((char *)buffer, bufferSize, "%s%s %s%s", str ? str : "", glProtocolStr, kYuvCache, noHostError);
+        snprintf((char *)buffer, bufferSize, "%s%s %s%s%s", str ? str : "", glProtocolStr, kYuvCache,
+                 noHostError, gles3);
     } else if (str) {
         strcpy((char *)buffer, str);
     } else {
@@ -264,7 +286,10 @@ static uint32_t rcCreateContext(uint32_t config,
 
     // To make it consistent with the guest, create GLES2 context when GL
     // version==2 or 3
-    HandleType ret = fb->createRenderContext(config, share, glVersion == 2 || glVersion == 3);
+    // Nestbox: a GLES 3 context if the guest was offered GLES 3 (4 is what
+    // it asks for with 3.1 or later).
+    HandleType ret = fb->createRenderContext(config, share, glVersion >= 2 && glVersion <= 4,
+                                             glVersion >= 3 && nb_gles3());
     if (!ret) {
         ERR("rcCreateContext(config %u, share %#x, GLES %u) failed\n",
             config, share, glVersion);
@@ -447,6 +472,8 @@ static int rcUpdateColorBuffer(uint32_t colorBuffer,
         fb->updateColorBufferRaw(colorBuffer, (GLenum)x, (GLenum)y, pixels, (size_t)width);
         return 0;
     }
+    // Nestbox: Android 11's mapper names a 16-bit buffer so.
+    if (format == GL_RGB565) format = GL_RGB;
 
     fb->updateColorBuffer(colorBuffer, x, y, width, height, format, type, pixels);
     return 0;

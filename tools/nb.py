@@ -894,7 +894,9 @@ def cmd_guest_script(args) -> int:
 def cmd_guest_cprog(args) -> int:
     """Builds tools/guest/<name>.c as a static arm64 program, copies it into
     the container and runs it there under the shim; it prints TAP (card H4's
-    h4.c). No boot needed."""
+    h4.c). No boot needed. A program whose source says "nb: dynamic <flags>"
+    is linked with those against the guest's own libraries and runs in the
+    guest that is running."""
     exe = ".exe" if os.name == "nt" else ""
     host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
     clang = ndk_root() / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"clang{exe}"
@@ -904,11 +906,17 @@ def cmd_guest_cprog(args) -> int:
     out = ROOT / "build" / "guest-cprog"
     out.mkdir(parents=True, exist_ok=True)
     target = ["--target=armv7a-linux-androideabi29", "-mthumb"] if args.arm32 else ["--target=aarch64-linux-android29"]
-    run([str(clang), *target, "-O2", "-static", "-Wall",
-         "-o", str(out / args.name), str(src)], cwd=ROOT)
+    dynamic = re.search(r"nb: dynamic (.*)", src.read_text(encoding="utf-8"))
+    link = dynamic[1].split() if dynamic else ["-static"]
+    run([str(clang), *target, "-O2", "-Wall",
+         "-o", str(out / args.name), str(src), *link], cwd=ROOT)
     pkg = pkg_name(None)
     push_guest_file(pkg, out / args.name, f"/data/{args.name}")
     sh(f"run-as {pkg} chmod 755 files/{CONTAINER}/root/data/{args.name}")
+    if dynamic:
+        text = guest_sh(f"/data/{args.name}; echo exit=$?", args.timeout)
+        code = re.search(r"^exit=(\d+)", text, re.M)
+        return 0 if report(f"guest {args.name} [guest]", text, int(code[1]) if code else 1) else 1
     text, code = app_exec("libnb_run.so", ["run", CONTAINER, "--", f"/data/{args.name}"],
                           args.timeout, tag=args.name, service=True)
     return 0 if report(f"guest {args.name} [app]", text, code) else 1

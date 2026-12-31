@@ -58,27 +58,31 @@ static bool nbImageAlive(uint64_t id) {
 RenderContext* RenderContext::create(EGLDisplay display,
                                      EGLConfig config,
                                      EGLContext sharedContext,
-                                     bool isGl2) {
+                                     bool isGl2,
+                                     bool isGl3) {
+    const EGLint version = !isGl2 ? 1 : isGl3 ? 3 : 2;
     const EGLint contextAttribs[] = {
-        EGL_CONTEXT_CLIENT_VERSION, isGl2 ? 2 : 1,
+        EGL_CONTEXT_CLIENT_VERSION, version,
         EGL_NONE
     };
     EGLContext context = s_egl.eglCreateContext(
             display, config, sharedContext, contextAttribs);
     if (context == EGL_NO_CONTEXT) {
         ERR("RenderContext::create: eglCreateContext (GLES %d, shared %p) failed 0x%x\n",
-            isGl2 ? 2 : 1, sharedContext, s_egl.eglGetError());
+            version, sharedContext, s_egl.eglGetError());
         return NULL;
     }
 
-    return new RenderContext(display, context, isGl2);
+    return new RenderContext(display, context, isGl2, isGl2 && isGl3);
 }
 
 RenderContext::RenderContext(EGLDisplay display,
                              EGLContext context,
-                             bool isGl2) :
+                             bool isGl2,
+                             bool isGl3) :
         mDisplay(display),
         mContext(context),
+        mIsGl3(isGl3),
         mIsGl2(isGl2),
         mContextData() {}
 
