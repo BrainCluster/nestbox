@@ -98,9 +98,12 @@ static EGLImageKHR nbBackTexture(EGLDisplay display, GLuint tex, int width, int 
 }
 
 // Nestbox: ids for EGLImages, never reused (a freed image's handle can be).
+#include "RenderContext.h"
 static uint64_t nbNextImageId() {
     static std::atomic<uint64_t> next(1);
-    return next++;
+    const uint64_t id = next++;
+    nbImageMade(id);
+    return id;
 }
 
 // Nestbox: the one helper this file used from the translator's GLutils.h.
@@ -319,6 +322,7 @@ ColorBuffer::ColorBuffer(EGLDisplay display, Helper* helper) :
 ColorBuffer::~ColorBuffer() {
     ScopedHelperContext context(m_helper);
 
+    nbImageGone(m_blitImageId);
     if (m_blitEGLImage) {
         s_egl.eglDestroyImageKHR(m_display, m_blitEGLImage);
     }
@@ -567,6 +571,7 @@ bool ColorBuffer::setBlitFormat(uint32_t format) {
     m_blitTex = tex;
     m_blitEGLImage = image;
     m_blitNativeBuffer = buffer;
+    nbImageGone(m_blitImageId);
     m_blitImageId = nbNextImageId();
     // The format asked for, also when the GPU gave another (R5G6B5
     // falls back to RGBX): asking again would not help.

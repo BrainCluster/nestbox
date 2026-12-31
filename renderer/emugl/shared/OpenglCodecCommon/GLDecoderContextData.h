@@ -15,6 +15,7 @@
 */
 #pragma once
 
+#include <map>
 #include <vector>
 #include <string>
 
@@ -120,6 +121,27 @@ public:
         }
     }
 
+    // The arrays belong to the bound vertex array object; 0 is the
+    // context's own set.
+    void bindVertexArray(unsigned name) {
+        if (name == mVertexArray) return;
+        memcpy(mSaved[mVertexArray].arrays, mArrays, sizeof(mArrays));
+        mSaved[mVertexArray].enabled = mEnabled;
+        mSaved[mVertexArray].inBuffer = mInBuffer;
+        const Saved& to = mSaved[name];
+        memcpy(mArrays, to.arrays, sizeof(mArrays));
+        mEnabled = to.enabled;
+        mInBuffer = to.inBuffer;
+        mVertexArray = name;
+    }
+
+    // Deleting the bound one binds 0.
+    void deleteVertexArray(unsigned name) {
+        if (!name) return;
+        if (name == mVertexArray) bindVertexArray(0);
+        mSaved.erase(name);
+    }
+
     // Is an array enabled whose data did not come from a buffer object?
     bool hasClientArrays() const { return (mEnabled & ~mInBuffer) != 0; }
 
@@ -161,6 +183,14 @@ private:
     Array mArrays[kMaxVertexAttributes] = {};
     uint64_t mEnabled = 0;
     uint64_t mInBuffer = 0;
+
+    struct Saved {
+        Array arrays[kMaxVertexAttributes] = {};
+        uint64_t enabled = 0;
+        uint64_t inBuffer = 0;
+    };
+    std::map<unsigned, Saved> mSaved;  // vertex array objects not bound now
+    unsigned mVertexArray = 0;
 
     std::vector<std::string> mPointerData;
     unsigned mNumLocations = 0;

@@ -212,3 +212,8 @@ GL_ENTRY(void, glDrawElementsData, GLenum mode, GLsizei count, GLenum type, void
 GL_ENTRY(void, glGetCompressedTextureFormats, int count, GLint *formats)
 GL_ENTRY(void, glShaderString, GLuint shader, const GLchar* string, GLsizei len)
 GL_ENTRY(int, glFinishRoundTrip, void)
+# OpenGL ES 3's vertex array objects, which some programs also use on 2
+GL_ENTRY(void, glGenVertexArrays, GLsizei n, GLuint *arrays)
+GL_ENTRY(void, glBindVertexArray, GLuint array)
+GL_ENTRY(void, glDeleteVertexArrays, GLsizei n, const GLuint *arrays)
+GL_ENTRY(GLboolean, glIsVertexArray, GLuint array)

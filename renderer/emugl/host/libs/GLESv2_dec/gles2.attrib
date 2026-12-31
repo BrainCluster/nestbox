@@ -593,3 +593,13 @@ glFinishRoundTrip
 	flag custom_decoder
 	flag not_api
 
+#void glGenVertexArrays(GLsizei n, GLuint *arrays)
+glGenVertexArrays
+	len arrays (n * sizeof(GLuint))
+	dir arrays out
+    param_check n if(n<0){ ctx->setError(GL_INVALID_VALUE); return; } 
+
+#void glDeleteVertexArrays(GLsizei n, const GLuint *arrays)
+glDeleteVertexArrays
+	len arrays (n * sizeof(GLuint))
+    param_check n if(n<0){ ctx->setError(GL_INVALID_VALUE); return; } 

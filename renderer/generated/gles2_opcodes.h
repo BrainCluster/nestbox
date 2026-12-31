@@ -211,7 +211,11 @@
 #define OP_glGetCompressedTextureFormats 					2253
 #define OP_glShaderString 					2254
 #define OP_glFinishRoundTrip 					2255
-#define OP_last 					2256
+#define OP_glGenVertexArrays 					2256
+#define OP_glBindVertexArray 					2257
+#define OP_glDeleteVertexArrays 					2258
+#define OP_glIsVertexArray 					2259
+#define OP_last 					2260
 
 
 #endif

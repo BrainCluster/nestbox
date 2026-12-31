@@ -376,7 +376,7 @@ version):
 | Sound | goldfish ALSA HAL | Nestbox's HAL (`audio/`, the 7.1 source as a vendor module, `ro.hardware.audio.primary=nbox` in the vendor build.prop, which the goldfish rc's `setprop` does not replace) |
 | Features | goldfish `handheld_core_hardware.xml`, camera, fingerprint, Wi-Fi | `nbox_core_hardware.xml`, Ethernet, and Wi-Fi: without that feature system_server starts no Wi-Fi service and Android 9's SystemUI crashes on the missing `WifiManager` |
 | Additions (section 7) | none | NestboxNet (now with `LOCAL_PRIVATE_PLATFORM_APIS`, which Android 9 asks for, and NFC overridden as well), the boot animation, the Launcher3 and framework overlays (Android 9's Launcher3QuickStep is built from the same directory) |
-| Patches | none | the fast path (`fastpath.py` applies unchanged: Android 9 still keeps the generated syscall stubs in the tree; 99.1% of shim calls without a trap) and `su` (`su.py` takes the C++ files, `su.cpp` and `fs_config.cpp`). The clipboard patch is not needed: Android 9 has `HostClipboardMonitor` |
+| Patches | none | the fast path (`fastpath.py` applies unchanged: Android 9 still keeps the generated syscall stubs in the tree; 99.1% of shim calls without a trap) and `su` (`su.py` takes the C++ files, `su.cpp` and `fs_config.cpp`). `deadcontext.py` (2026-12-31): a GL context destroyed while it is current was never destroyed on the host, about 21 MB for each app start. The clipboard patch is not needed: Android 9 has `HostClipboardMonitor` |
 
 `build.sh` changes: Nestbox's additions apply only to `nbox_*` targets
 (stock `aosp_*` targets build as they are); ccache only where the tree has

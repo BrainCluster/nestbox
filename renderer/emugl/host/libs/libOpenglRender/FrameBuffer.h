@@ -42,6 +42,8 @@ struct ColorBufferRef {
     // Nestbox: when refcount fell to 0 (milliseconds, GetCurrentTimeMS), or
     // 0 while it is referenced. See FrameBuffer::sweepClosed_locked.
     uint64_t closedAtMs;
+    // Nestbox: the guest process that created it (dropRef_locked).
+    int creator;
 };
 typedef std::map<HandleType, RenderContextPtr> RenderContextMap;
 typedef std::map<HandleType, std::pair<WindowSurfacePtr, HandleType> > WindowSurfaceMap;
@@ -225,6 +227,13 @@ public:
     // number of references dropped; |freed|, if given, gets the number of
     // color buffers that went away.
     int releaseProcess(int pid, int* freed = NULL);
+
+    // Nestbox: how much guests have here, for the log.
+    std::string holdings();
+
+    // Nestbox: frees the closed color buffers past their grace time and
+    // returns how many; |waiting| gets the number still in it.
+    int sweepClosed(int* waiting);
 
     // Nestbox: the processes that hold color buffer references or images.
     std::vector<int> processesWithReferences();

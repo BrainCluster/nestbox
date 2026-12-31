@@ -334,6 +334,8 @@ object Renderer {
                         // The native side owns the descriptor from here on. Each
                         // connection opens with a blocking read, so not on this thread.
                         val raw = ParcelFileDescriptor.dup(fd).detachFd()
+                        // Nobody else closes the received one.
+                        Os.close(fd)
                         thread(name = "nb-gl-accept") { nativeAddClient(raw) }
                     }
                 }

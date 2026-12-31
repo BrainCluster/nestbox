@@ -3061,6 +3061,65 @@ size_t gles2_decoder_context_t::decode(void *buf, size_t len, IOStream *stream)
 			SET_LASTCALL("glFinishRoundTrip");
 			break;
 		}
+		case OP_glGenVertexArrays: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_arrays __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glGenVertexArrays: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_arrays;
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_arrays(&tmpBuf[0], size_arrays);
+			this->glGenVertexArrays(var_n, (GLuint*)(outptr_arrays.get()));
+			outptr_arrays.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glGenVertexArrays");
+			break;
+		}
+		case OP_glBindVertexArray: {
+			GLuint var_array = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glBindVertexArray: GL checksumCalculator failure\n");
+			}
+			this->glBindVertexArray(var_array);
+			SET_LASTCALL("glBindVertexArray");
+			break;
+		}
+		case OP_glDeleteVertexArrays: {
+			GLsizei var_n = Unpack<GLsizei,uint32_t>(ptr + 8);
+			uint32_t size_arrays __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			InputBuffer inptr_arrays(ptr + 8 + 4 + 4, size_arrays);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4 + size_arrays, ptr + 8 + 4 + 4 + size_arrays, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glDeleteVertexArrays: GL checksumCalculator failure\n");
+			}
+			this->glDeleteVertexArrays(var_n, (const GLuint*)(inptr_arrays.get()));
+			SET_LASTCALL("glDeleteVertexArrays");
+			break;
+		}
+		case OP_glIsVertexArray: {
+			GLuint var_array = Unpack<GLuint,uint32_t>(ptr + 8);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4, ptr + 8 + 4, checksumSize, 
+					"gles2_decoder_context_t::decode, OP_glIsVertexArray: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = sizeof(GLboolean);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			*(GLboolean *)(&tmpBuf[0]) = 			this->glIsVertexArray(var_array);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("glIsVertexArray");
+			break;
+		}
 			default:
 				unknownOpcode = true;
 		} //switch

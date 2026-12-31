@@ -670,6 +670,8 @@ HandleType FrameBuffer::createColorBuffer(int p_width, int p_height,
         m_colorbuffers[ret].cb = cb;
         m_colorbuffers[ret].refcount = 1;
         m_colorbuffers[ret].closedAtMs = 0;
+        RenderThreadInfo* tinfo = RenderThreadInfo::get();
+        m_colorbuffers[ret].creator = tinfo ? tinfo->m_pid : 0;
         addRef_locked(ret);  // Nestbox
         sweepClosed_locked();
     }
@@ -757,13 +759,9 @@ void FrameBuffer::drainWindowSurface()
             it != tinfo->m_windowSet.end(); ++it) {
         HandleType windowHandle = *it;
         if (m_windows.find(windowHandle) != m_windows.end()) {
-            HandleType oldColorBufferHandle = m_windows[windowHandle].second;
-            if (oldColorBufferHandle) {
-                ColorBufferMap::iterator cit(m_colorbuffers.find(oldColorBufferHandle));
-                if (cit != m_colorbuffers.end()) {
-                    dropRef_locked(cit);  // Nestbox: counted per process
-                }
-            }
+            // Nestbox: the window's color buffer keeps its count. A window
+            // never takes a reference (setWindowSurfaceColorBuffer), and
+            // the emulator's drop here was one too many.
             m_windows.erase(windowHandle);
         }
     }
@@ -831,15 +829,24 @@ void FrameBuffer::addRef_locked(HandleType p_colorbuffer)
 // Drops one reference of |c|, which the current thread's process is taken
 // to have given up. A process that holds none of its references (the
 // supervisor's connection that closes buffers for Android 11's refcount
-// pipe, or a surface drained on exit) gives up someone else's: then the
-// counts per process still add up to the refcount, so releaseProcess
-// never drops more references than there are.
+// pipe) gives up the creator's: the pipe stands for the reference that the
+// allocator got with the buffer and never closes itself. Taking that of an
+// app that was just killed, which releaseProcess is about to drop, left the
+// allocator's for ever. Without a creator's reference it is someone else's:
+// then the counts per process still add up to the refcount, so
+// releaseProcess never drops more references than there are.
 void FrameBuffer::dropRef_locked(ColorBufferMap::iterator c)
 {
+    // Closed by everyone already, waiting for its grace time to pass: a
+    // count below 0 would keep it for ever.
+    if (c->second.refcount == 0) return;
     HandleType handle = c->first;
     RenderThreadInfo *tinfo = RenderThreadInfo::get();
     int pid = tinfo ? tinfo->m_pid : 0;
     ProcessRefMap::iterator p = m_processRefs.find(pid);
+    if (p == m_processRefs.end() || p->second.find(handle) == p->second.end()) {
+        p = m_processRefs.find(c->second.creator);
+    }
     if (p == m_processRefs.end() || p->second.find(handle) == p->second.end()) {
         for (p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
             if (p->second.find(handle) != p->second.end()) break;
@@ -912,6 +919,57 @@ int FrameBuffer::releaseProcess(int pid, int* freed)
     }
     if (freed) *freed = gone;
     return dropped;
+}
+
+std::string FrameBuffer::holdings()
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    std::map<HandleType, uint32_t> owned;
+    for (ProcessRefMap::iterator p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
+        for (std::map<HandleType, uint32_t>::iterator r = p->second.begin(); r != p->second.end(); ++r) {
+            owned[r->first] += r->second;
+        }
+    }
+    int nobody = 0;
+    for (ColorBufferMap::iterator c = m_colorbuffers.begin(); c != m_colorbuffers.end(); ++c) {
+        if (c->second.refcount > owned[c->first]) nobody++;
+    }
+    char text[160];
+    snprintf(text, sizeof(text), "%zu contexts, %zu windows, %zu images, %zu color buffers (%d of nobody)",
+             m_contexts.size(), m_windows.size(), m_clientImages.size(), m_colorbuffers.size(), nobody);
+    std::string all(text);
+    // Who has them, with the size: a buffer counts for each of its holders.
+    for (ProcessRefMap::iterator p = m_processRefs.begin(); p != m_processRefs.end(); ++p) {
+        uint64_t bytes = 0;
+        for (std::map<HandleType, uint32_t>::iterator r = p->second.begin(); r != p->second.end(); ++r) {
+            ColorBufferMap::iterator c(m_colorbuffers.find(r->first));
+            if (c != m_colorbuffers.end()) {
+                bytes += (uint64_t)c->second.cb->getWidth() * c->second.cb->getHeight() * 4;
+            }
+        }
+        char name[32] = "?";
+        snprintf(text, sizeof(text), "/proc/%d/comm", p->first);
+        if (FILE* f = fopen(text, "re")) {
+            if (fscanf(f, "%31[^\n]", name) != 1) strcpy(name, "?");
+            fclose(f);
+        }
+        snprintf(text, sizeof(text), "; %s %d: %zu, %d MB", name, p->first, p->second.size(),
+                 (int)(bytes >> 20));
+        all += text;
+    }
+    return all;
+}
+
+int FrameBuffer::sweepClosed(int* waiting)
+{
+    emugl::Mutex::AutoLock mutex(m_lock);
+    int gone = sweepClosed_locked();
+    int left = 0;
+    for (ColorBufferMap::iterator c = m_colorbuffers.begin(); c != m_colorbuffers.end(); ++c) {
+        if (c->second.refcount == 0) left++;
+    }
+    if (waiting) *waiting = left;
+    return gone;
 }
 
 std::vector<int> FrameBuffer::processesWithReferences()

@@ -8,7 +8,8 @@ uninstalls. For finding Nestbox's bugs with other people's apps.
     python tools/gametest.py report --out RESULTS
 
 The list is a CSV with the columns `file` (relative to DIR) and `rounds`
-(numbers), and the facts `package`, `activity`, `min_sdk`. A run continues
+(numbers), and the facts `package`, `activity`, `min_sdk`. A file may be a
+folder with the parts of an app in several APKs. A run continues
 where it stopped: apps with a result.json are skipped. The guest must be one
 made for tests: apps are installed and removed in it.
 """
@@ -17,7 +18,6 @@ import collections
 import csv
 import json
 import re
-import shlex
 import struct
 import subprocess
 import sys
@@ -48,7 +48,7 @@ shot() {
   rm -f want
 }
 flips() { dumpsys SurfaceFlinger | grep -m 1 flips; }
-focus() { dumpsys activity activities | grep -m 1 -E 'mFocusedActivity|mResumedActivity'; }
+focus() { dumpsys activity activities | grep -m 1 -E 'mFocusedActivity|mResumedActivity|topResumedActivity'; }
 servers() { ps | grep -E ' (system_server|/system/bin/surfaceflinger|/system/bin/mediaserver|zygote)$'; }
 # An earlier app's "has stopped" would stay on top of this one.
 i=0
@@ -118,15 +118,26 @@ def mem_free_kb() -> int:
     return int(m[1]) if m else 0
 
 
-def guest_processes() -> collections.Counter:
-    """The guest's processes by name, seen from the phone."""
-    out = nb.sh(f"run-as {nb.pkg_name(None)} ps -A -o ARGS", check=False)
-    names = []
+def guest_pids() -> list[tuple[str, str]]:
+    """The guest's processes, seen from the phone: id and name."""
+    out = nb.sh(f"run-as {nb.pkg_name(None)} ps -A -o PID,ARGS", check=False)
+    found = []
     for line in out.splitlines():
-        m = re.search(r"libnb_loader\S*\s+\S+\s+(.*)", line)
+        m = re.search(r"^\s*(\d+)\s.*?libnb_loader\S*\s+\S+\s+(.*)", line)
         if m:
-            names.append(m[1].strip()[:80])
-    return collections.Counter(names)
+            found.append((m[1], m[2].strip()[:80]))
+    return found
+
+
+def kill_guest(pids: list[str]) -> None:
+    """Kills by id: the phone's pkill -f also kills nb-run, and with it the guest."""
+    if pids:
+        nb.sh(f"run-as {nb.pkg_name(None)} kill -9 {' '.join(pids)}", check=False)
+
+
+def guest_processes() -> collections.Counter:
+    """How many processes of each name the guest has."""
+    return collections.Counter(name for _, name in guest_pids())
 
 
 def host_state() -> dict:
@@ -183,8 +194,7 @@ class Watchdog(threading.Thread):
             self.min_free = min(self.min_free, free)
             if free < MIN_FREE_KB and self.pkg:
                 self.low = True
-                p = nb.pkg_name(None)
-                nb.sh(f"run-as {p} pkill -9 -f ' {re.escape(self.pkg)}'", check=False)
+                kill_guest([pid for pid, name in guest_pids() if name.startswith(self.pkg)])
 
 
 # --------------------------------------------------------------------------
@@ -369,7 +379,9 @@ def findings(pkg: str, log: str, marks: dict, shots: list, monkey: str, gl: list
                     and one_colour(s["back-again"])[0] > SCREEN_ONE_COLOUR:
                 out.append(("blank after returning", "Home, then the app again: one colour"))
     b, a = marks.get("servers-before", "").split(), marks.get("servers-after", "").split()
-    if a and a != b:
+    # A process that was just forked still has its parent's name: only an id
+    # that is gone means a restart.
+    if a and set(b) - set(a):
         out.append(("system restarted", f"{b} -> {a}"))
     out += [("library error", f"{k} (x{n})") for k, n in lib.most_common(4)]
     out += [("audio error", f"{k} (x{n})") for k, n in audio.most_common(3)]
@@ -404,6 +416,33 @@ def guest_time() -> str:
     return nb.guest_sh("date '+%m-%d %H:%M:%S'").strip()[-14:]
 
 
+def install(app: dict, apk: Path, api: int) -> str:
+    """Installs an APK, or a folder of an app's split APKs. Android's answer."""
+    # Granted at once, so that no question covers the app.
+    opts = "-r -d" + (" -g" if api >= 23 else "")
+    if not apk.is_dir():
+        nb.push_guest_file(nb.pkg_name(None), apk, GAME_APK)
+        ans = nb.guest_sh(f"chmod 644 {GAME_APK}; sh /system/bin/pm install {opts} -f {GAME_APK} 2>&1; "
+                          f"rm -f {GAME_APK}", 240).strip()
+    else:
+        ans = nb.guest_sh(f"sh /system/bin/pm install-create {opts} 2>&1", 60)
+        sid = re.search(r"\[(\d+)\]", ans)
+        if not sid:
+            return ans.strip()
+        for i, part in enumerate(sorted(apk.glob("*.apk"))):
+            nb.push_guest_file(nb.pkg_name(None), part, GAME_APK)
+            ans = nb.guest_sh(f"chmod 644 {GAME_APK}; sh /system/bin/pm install-write -S {part.stat().st_size} "
+                              f"{sid[1]} {i}.apk {GAME_APK} 2>&1; rm -f {GAME_APK}", 240).strip()
+            if "Success" not in ans:
+                return ans
+        ans = nb.guest_sh(f"sh /system/bin/pm install-commit {sid[1]} 2>&1", 240).strip()
+    if "Success" in ans and api >= 29:
+        # Android asks about an old app's permissions before its first start.
+        nb.guest_sh(f"for p in $(dumpsys package {app['package']} | grep REVIEW_REQUIRED | sed 's/:.*//'); do "
+                    f"pm clear-permission-flags {app['package']} $p review-required; done", 60)
+    return ans
+
+
 def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -417,15 +456,16 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
     since = guest_time() if api >= 21 else ""
     dog.pkg, dog.low, dog.min_free = pkg, False, 1 << 30
 
-    nb.push_guest_file(nb.pkg_name(None), apk, GAME_APK)
-    ans = nb.guest_sh(f"rm -f /data/local/tmp/marks /data/local/tmp/want; chmod 644 {GAME_APK}; "
-                      f"sh /system/bin/pm install -r -d -f {GAME_APK} 2>&1; rm -f {GAME_APK}", 240).strip()
+    nb.guest_sh("rm -f /data/local/tmp/marks /data/local/tmp/want")
+    ans = install(app, apk, api)
     res["install_s"] = round(time.time() - t0, 1)
     ok = "Success" in ans
     want = expected(app, api)
     if not ok:
         res["install"] = ans.splitlines()[-1][:200] if ans else "no answer"
         res["found"].append(("refused as expected" if want else "install failed", res["install"]))
+        if re.search(r"Broken pipe|Can't find service|Aborted|timed out", ans):
+            res["found"].append(("system restarted", "during the installation"))
     elif want:
         res["found"].append(("installed, not expected", want))
     if ok:
@@ -475,13 +515,13 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
         left = guest_processes() - procs0
         # The app's, and programs. Other apps' processes come and go on their own.
         mine = [p for p in left if pkg in p or p.startswith("/") and "app_process" not in p]
-        if mine:
+        # After a restart of the system its services are new, not left behind.
+        if mine and not any(f[0] == "system restarted" for f in res["found"]):
             res["found"].append(("processes left behind", ", ".join(mine)[:200]))
             # What every process of the app waits for: do_freezer_trap is Android's doing.
             (out / "left.txt").write_text(nb.sh(f"run-as {nb.pkg_name(None)} ps -A -T -o PID,TID,PPID,ELAPSED,S,WCHAN,CMD,ARGS",
                                                 check=False), encoding="utf-8")
-            for p in mine:
-                nb.sh(f"run-as {nb.pkg_name(None)} pkill -9 -f {shlex.quote(' ' + re.escape(p))}", check=False)
+            kill_guest([pid for pid, name in guest_pids() if name in mine])
     if dog.low:
         # It did not close itself: the watchdog stopped it.
         res["found"] = [f for f in res["found"] if f[0] != "closed itself"]

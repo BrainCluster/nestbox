@@ -1025,6 +1025,9 @@ pub fn supervise(
     std::fs::create_dir_all(&run).map_err(|e| format!("create {}: {e}", run.display()))?;
     let ncontexts = if hwbinder { CONTEXTS.len() } else { 1 };
     let mut sock_paths: Vec<PathBuf> = Vec::new();
+    // A supervisor that was killed outright left its guest's processes behind.
+    // They must not share the data with the new guest.
+    kill_guest(&dir.join("root"));
     let mut listeners: Vec<RawFd> = Vec::new();
     for (_, name) in &CONTEXTS[..ncontexts] {
         let path = run.join(std::ffi::OsStr::from_bytes(name));

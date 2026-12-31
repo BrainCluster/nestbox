@@ -72,6 +72,37 @@ static int finishRoundTrip(void*) {
     return 0;
 }
 
+// Nestbox: glGetUniformBlockIndex, a call of OpenGL ES 3 (opcode 2281 in the
+// encoders of Android 9 and later). Some games ask it on any version; on a
+// phone the library answers that there is no such block. The guest waits for
+// the answer, so without one the game stood still. Returns the bytes used.
+static size_t answerUniformBlockIndex(unsigned char* buf, size_t len, IOStream* stream)
+{
+    uint32_t cmd[2];
+    if (len < sizeof(cmd)) return 0;
+    memcpy(cmd, buf, sizeof(cmd));
+    const size_t checksumSize = ChecksumCalculatorThreadInfo::checksumByteSize();
+    if (cmd[0] != 2281 || cmd[1] > len || cmd[1] < sizeof(cmd) + checksumSize) return 0;
+    const bool useChecksum = ChecksumCalculatorThreadInfo::getVersion() > 0;
+    if (useChecksum) {
+        ChecksumCalculatorThreadInfo::validOrDie(buf, cmd[1] - checksumSize,
+                buf + cmd[1] - checksumSize, checksumSize,
+                "glGetUniformBlockIndex: GL checksumCalculator failure\n");
+    }
+    const uint32_t none = 0xFFFFFFFFu;  // GL_INVALID_INDEX
+    unsigned char* out = (unsigned char*)stream->alloc(sizeof(none) + checksumSize);
+    memcpy(out, &none, sizeof(none));
+    if (useChecksum) {
+        ChecksumCalculatorThreadInfo::writeChecksum(out, sizeof(none), out + sizeof(none),
+                                                    checksumSize);
+    }
+    stream->flush();
+    return cmd[1];
+}
+
+// Nestbox (nb/nb_render.cpp): a guest connection has ended.
+extern "C" void nb_client_gone(void);
+
 intptr_t RenderThread::main() {
     RenderThreadInfo tInfo;
     ChecksumCalculatorThreadInfo tChecksumInfo;
@@ -113,6 +144,7 @@ intptr_t RenderThread::main() {
         delete [] fname;
     }
 
+    bool toldUnknown = false;  // Nestbox
     while (1) {
 
         int stat = readBuf.getData(m_stream);
@@ -186,9 +218,25 @@ intptr_t RenderThread::main() {
                 progress = true;
             }
 
+            last = answerUniformBlockIndex(readBuf.buf(), readBuf.validData(), m_stream);
+            if (last > 0) {
+                readBuf.consume(last);
+                progress = true;
+            }
+
             m_lock->unlock();
 
         } while( progress && readBuf.validData() > 0 );
+
+        // Nestbox: a whole command that none of the decoders knows. The
+        // guest may wait for its answer for ever; say which one it is.
+        if (readBuf.validData() >= 8 && !toldUnknown &&
+            *(const uint32_t*)(readBuf.buf() + 4) <= readBuf.validData()) {
+            const uint32_t* cmd = (const uint32_t*)readBuf.buf();
+            fprintf(stderr, "ERROR: unknown command %u, %u bytes, from guest process %d\n",
+                    cmd[0], cmd[1], m_pid);
+            toldUnknown = true;
+        }
 
     }
 
@@ -207,6 +255,8 @@ intptr_t RenderThread::main() {
     FrameBuffer::getFB()->drainWindowSurface();
 
     FrameBuffer::getFB()->drainRenderContext();
+
+    nb_client_gone();  // Nestbox
 
     return 0;
 }

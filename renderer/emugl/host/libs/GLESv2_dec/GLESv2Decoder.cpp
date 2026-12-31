@@ -105,6 +105,32 @@ void GLESv2Decoder::guardDisableArray(GLuint index) {
     tDecoder->m_disableArray(index);
 }
 
+// Vertex array objects: GL_OES_vertex_array_object of the host, for the
+// extension's calls and for OpenGL ES 3's, which the guest's library also
+// sends from an OpenGL ES 2 context. Without the extension there are none.
+void GLESv2Decoder::genVertexArrays(GLsizei n, GLuint* arrays) {
+    for (GLsizei i = 0; i < n; i++) arrays[i] = 0;
+    if (tDecoder->m_genVertexArrays) tDecoder->m_genVertexArrays(n, arrays);
+}
+
+void GLESv2Decoder::guardBindVertexArray(GLuint array) {
+    if (!tDecoder->m_bindVertexArray) return;
+    tDecoder->m_bindVertexArray(array);
+    if (tDecoder->m_contextData) tDecoder->m_contextData->bindVertexArray(array);
+}
+
+void GLESv2Decoder::guardDeleteVertexArrays(GLsizei n, const GLuint* arrays) {
+    if (!tDecoder->m_deleteVertexArrays) return;
+    if (tDecoder->m_contextData) {
+        for (GLsizei i = 0; i < n; i++) tDecoder->m_contextData->deleteVertexArray(arrays[i]);
+    }
+    tDecoder->m_deleteVertexArrays(n, arrays);
+}
+
+GLboolean GLESv2Decoder::isVertexArray(GLuint array) {
+    return tDecoder->m_isVertexArray ? tDecoder->m_isVertexArray(array) : GL_FALSE;
+}
+
 // The guest's library keeps 16 vertex arrays (CODEC_MAX_VERTEX_ATTRIBUTES).
 // Up to Android 11 it takes this limit from here, and with a GPU's 32 it
 // let programs switch off arrays 16 to 31, past the end of its own list:
@@ -155,6 +181,14 @@ int GLESv2Decoder::initGL(get_proc_func_t getProcFunc, void *getProcFuncData)
     m_getFloatv = glGetFloatv;
     glGetIntegerv = cappedGetIntegerv;
     glGetFloatv = cappedGetFloatv;
+    m_genVertexArrays = glGenVertexArraysOES;
+    m_bindVertexArray = glBindVertexArrayOES;
+    m_deleteVertexArrays = glDeleteVertexArraysOES;
+    m_isVertexArray = glIsVertexArrayOES;
+    glGenVertexArraysOES = glGenVertexArrays = genVertexArrays;
+    glBindVertexArrayOES = glBindVertexArray = guardBindVertexArray;
+    glDeleteVertexArraysOES = glDeleteVertexArrays = guardDeleteVertexArrays;
+    glIsVertexArrayOES = glIsVertexArray = isVertexArray;
     return 0;
 
 }

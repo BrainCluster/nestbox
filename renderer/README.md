@@ -219,6 +219,41 @@ back and the picture is black.
   and released when it is gone; 15 starts of hello32 on 7.1 kept the
   `:vm` process's `gpumem_mapped` at 79 MB, 3 or 4 buffers freed per
   start.)
+- (Fixed 2026-12-31: a game that asks for an OpenGL ES 3 uniform block
+  (`glGetUniformBlockIndex`) without looking at the version stood still
+  with a black window: the decoders do not know the command, and the guest
+  waits for its answer. `RenderThread.cpp` answers "no such block", as a
+  phone's library does. OpenGL ES 3's vertex array objects, which a game
+  engine uses on an ES 2 context too, stopped a game in the same way; they
+  now do what the ES 2 extension's calls do (`gles2.in`, opcodes 2256 to
+  2259), and the guards against arrays without data follow the bound
+  object. Any other unknown command is logged once per
+  connection: `unknown command N`, numbers as in the guest's
+  `gl2_opcodes.h`.)
+- (Fixed 2026-12-31 in the source, Android 9's next ROM build: about 21 MB
+  of GPU memory for each app start, a context that system_server destroys
+  while it is current; `guest/patches/device_goldfish/deadcontext.py`. The
+  log line `guests hold N contexts, ...` shows such leaks.)
+- (Fixed 2026-12-31: every app start still kept a few color buffers, and
+  a guest that stopped kept all of its graphics memory. A window that a
+  dying process left behind gave up a reference it never had; after the
+  refcount pipe's own close that took the count below 0, and the buffer
+  stayed for ever. And what dead processes left was only looked for when
+  the next connection came: now a thread does it after each connection
+  that ends (`cleanUp` in `nb/nb_render.cpp`). Each connection also left
+  one descriptor open in the app (`Renderer.kt`). Twelve starts and stops
+  of one app on 12: 232 to 198 buffers, and none once the guest stopped.
+  A context's textures of windows that are gone (`RenderContext::
+  imageTexture`) now go when its next window comes, not only when there
+  are 8.)
+- (Fixed 2026-12-31: on Android 11 and later buffers stayed for ever once
+  the phone's process ids had wrapped, 27 of them after 28 apps. The
+  refcount pipe's close comes from the supervisor, which holds no
+  reference itself, and took one from the process with the lowest id. That
+  is the allocator until ids start again from the bottom; then it was the
+  app that was just killed, and the allocator's stayed. It now takes the
+  creator's (`FrameBuffer::dropRef_locked`). `guests hold ...` in the log
+  names the processes with their buffers.)
 - (Fixed 2026-12-15: the guest's own screenshots were black from Android 9
   on, and Recents had no thumbnails. The allocator service frees each
   buffer it hands to SurfaceFlinger, and its close could reach the

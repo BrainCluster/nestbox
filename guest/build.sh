@@ -464,6 +464,9 @@ patches9() {
     git -C "$AOSP/device/generic/goldfish" checkout -q -- hwcomposer/hwcomposer.cpp
     python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" \
         "$AOSP/device/generic/goldfish/hwcomposer/hwcomposer.cpp"
+    # GL contexts destroyed while current went on living on the host.
+    git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp
+    python3.8 "$HERE/patches/device_goldfish/deadcontext.py" "$AOSP/device/generic/goldfish-opengl/system/egl/egl.cpp"
     no_bluetooth 9
     sound
 }

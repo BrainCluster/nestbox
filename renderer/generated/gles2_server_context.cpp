@@ -218,6 +218,10 @@ int gles2_server_context_t::initDispatchByName(void *(*getProc)(const char *, vo
 	glGetCompressedTextureFormats = (glGetCompressedTextureFormats_server_proc_t) getProc("glGetCompressedTextureFormats", userData);
 	glShaderString = (glShaderString_server_proc_t) getProc("glShaderString", userData);
 	glFinishRoundTrip = (glFinishRoundTrip_server_proc_t) getProc("glFinishRoundTrip", userData);
+	glGenVertexArrays = (glGenVertexArrays_server_proc_t) getProc("glGenVertexArrays", userData);
+	glBindVertexArray = (glBindVertexArray_server_proc_t) getProc("glBindVertexArray", userData);
+	glDeleteVertexArrays = (glDeleteVertexArrays_server_proc_t) getProc("glDeleteVertexArrays", userData);
+	glIsVertexArray = (glIsVertexArray_server_proc_t) getProc("glIsVertexArray", userData);
 	return 0;
 }
 

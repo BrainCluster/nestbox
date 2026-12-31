@@ -22,6 +22,8 @@
 #include "DispatchTables.h"
 
 #include <atomic>
+#include <mutex>
+#include <set>
 
 // Nestbox: names for textures of our own in a guest's context. Guest texture
 // names reach the driver as they are, and a program may bind or delete any
@@ -32,6 +34,25 @@
 static GLuint nextOwnTexture() {
     static std::atomic<GLuint> next(0x6e620000);
     return next++;
+}
+
+// Nestbox: the images that color buffers still have (RenderContext.h).
+static std::mutex sImagesLock;
+static std::set<uint64_t> sImages;
+
+void nbImageMade(uint64_t id) {
+    std::lock_guard<std::mutex> guard(sImagesLock);
+    sImages.insert(id);
+}
+
+void nbImageGone(uint64_t id) {
+    std::lock_guard<std::mutex> guard(sImagesLock);
+    sImages.erase(id);
+}
+
+static bool nbImageAlive(uint64_t id) {
+    std::lock_guard<std::mutex> guard(sImagesLock);
+    return sImages.count(id) != 0;
 }
 
 RenderContext* RenderContext::create(EGLDisplay display,
@@ -75,17 +96,22 @@ GLuint RenderContext::imageTexture(uint64_t id, EGLImageKHR image) {
             return mImageTextures[i].second;
         }
     }
-    // A context draws into few windows; textures of images that are gone
-    // (a resized window) go when the cache is full.
+    // Textures of images that are gone (a closed or resized window) keep
+    // their memory: they go when the next window comes. A context draws
+    // into few windows.
     const size_t kMax = 8;
-    if (mImageTextures.size() >= kMax) {
-        GLuint old = mImageTextures[0].second;
+    for (size_t i = 0; i < mImageTextures.size();) {
+        if (nbImageAlive(mImageTextures[i].first) && mImageTextures.size() < kMax) {
+            i++;
+            continue;
+        }
+        GLuint old = mImageTextures[i].second;
         if (mIsGl2) {
             s_gles2.glDeleteTextures(1, &old);
         } else {
             s_gles1.glDeleteTextures(1, &old);
         }
-        mImageTextures.erase(mImageTextures.begin());
+        mImageTextures.erase(mImageTextures.begin() + i);
     }
     const GLuint tex = nextOwnTexture();
     if (mIsGl2) {

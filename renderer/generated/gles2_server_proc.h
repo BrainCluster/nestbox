@@ -220,6 +220,10 @@ typedef void (gles2_APIENTRY *glDrawElementsData_server_proc_t) (void *ctx, GLen
 typedef void (gles2_APIENTRY *glGetCompressedTextureFormats_server_proc_t) (void *ctx, int, GLint*);
 typedef void (gles2_APIENTRY *glShaderString_server_proc_t) (void *ctx, GLuint, const GLchar*, GLsizei);
 typedef int (gles2_APIENTRY *glFinishRoundTrip_server_proc_t) (void *ctx);
+typedef void (gles2_APIENTRY *glGenVertexArrays_server_proc_t) (GLsizei, GLuint*);
+typedef void (gles2_APIENTRY *glBindVertexArray_server_proc_t) (GLuint);
+typedef void (gles2_APIENTRY *glDeleteVertexArrays_server_proc_t) (GLsizei, const GLuint*);
+typedef GLboolean (gles2_APIENTRY *glIsVertexArray_server_proc_t) (GLuint);
 
 
 #endif

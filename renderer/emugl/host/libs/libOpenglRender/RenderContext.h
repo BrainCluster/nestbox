@@ -81,4 +81,8 @@ private:
 
 typedef emugl::SmartPtr<RenderContext> RenderContextPtr;
 
+// Nestbox: which ids of imageTexture still have their image.
+void nbImageMade(uint64_t id);
+void nbImageGone(uint64_t id);
+
 #endif  // _LIBRENDER_RENDER_CONTEXT_H

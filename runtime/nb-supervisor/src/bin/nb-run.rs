@@ -1731,6 +1731,20 @@ mod android {
                 disabled.clone(),
             ));
         }
+        if matches!(rom.android_api, 23..=28) {
+            // The kernel's traffic counters, which the phone's no longer has
+            // (Android 10 needs none). Without them system_server leaves its
+            // network policy service half set up: on Android 9 every boot
+            // waits 30 s for the rest, and installing an app that opens web
+            // links crashes it (network.md section 5.1). No traffic is
+            // counted; nothing reads back what goes into ctrl.
+            let counters = dir.join("xt_qtaguid");
+            ctx(fs::create_dir_all(&counters), "create", &counters)?;
+            for (name, text) in crate::TRAFFIC_COUNTERS {
+                put(boot, &counters.join(name), text)?;
+            }
+            bound.push(("/proc/net/xt_qtaguid".into(), counters));
+        }
         if rom.android_api >= 21 {
             // The Camera app crashes without a camera, whoever opens it. An
             // app that asks for a photo gets NestboxDisplay's answer.
@@ -2348,6 +2362,24 @@ fn missing_hardware() -> String {
     }
     xml + "</permissions>\n"
 }
+
+/// The files of `/proc/net/xt_qtaguid` with nothing counted, as Android's old
+/// kernels wrote them (network.md section 5.1).
+#[cfg(target_os = "android")]
+const TRAFFIC_COUNTERS: [(&str, &str); 4] = [
+    ("ctrl", ""),
+    ("iface_stat_all", ""),
+    (
+        "iface_stat_fmt",
+        "ifname total_skb_rx_bytes total_skb_rx_packets total_skb_tx_bytes total_skb_tx_packets\n",
+    ),
+    (
+        "stats",
+        "idx iface acct_tag_hex uid_tag_int cnt_set rx_bytes rx_packets tx_bytes tx_packets \
+         rx_tcp_bytes rx_tcp_packets rx_udp_bytes rx_udp_packets rx_other_bytes rx_other_packets \
+         tx_tcp_bytes tx_tcp_packets tx_udp_bytes tx_udp_packets tx_other_bytes tx_other_packets\n",
+    ),
+];
 
 /// The audio policy for Android 4.4's emulator image (card E4): the image's
 /// own output, and a microphone at the usual rates in mono and stereo.

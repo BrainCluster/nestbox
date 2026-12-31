@@ -218,6 +218,10 @@ struct gles2_server_context_t {
 	glGetCompressedTextureFormats_server_proc_t glGetCompressedTextureFormats;
 	glShaderString_server_proc_t glShaderString;
 	glFinishRoundTrip_server_proc_t glFinishRoundTrip;
+	glGenVertexArrays_server_proc_t glGenVertexArrays;
+	glBindVertexArray_server_proc_t glBindVertexArray;
+	glDeleteVertexArrays_server_proc_t glDeleteVertexArrays;
+	glIsVertexArray_server_proc_t glIsVertexArray;
 	 virtual ~gles2_server_context_t() {}
 	int initDispatchByName( void *(*getProc)(const char *name, void *userData), void *userData);
 };

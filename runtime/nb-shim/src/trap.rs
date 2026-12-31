@@ -658,6 +658,9 @@ const UC_REGS: usize = 32;
 const UC_SIGMASK: usize = 40;
 #[cfg(target_arch = "arm")]
 const UC_SIGMASK: usize = 104;
+// Offset of `uc_stack` inside `ucontext_t`: the alternate signal stack, which
+// the kernel sets again when the handler returns.
+const UC_STACK: usize = 2 * size_of::<usize>();
 #[cfg(target_arch = "aarch64")]
 const REG_NR: usize = 8;
 #[cfg(target_arch = "arm")]
@@ -1520,7 +1523,7 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             #[cfg(target_arch = "arm")]
             nr::SIGACTION => old_sigaction(a),
             nr::RT_SIGPROCMASK => rt_sigprocmask(a, uc),
-            nr::SIGALTSTACK => sigaltstack(a),
+            nr::SIGALTSTACK => sigaltstack(a, uc),
             nr::MPROTECT => mprotect_exec(a),
             nr::EPOLL_PWAIT => with_clean_mask(n, a, 4, 5, true),
             nr::EPOLL_CTL => crate::fs::epoll_add(a),
@@ -2093,6 +2096,7 @@ const ALT_SIZE: usize = 64 * 1024 - 8;
 const ALT_HDR: usize = 4096;
 const ALT_MAP: usize = ALT_HDR + 64 * 1024;
 const ALT_MAGIC: usize = 0x4e42_4153; // "NBAS"
+const SS_ONSTACK: i32 = 1;
 const SS_DISABLE: i32 = 2;
 
 /// The kernel's `stack_t`.
@@ -2128,9 +2132,13 @@ fn alt_free(h: *mut AltHdr) {
     unsafe { sys!(nr::MUNMAP, h as usize, ALT_MAP) };
 }
 
+/// The new stack also goes into the SIGSYS frame `uc`: `rt_sigreturn` sets the
+/// frame's stack again, which undid the change for every program that makes
+/// the syscall itself (Go's runtime then dies of its first `SIGURG`).
+///
 /// # Safety
-/// Pointers in `a` follow the `sigaltstack` contract.
-unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
+/// Pointers in `a` follow the `sigaltstack` contract; `uc` as in `dispatch`.
+unsafe fn sigaltstack(a: &[usize; 6], uc: *mut u8) -> isize {
     let new = a[0] as *const StackT;
     let old = a[1] as *mut StackT;
     let mut cur = StackT::default();
@@ -2140,10 +2148,15 @@ unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
         return r;
     }
     let cur_hdr = alt_hdr(&cur);
-    // The guest's own values, with the kernel's flags (SS_ONSTACK is about
-    // where the thread runs, which the kernel knows).
+    // The guest's own values, with the kernel's flags, but SS_ONSTACK: this
+    // code runs on a pool stack. The arguments lie on the guest's.
     let mut report = cur;
-    if let Some(h) = cur_hdr {
+    let at = a.as_ptr() as usize;
+    let on_stack = cur.flags & SS_DISABLE == 0 && at >= cur.sp && at - cur.sp < cur.size;
+    if on_stack {
+        // The real stack: Go's runtime checks that its handler is inside.
+        report.flags |= SS_ONSTACK;
+    } else if let Some(h) = cur_hdr {
         // SAFETY: our header page.
         unsafe {
             report.sp = (*h).sp;
@@ -2153,6 +2166,9 @@ unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
     if !new.is_null() {
         // SAFETY: caller contract.
         let n = unsafe { new.read_unaligned() };
+        if on_stack {
+            return -(EPERM as isize);
+        }
         let mut set = n;
         let mut mine = None;
         if n.flags & SS_DISABLE == 0 && n.size < ALT_MIN {
@@ -2193,8 +2209,11 @@ unsafe fn sigaltstack(a: &[usize; 6]) -> isize {
             }
             return r;
         }
-        // The previous replacement is no longer the thread's stack (the
-        // kernel refuses a change while the thread runs on it).
+        if !uc.is_null() {
+            // SAFETY: a live signal frame.
+            unsafe { uc.add(UC_STACK).cast::<StackT>().write_unaligned(set) };
+        }
+        // The previous replacement is no longer the thread's stack.
         if let Some(h) = cur_hdr {
             alt_free(h);
         }

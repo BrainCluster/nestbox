@@ -59,6 +59,16 @@ private:
     glDrawArrays_server_proc_t m_drawArrays;
     glDeleteBuffers_server_proc_t m_deleteBuffers;
 
+    // Nestbox: vertex array objects, whose arrays the guards follow.
+    static void gles2_APIENTRY genVertexArrays(GLsizei n, GLuint* arrays);
+    static void gles2_APIENTRY guardBindVertexArray(GLuint array);
+    static void gles2_APIENTRY guardDeleteVertexArrays(GLsizei n, const GLuint* arrays);
+    static GLboolean gles2_APIENTRY isVertexArray(GLuint array);
+    glGenVertexArraysOES_server_proc_t m_genVertexArrays;
+    glBindVertexArrayOES_server_proc_t m_bindVertexArray;
+    glDeleteVertexArraysOES_server_proc_t m_deleteVertexArrays;
+    glIsVertexArrayOES_server_proc_t m_isVertexArray;
+
     // Nestbox: GL_MAX_VERTEX_ATTRIBS as the guest's library can keep them.
     static void gles2_APIENTRY cappedGetIntegerv(GLenum pname, GLint* params);
     static void gles2_APIENTRY cappedGetFloatv(GLenum pname, GLfloat* params);
