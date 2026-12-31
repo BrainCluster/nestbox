@@ -178,7 +178,11 @@ Abstract addresses (a leading NUL) live in the guest's own namespace
 (implemented 2026-11-28, card E9): `bind`, `connect` and `sendto` prefix
 the name with `nb<pid of the boot's init>:`, so guest processes find each
 other's sockets and never the phone's. (Before, the guest's ART connected
-to the phone's `adbd` on `@jdwp-control`.) `getsockname` and `getpeername`
+to the phone's `adbd` on `@jdwp-control`. On Android 11 every process of a
+test build then tried the guest's own every two seconds, as there is no
+guest `adbd`; the supervisor holds those connections and sends nothing. The
+guest's init calls `listen` on that socket, so its processes see root as
+the peer, the only one they trust.) `getsockname` and `getpeername`
 remove the prefix. Not translated: `sendmsg` with an address, and the
 addresses `accept` and `recvfrom` report.
 

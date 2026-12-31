@@ -23,6 +23,8 @@ pub mod boot;
 #[cfg(target_os = "android")]
 pub mod brk;
 #[cfg(target_os = "android")]
+pub mod cgroup;
+#[cfg(target_os = "android")]
 pub mod dev;
 #[cfg(target_os = "android")]
 pub mod ebpf;

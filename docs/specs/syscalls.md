@@ -264,7 +264,7 @@ Simplified for now, to be completed by the named cards:
 | Area | Current behaviour | Card |
 |---|---|---|
 | Identity (section 6) | `get*id` read `creds`; every `set*id` and `setgroups` succeeds without privilege checks; capabilities are not modelled | C1 |
-| `getppid`, `kill` family, pid 1 | not trapped | C6 |
+| `getppid`, `tgkill`, `tkill`, pid 1 | not trapped (`kill`: section 21) | C6 |
 | `mount` and friends, `unshare`, `setns`, `sethostname`, … | return 0; no virtual mount table | C4 |
 | `reboot` | exits the calling process | C4 |
 | `brk` | done 2026-12-07 (card C7, `nb-shim/src/brk.rs`): as in section 9's table. Shrinking gives the pages back (`MADV_DONTNEED`) so that they read zeros when the break grows again; a request outside the arena returns the current break. `tools/guest/c7.c` (`nb.py guest cprog c7 [--arm32]`): 13 checks, arm64 and arm32 | C7 |
@@ -300,7 +300,7 @@ launcher (`nb-supervisor/src/bin/nb-run.rs`).
 | `socket(AF_NETLINK, NETLINK_KOBJECT_UEVENT \| SELINUX \| AUDIT)` | returns an unconnected unix datagram socket, which never becomes readable. A later `bind` of a netlink address on it returns 0. Other netlink protocols pass through |
 | `setsockopt(SO_RCVBUFFORCE / SO_SNDBUFFORCE)` | downgraded to `SO_RCVBUF` / `SO_SNDBUF`, always returns 0 |
 | `getsockopt(SO_PEERCRED)` | pid unchanged; uid and gid replaced by the peer's virtual `euid`/`egid`, read from the peer's state area with `process_vm_readv` (a 32-bit process reads a 64-bit peer through `/proc/<pid>/mem`: its `process_vm_readv` cannot address the 64-bit zone above 4 GiB; card E5). Peers that are not guest processes are reported unchanged |
-| `kill(-1, sig)` | returns 0 without signalling anything (it would hit every process of the host app) |
+| `kill` | section 21; `kill(-1, sig)` returns 0 without signalling anything (it would hit every process of the host app) |
 | Thread name | the loader sets the main thread's name to the guest program's basename |
 
 ### 13.2 Launcher (`nb-run run`)
@@ -687,3 +687,39 @@ calls are noted there too. Symbolize offsets with the NDK's `llvm-nm`.
 
 **One CPU.** Google's 4.4 images have no memory barriers, so the guest is
 kept on one CPU (container-layout.md section 2.6).
+
+## 21. Process groups and `kill` (2026-12-31)
+
+Android gives each service and app a cgroup, `uid_<uid>/pid_<pid>` in `/acct`
+(Android 9) or the cgroup v2 root (11 and later, here the guest's `/`), and
+ends a program by killing what its `cgroup.procs` lists, again and again
+until the list is empty. An app cannot mount cgroups, so these are ordinary
+folders. As ordinary files the lists named only the first process, for good:
+
+- each kill was tried 40 times and then failed (0.2 s, up to 1.4 s on a busy
+  phone, in the activity manager's thread);
+- programs an app had started stayed when the app was stopped;
+- the folders were never removed (16,805 in one test phone), and a number
+  the phone had given out again could be killed: a process of another app,
+  or one of Nestbox's.
+
+The shim (`cgroup.rs`) makes the list when it is opened for reading:
+
+- A process that opens the list of its own pid for writing joins that group
+  (`ProcState::cgroup`); fork and exec keep it. Zygote's children do this.
+- A process in no such group belongs to the group with its job-control
+  group's number: services, whose list init writes.
+- Zombies are in no list. The process must be of this container.
+
+`rmdir` of a group gives `EBUSY` while it has processes, and otherwise
+removes its `cgroup.procs` with it. A boot removes what the last run left.
+
+`kill` refuses, with `ESRCH`, a process that is not of this guest: one that
+runs none of Nestbox's loaders (the app, a supervisor), or one of another
+virtual phone. A pid of 0 or below is judged by the group's leader. A process
+that is gone or a zombie is left to the kernel.
+
+Android 14 also reads `cgroup.events` and may write `cgroup.kill`; neither
+is made here yet.
+
+Test: `nb.py guest cprog cgroup`, also with `--arm32`.

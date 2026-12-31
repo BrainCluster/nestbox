@@ -1087,7 +1087,15 @@ mod android {
                         0x08, 0x90, 0xd7, 0xe9, 0x31, 0x94, 0xcd, 0xe9, 0x02, 0x21, 0x20, 0x46,
                         0xd4, 0xf8, 0x00, 0xb0,
                     ],
+                    // As UPDATE64_11: parts of a buffer go on as they are.
                     new: &[
+                        0x30, 0xb4, // push {r4, r5}
+                        0xdd, 0xe9, 0x02, 0x45, // ldrd r4, r5, [sp, #8]: width, height
+                        0x6c, 0x43, // muls r4, r5, r4
+                        0x07, 0x9d, // ldr r5, [sp, #28]: pixels_size
+                        0xb5, 0xeb, 0x44, 0x0f, // cmp.w r5, r4, lsl #1
+                        0x30, 0xbc, // pop {r4, r5}
+                        0x11, 0xd2, // bhs the last one: two bytes a pixel or more
                         0x02, 0x9a, // ldr r2, [sp, #8]: x = format
                         0x03, 0x9b, // ldr r3, [sp, #12]: y = type
                         0xdd, 0xf8, 0x14, 0xc0, // ldr ip, [sp, #20]
@@ -1098,7 +1106,7 @@ mod android {
                         0xcd, 0xf8, 0x08, 0xc0, // str ip, [sp, #8]: format
                         0x41, 0xf2, 0x01, 0x4c, // movw ip, #0x1401
                         0xcd, 0xf8, 0x0c, 0xc0, // str ip, [sp, #12]: type
-                        0xff, 0xf7, 0x14, 0xbc, // b.w rcUpdateColorBuffer's encoder
+                        0xff, 0xf7, 0x0b, 0xbc, // b.w rcUpdateColorBuffer's encoder
                     ],
                 },
                 Edit {
@@ -1553,6 +1561,21 @@ mod android {
         }
         if boot {
             let _ = fs::remove_dir_all(dir.join("procsys"));
+            // The last run's process groups (the shim's cgroup.rs): cgroups
+            // are empty after a boot.
+            for place in ["root", "root/acct"] {
+                for e in fs::read_dir(dir.join(place))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    let name = e.file_name();
+                    let uid = name.to_str().and_then(|n| n.strip_prefix("uid_"));
+                    if uid.is_some_and(|u| u.parse::<u32>().is_ok()) {
+                        let _ = fs::remove_dir_all(e.path());
+                    }
+                }
+            }
         }
         // Init opens these for reading before it writes them.
         let vm = dir.join("procsys").join("vm");

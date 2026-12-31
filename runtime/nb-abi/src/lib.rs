@@ -99,6 +99,7 @@ const _: () = assert!(STATS_OFFSET + STATS_SIZE <= ZONE_SIZE as usize);
 pub mod errno {
     pub const EPERM: i32 = 1;
     pub const ENOENT: i32 = 2;
+    pub const ESRCH: i32 = 3;
     pub const EINTR: i32 = 4;
     pub const EIO: i32 = 5;
     pub const ENOEXEC: i32 = 8;
@@ -110,6 +111,7 @@ pub mod errno {
     pub const EADDRNOTAVAIL: i32 = 99;
     pub const ECONNRESET: i32 = 104;
     pub const EFAULT: i32 = 14;
+    pub const EBUSY: i32 = 16;
     pub const EEXIST: i32 = 17;
     pub const ENOTDIR: i32 = 20;
     pub const EISDIR: i32 = 21;
@@ -264,7 +266,9 @@ pub struct ProcState {
     /// 1: 32-bit guest programs run under `nb-a32` (the phone has no
     /// AArch32, or the virtual phone's setting forces it; card Y7).
     pub translate32: u32,
-    pub _pad0: u32,
+    /// The Android process group (`uid_*/pid_<this>`) the process put itself
+    /// or a forebear in; 0: none. Per process, kept across fork and exec.
+    pub cgroup: i32,
     /// The guest's screen (card K8); all zero in a state from before it,
     /// which `Display::or_default` reads as the old fixed mode.
     pub display: devipc::Display,

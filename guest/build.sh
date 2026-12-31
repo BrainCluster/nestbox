@@ -273,7 +273,12 @@ patches10() {
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # Android 11's Settings checks for the adapter itself.
     case "$(cat "$AOSP/.nestbox-tag")" in
-        android-12.*|android-13.*) no_bluetooth 12 ;;
+        android-12.*|android-13.*)
+            no_bluetooth 12
+            # Buffers the GPU wrote, read by mapping.
+            git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/GLESv2_enc/GL2Encoder.cpp
+            python3.8 "$HERE/patches/device_goldfish/hostmap.py" \
+                "$AOSP/device/generic/goldfish-opengl/system/GLESv2_enc/GL2Encoder.cpp" ;;
     esac
     case "$(cat "$AOSP/.nestbox-tag")" in
         android-11.*) composer=EmuHWC2.cpp ;;

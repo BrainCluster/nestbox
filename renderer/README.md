@@ -274,13 +274,15 @@ back and the picture is black.
 - (Fixed 2026-12-31: on Android 11 a window that software draws kept its old
   picture where only a part was drawn anew. The mapper sends such a part
   alone, and the patched encoder dropped its place (`UPDATE64_11` in
-  `nb-run.rs`). And 16-bit buffers read back as black: the driver does not
+  `nb-run.rs`, and the same in the 32-bit library's patch). And 16-bit buffers read back as black: the driver does not
   know the format the guest names. Test: `testapps/misbehave`, `part` and
   `part16`.)
 - Android 12 and 13, with OpenGL ES 3: a program that reads a buffer by
   mapping it, copies into it with `glCopyBufferSubData` and maps it again gets
   the old content. The guest's library keeps the first copy and does not
   notice this one change (`glReadPixels`, transform feedback and
-  `glBufferSubData` are fine). To fix in their next ROM build. Until then
-  check 27 of `nb.py guest cprog es3` fails there; it passes on 9 and 11.
+  `glBufferSubData` are fine). Nor does it when a second part of a buffer is
+  read. Fixed in the ROMs built from 2026-12-31
+  (`guest/patches/device_goldfish/hostmap.py`); on older ones checks 27 and
+  28 of `nb.py guest cprog es3` fail.
 - No vsync from the host.

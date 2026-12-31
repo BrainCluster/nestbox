@@ -355,6 +355,25 @@ int main(int argc, char **argv) {
     ok(good, "glCopyBufferSubData");
     glUnmapBuffer(GL_COPY_WRITE_BUFFER);
 
+    /* What the GPU wrote, read in two parts. */
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[1]);
+    good = 1;
+    for (int round = 0; round < 2; round++) {
+        glClearColor(round, !round, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glReadPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+        for (int part = 0; part < 2; part++) {
+            px = glMapBufferRange(GL_PIXEL_PACK_BUFFER, part * 32, 32, GL_MAP_READ_BIT);
+            if (!px || px[0] != round * 255 || px[1] != !round * 255) {
+                good = 0;
+                if (px) printf("# round %d, part %d: %d %d\n", round, part, px[0], px[1]);
+            }
+            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        }
+    }
+    ok(good, "a buffer read in two parts");
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
     /* A program's mistake must not take the renderer down: an array that is
      * switched on and has no buffer, drawn with instances. */
     GLuint vao3;

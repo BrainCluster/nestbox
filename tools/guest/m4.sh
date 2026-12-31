@@ -122,6 +122,10 @@ if [ "$(getprop ro.build.version.sdk)" -ge 21 ]; then
     sleep 2
     check "a photo is answered without a camera" \
         'logcat -d | grep -q "IMAGE_CAPTURE.*NoCameraActivity" && ! pm list packages | grep -q camera2'
+    # Android 11's camera provider waited in a tight loop for the host's
+    # list of cameras (nb-supervisor's gfpipe).
+    check "the camera service knows of no cameras" \
+        'dumpsys media.camera | grep -q "Number of camera devices: 0"'
 fi
 
 # A web page: a red one full of dots. Its process used to crash

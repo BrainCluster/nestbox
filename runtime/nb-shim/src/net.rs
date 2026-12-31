@@ -604,9 +604,15 @@ const SO_PEERCRED: usize = 17;
 /// Reads the virtual credentials of another guest process straight from its
 /// state area, which sits at a fixed address in every guest process (SP1).
 pub(crate) fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
-    let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
-    let size = core::mem::size_of::<nb_abi::Creds>();
-    let offset = nb_abi::STATE_OFFSET + core::mem::offset_of!(nb_abi::ProcState, creds);
+    peer_read(pid, core::mem::offset_of!(nb_abi::ProcState, creds))
+}
+
+/// Reads a field of another guest process's state, `field` bytes into it.
+/// `T` is plain data: any bytes make a value.
+pub(crate) fn peer_read<T: Copy>(pid: i32, field: usize) -> Option<T> {
+    let mut creds = core::mem::MaybeUninit::<T>::uninit();
+    let size = core::mem::size_of::<T>();
+    let offset = nb_abi::STATE_OFFSET + field;
     // The peer may be a 64-bit or a 32-bit process, and a 32-bit one may run
     // under nb-a32, with its memory in the arena (card Y8; seen from a
     // 32-bit process, nb-a32 itself adds the arena for a translated peer).
@@ -633,7 +639,7 @@ pub(crate) fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
             )
         };
         if n == size as isize {
-            // SAFETY: fully initialised by the kernel; Creds is plain data.
+            // SAFETY: fully initialised by the kernel; T is plain data.
             return Some(unsafe { creds.assume_init() });
         }
     }
@@ -642,15 +648,15 @@ pub(crate) fn peer_creds(pid: i32) -> Option<nb_abi::Creds> {
     // takes a 64-bit offset (card E5: the 32-bit zygote saw system_server
     // as the host app and refused to start every 32-bit app).
     #[cfg(target_arch = "arm")]
-    if let Some(c) = peer_creds_mem(pid, nb_abi::ZONE_BASE_ARM64 + offset as u64) {
+    if let Some(c) = peer_read_mem(pid, nb_abi::ZONE_BASE_ARM64 + offset as u64) {
         return Some(c);
     }
     None
 }
 
-/// `peer_creds` for a 64-bit peer seen from a 32-bit process.
+/// `peer_read` for a 64-bit peer seen from a 32-bit process.
 #[cfg(target_arch = "arm")]
-fn peer_creds_mem(pid: i32, addr: u64) -> Option<nb_abi::Creds> {
+fn peer_read_mem<T: Copy>(pid: i32, addr: u64) -> Option<T> {
     if pid <= 0 {
         return None;
     }
@@ -662,8 +668,8 @@ fn peer_creds_mem(pid: i32, addr: u64) -> Option<nb_abi::Creds> {
         name[n..n + part.len()].copy_from_slice(part);
         n += part.len();
     }
-    let mut creds = core::mem::MaybeUninit::<nb_abi::Creds>::uninit();
-    let size = core::mem::size_of::<nb_abi::Creds>();
+    let mut creds = core::mem::MaybeUninit::<T>::uninit();
+    let size = core::mem::size_of::<T>();
     // SAFETY: valid path and buffer; arm EABI passes the 64-bit offset in an
     // even register pair, after a padding argument.
     let r = unsafe {
@@ -684,7 +690,7 @@ fn peer_creds_mem(pid: i32, addr: u64) -> Option<nb_abi::Creds> {
         r
     };
     if r == size as isize {
-        // SAFETY: fully read; Creds is plain data.
+        // SAFETY: fully read; T is plain data.
         return Some(unsafe { creds.assume_init() });
     }
     None

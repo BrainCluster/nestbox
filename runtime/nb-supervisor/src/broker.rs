@@ -1089,6 +1089,11 @@ pub fn supervise(
         sdcard,
         block_ads,
     )?;
+    let jdwp = if compat.jdwp {
+        crate::gfpipe::jdwp_socket()
+    } else {
+        -1
+    };
     // SAFETY: plain syscalls with valid arguments; results are checked.
     let (sfd, child) = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -1142,6 +1147,10 @@ pub fn supervise(
             if gps_listener >= 0 {
                 libc::close(gps_listener);
             }
+            if jdwp >= 0 {
+                crate::gfpipe::jdwp_listen(jdwp);
+                libc::close(jdwp);
+            }
             net.close();
             libc::close(sfd);
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
@@ -1191,10 +1200,14 @@ pub fn supervise(
         dir.join("run"),
     );
     pipes.gps = gps;
+    if jdwp >= 0 {
+        pipes.serve_jdwp(jdwp);
+    }
     pipes.gps_host = gps_host.map(|h| crate::gps::HostListener::new(gps_listener, ep, h));
     pipes.trace = trace_binder;
     pipes.clip.trace = trace_binder;
     pipes.sensors.trace = trace_binder;
+    pipes.sensors.first_reading = compat.first_reading;
     let mut devs = crate::devhub::DevHub::new(
         dev_listener,
         host_listener,

@@ -40,11 +40,21 @@
 //!   once, then reports its heartbeat on the second pipe and waits for an
 //!   answer. On end of file Android 11 to 13's library reads again for
 //!   ever, a whole core.
+//! - `qemud:camera`: the camera HAL asks for the list of the host's cameras.
+//!   It gets an empty one. On end of file Android 11's library reads again
+//!   for ever, a whole core, and cameraserver waits for the camera provider.
+//! - `qemud:gsm`: Android 11's radio daemon talks to the emulator's modem.
+//!   It gets one that is on and has no SIM card (`modem_answer`). On end of
+//!   file it opened the pipe again every second, and each time the phone app
+//!   read its SIM cards anew.
 //! - `nestbox:fuse` and `nestbox:appfuse:<mount>/<file>:<flags>`: the
 //!   shim's `/dev/fuse` and the opens of AppFuse's files (`appfuse`).
 //! - everything else: end of file on the guest's next read, which the
 //!   guest's HALs treat as "no such host service". Its writes are read and
 //!   dropped so that it never blocks or gets `SIGPIPE`.
+//!
+//! The hub also listens on the guest's `@jdwp-control` where the profile says
+//! so (`jdwp_listen`): there is no adbd, and nothing is ever sent there.
 //!
 //! Add a service to `holds_open` when its client turns out to spin on end
 //! of file; `nb-run run --boot --trace-binder` logs every service asked for.
@@ -61,6 +71,8 @@ enum State {
     Sink,
     /// A `refcount` connection: the color buffer handle, as it arrives.
     Refcount(Vec<u8>),
+    /// A `qemud:gsm` connection: the command so far.
+    Modem(Vec<u8>),
     /// A `GLProcessPipe` connection: its confirmation, as it arrives.
     ProcessPipe(Vec<u8>),
 }
@@ -80,6 +92,8 @@ pub struct Hub {
     waiting: VecDeque<RawFd>,
     /// The hub's own connection to the renderer (`refcount`), or -1.
     rc: RawFd,
+    /// The guest's `@jdwp-control`, or -1.
+    jdwp: RawFd,
     /// The last id given to a guest process (`GLProcessPipe`).
     puid: u64,
     fuse: crate::appfuse::AppFuse,
@@ -93,11 +107,39 @@ pub struct Hub {
     pub trace: bool,
 }
 
+/// A socket for `jdwp_listen`, or -1.
+pub fn jdwp_socket() -> RawFd {
+    let ty = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: plain syscall.
+    unsafe { libc::socket(libc::AF_UNIX, ty, 0) }
+}
+
+/// Listens on `fd` where adbd would: `@jdwp-control` in the abstract
+/// namespace of the guest whose init is this process (nb-shim's
+/// `abstract_prefix`). Called by that process because the kernel names the
+/// one that listens as the peer, and the guest's processes only trust root.
+pub fn jdwp_listen(fd: RawFd) {
+    // SAFETY: plain syscalls on our own socket; the address is plain data
+    // and has room for the name after its leading NUL.
+    unsafe {
+        let name = format!("nb{}:jdwp-control", libc::getpid());
+        let mut a: libc::sockaddr_un = std::mem::zeroed();
+        a.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (d, s) in a.sun_path[1..].iter_mut().zip(name.bytes()) {
+            *d = s as _;
+        }
+        let len = size_of::<libc::sa_family_t>() + 1 + name.len();
+        if libc::bind(fd, (&raw const a).cast(), len as _) < 0 || libc::listen(fd, 64) < 0 {
+            eprintln!("nb-run: @{name}: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 /// What to do with a connection once its service is known.
 fn holds_open(service: &[u8]) -> bool {
     matches!(
         service,
-        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe"
+        b"qemud:fingerprintlisten" | b"qemud:gps" | BOOT_PROPERTIES | b"QemuMiscPipe" | CAMERA
     )
 }
 
@@ -108,6 +150,27 @@ const BOOT_PROPERTIES: &[u8] = b"qemud:boot-properties";
 
 /// The end of `qemu-props`' list: a qemud frame with a single NUL.
 const NO_MORE_PROPERTIES: &[u8] = b"0001\0";
+
+const CAMERA: &[u8] = b"qemud:camera";
+
+/// The answer to the camera HAL's `list`: the length of the rest in eight
+/// hexadecimal digits, then success with a list of no cameras (a lone end of
+/// line; the HAL reads the list as a C string).
+const NO_CAMERAS: &[u8] = b"00000005ok:\n\0";
+
+const MODEM: &[u8] = b"qemud:gsm";
+
+/// The modem's answer to one AT command: on, without a SIM card. `OK` alone
+/// for a query means "no information" to the radio library, which reports an
+/// error for it; it waits for ever for a command without a final line.
+fn modem_answer(command: &[u8]) -> &'static [u8] {
+    match command {
+        b"AT+CFUN?" => b"+CFUN: 1\rOK\r",
+        // SIM not inserted.
+        b"AT+CPIN?" => b"+CME ERROR: 10\r",
+        _ => b"OK\r",
+    }
+}
 
 /// Sends the descriptor `fd` over `sock` with a one-byte packet.
 fn send_fd(sock: RawFd, fd: RawFd) -> bool {
@@ -163,6 +226,7 @@ impl Hub {
             renderer: -1,
             waiting: VecDeque::new(),
             rc: -1,
+            jdwp: -1,
             puid: 0,
             fuse: crate::appfuse::AppFuse::new(dir),
             clip: crate::clip::Clip::new(clip_listener, ep),
@@ -176,6 +240,13 @@ impl Hub {
             h.watch(gl_listener);
         }
         h
+    }
+
+    /// Accepts and ignores the guest's debuggable processes on `listener`
+    /// (`jdwp_socket`).
+    pub fn serve_jdwp(&mut self, listener: RawFd) {
+        self.jdwp = listener;
+        self.watch(listener);
     }
 
     fn watch(&self, fd: RawFd) {
@@ -260,12 +331,12 @@ impl Hub {
 
     /// True if `fd` belongs to the hub; the event has then been handled.
     pub fn on_readable(&mut self, fd: RawFd) -> bool {
-        if fd == self.listener {
+        if fd == self.listener || fd == self.jdwp {
             loop {
                 // SAFETY: accepting on our own listener.
                 let c = unsafe {
                     libc::accept4(
-                        self.listener,
+                        fd,
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
@@ -274,7 +345,12 @@ impl Hub {
                 if c < 0 {
                     break;
                 }
-                self.conns.insert(c, State::Naming(Vec::new()));
+                let state = if fd == self.jdwp {
+                    State::Sink
+                } else {
+                    State::Naming(Vec::new())
+                };
+                self.conns.insert(c, state);
                 self.watch(c);
             }
             return true;
@@ -373,6 +449,8 @@ impl Hub {
                             "color buffer reference"
                         } else if service == b"GLProcessPipe" {
                             "process id"
+                        } else if service == MODEM {
+                            "modem without a SIM card"
                         } else if service == FUSE || service.starts_with(APPFUSE) {
                             "FUSE"
                         } else if hold {
@@ -415,6 +493,10 @@ impl Hub {
                     self.conns.insert(fd, State::ProcessPipe(Vec::new()));
                     continue;
                 }
+                if service == MODEM {
+                    self.conns.insert(fd, State::Modem(Vec::new()));
+                    continue;
+                }
                 if service == b"clipboard" {
                     // Still watched; from here on clip reads it.
                     self.conns.remove(&fd);
@@ -443,6 +525,7 @@ impl Hub {
                 }
                 let greeting = match &service[..] {
                     BOOT_PROPERTIES => NO_MORE_PROPERTIES.to_vec(),
+                    CAMERA => NO_CAMERAS.to_vec(),
                     _ => Vec::new(),
                 };
                 if !greeting.is_empty() {
@@ -478,6 +561,23 @@ impl Hub {
                     let more = (4 - h.len().min(4)).min(r as usize);
                     h.extend_from_slice(&buf[..more]);
                 }
+                Some(State::Modem(c)) => {
+                    for &b in &buf[..r as usize] {
+                        match b {
+                            b'\r' | b'\n' if c.is_empty() => {}
+                            b'\r' | b'\n' => {
+                                let a = modem_answer(c);
+                                c.clear();
+                                // SAFETY: our own socket, a valid buffer.
+                                unsafe {
+                                    libc::send(fd, a.as_ptr().cast(), a.len(), libc::MSG_NOSIGNAL)
+                                };
+                            }
+                            _ if c.len() < MAX_NAME => c.push(b),
+                            _ => {}
+                        }
+                    }
+                }
                 Some(State::ProcessPipe(c)) => {
                     c.extend_from_slice(&buf[..(4 - c.len()).min(r as usize)]);
                     if c.len() == 4 {
@@ -493,5 +593,22 @@ impl Hub {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modem_and_camera_answers() {
+        assert_eq!(modem_answer(b"AT+CPIN?"), b"+CME ERROR: 10\r");
+        for c in [&b"ATE0Q0V1"[..], b"AT+CFUN?", b"AT+COPS?"] {
+            assert!(modem_answer(c).ends_with(b"OK\r"));
+        }
+        // The length covers what follows it.
+        let len = std::str::from_utf8(&NO_CAMERAS[..8]).unwrap();
+        let len = usize::from_str_radix(len, 16).unwrap();
+        assert_eq!(len, NO_CAMERAS.len() - 8);
     }
 }

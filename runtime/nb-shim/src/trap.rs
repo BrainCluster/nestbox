@@ -92,6 +92,7 @@ const TRAPS_A64: &[u32] = &[
     a64::SWAPOFF,
     a64::INIT_MODULE,
     a64::ACCT,
+    a64::KILL,
     a64::SETTIMEOFDAY,
     a64::SYSLOG,
     a64::UNSHARE,
@@ -204,6 +205,7 @@ const TRAPS_A32: &[u32] = &[
     a32::SWAPOFF,
     a32::INIT_MODULE,
     a32::ACCT,
+    a32::KILL,
     a32::SETTIMEOFDAY,
     a32::SYSLOG,
     a32::UNSHARE,
@@ -244,8 +246,6 @@ const PRCTL_TRAPPED: &[u32] = &[
     PR_SET_SECUREBITS,
     PR_CAP_AMBIENT,
 ];
-// kill(-1, sig) would hit every process of the host app, not only the guest.
-const KILL_EVERYONE: &[u32] = &[u32::MAX];
 // AF_KEY, AF_NETLINK, AF_PACKET, AF_VSOCK (sorted).
 const SOCKET_NETLINK: &[u32] = &[15, 16, 17, 40];
 const SO_PEERCRED: &[u32] = &[17];
@@ -304,11 +304,6 @@ const CONDS_A64: &[Cond] = &[
     Cond::ArgNonZero {
         nr: a64::SENDTO,
         arg: 4,
-    },
-    Cond::ArgIn {
-        nr: a64::KILL,
-        arg: 0,
-        values: KILL_EVERYONE,
     },
     Cond::ArgIn {
         nr: a64::SOCKET,
@@ -438,11 +433,6 @@ const CONDS_A32: &[Cond] = &[
     Cond::ArgNonZero {
         nr: a32::SENDTO,
         arg: 4,
-    },
-    Cond::ArgIn {
-        nr: a32::KILL,
-        arg: 0,
-        values: KILL_EVERYONE,
     },
     Cond::ArgIn {
         nr: a32::SOCKET,
@@ -1585,9 +1575,8 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
                 b[0] = if a[0] == 8 { 0 } else { 7 };
                 raw(n as usize, &b)
             }
-            // Only kill(-1, ...) is trapped. Refused until the supervisor can
-            // enumerate container processes (card C6).
-            nr::KILL => 0,
+            // Only the guest's own processes.
+            nr::KILL => crate::cgroup::kill(n as usize, a),
 
             // Guest seccomp filters would hide our traps; pretend they were installed.
             nr::SECCOMP => 0,

@@ -94,6 +94,26 @@ pub fn event(s: &Sample) -> Vec<u8> {
     out
 }
 
+/// What a phone lying still with its screen up reads, now.
+#[allow(clippy::unnecessary_cast)] // 32-bit libc's timespec
+fn resting(kind: u32) -> Sample {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: valid output pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    Sample {
+        kind,
+        v: match kind {
+            abi::ACCEL => [0.0, 0.0, 9.81],
+            abi::GYRO => [0.0; 3],
+            _ => [0.0, 20.0, -40.0],
+        },
+        time_ns: t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64,
+    }
+}
+
 /// Splits a guest's byte stream into qemud frames.
 #[derive(Default)]
 pub struct Deframer {
@@ -150,6 +170,9 @@ pub struct Sensors {
     layout: Layout,
     /// What the app was last asked for.
     asked: Subscribe,
+    /// Answer the enabling of a sensor with a reading at once
+    /// ([`resting`]); the app sends its own only while it shows the guest.
+    pub first_reading: bool,
     pub trace: bool,
 }
 
@@ -194,6 +217,7 @@ impl Sensors {
             available: available & abi::ALL,
             layout,
             asked: Subscribe::default(),
+            first_reading: false,
             trace: false,
         };
         if listener >= 0 {
@@ -308,7 +332,12 @@ impl Sensors {
             if on.trim() == "0" {
                 g.enabled &= !(1 << kind);
             } else {
+                let new = g.enabled & (1 << kind) == 0;
                 g.enabled |= 1 << kind;
+                if new && self.first_reading && self.available & (1 << kind) != 0 {
+                    self.update();
+                    return Some(event(&resting(kind)));
+                }
             }
         } else {
             let ms: u32 = cmd.strip_prefix("set-delay:")?.trim().parse().ok()?;

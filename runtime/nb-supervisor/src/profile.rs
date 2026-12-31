@@ -112,6 +112,12 @@ pub struct Compat {
     /// Android 4.4 finds its network as Ethernet through netd's interface
     /// list (card E4); later versions get it from NestboxNet.
     pub legacy_ethernet: bool,
+    /// Every process of Android 11's test builds tries `@jdwp-control`,
+    /// adbd's, every two seconds until something listens there.
+    pub jdwp: bool,
+    /// The sensors HAL of Android 12 and later complains, many times a
+    /// second, about an enabled sensor without a reading.
+    pub first_reading: bool,
 }
 
 /// Init's `PATH` in Android 7.1.
@@ -166,6 +172,8 @@ impl Rom {
             binder7: self.android_api < 21,
             uniprocessor: self.profile.iter().any(|p| p == "uniprocessor"),
             legacy_ethernet: self.android_api < 21,
+            jdwp: self.android_api == 30,
+            first_reading: self.android_api >= 31,
         }
     }
 
@@ -304,6 +312,11 @@ impl Rom {
             && !self.boot_props.contains_key("ro.boot.qemu")
         {
             words.push("androidboot.qemu=1".into());
+            // The image's goldfish-logcat service passes ro.boot.logcat to
+            // logcat, writes to a console the guest has not, and without
+            // the property failed and started again every 5 s for good. The
+            // kernel's log buffer, which is empty here, keeps it asleep.
+            words.push("androidboot.logcat=-bkernel".into());
         }
         // Becomes ro.kernel.qemu.gles, which the emulator image's EGL
         // loader and gralloc read.
@@ -410,6 +423,8 @@ mod tests {
                 binder7: false,
                 uniprocessor: false,
                 legacy_ethernet: false,
+                jdwp: false,
+                first_reading: false,
             }
         );
         rom.android_api = 22;
@@ -421,6 +436,8 @@ mod tests {
                 binder7: false,
                 uniprocessor: false,
                 legacy_ethernet: false,
+                jdwp: false,
+                first_reading: false,
             }
         );
         // Android 4.4: binder protocol 7, in the broker and the shim.
@@ -646,6 +663,8 @@ mod tests {
         assert!(word(&rom).is_empty());
         rom.android_api = 31;
         assert_eq!(word(&rom), ["androidboot.qemu=1"]);
+        let line = rom.boot(Options::default()).unwrap().cmdline;
+        assert!(line.contains(" androidboot.logcat=-bkernel"));
         // The ROM's own value stays.
         rom.boot_props.insert("ro.boot.qemu".into(), "0".into());
         assert_eq!(word(&rom), ["androidboot.qemu=0"]);

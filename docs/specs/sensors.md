@@ -52,6 +52,12 @@ software-mode boot from `nb.py`, the setting off) the mask is 0. Every
 connection is held open even then: Android 9's HAL aborts system_server
 on end of file (card E9).
 
+From Android 12 the HAL repeats each sensor's last reading by itself and
+complains, 15 times a second for the accelerometer, while it has none. The
+app sends readings only while it shows the guest, so for API 31 and later the
+supervisor answers the enabling of a sensor with the reading of a phone lying
+still with its screen up (`Sensors::first_reading`).
+
 The app's side, `run/sensors` (`SOCK_SEQPACKET`, little-endian): the
 supervisor sends `Subscribe {mask, period_us}` (8 bytes) on connect and
 whenever the guest's needs change: the union of the sensors enabled on
