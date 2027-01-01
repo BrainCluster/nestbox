@@ -61,6 +61,8 @@ class HomeScreenTest {
         override fun openLicences() { calls += "openLicences" }
         override fun checkUpdates() { calls += "checkUpdates" }
         override fun dismissUpdate() { calls += "dismissUpdate" }
+        override fun updateApp(apk: Updates.Apk) { calls += "updateApp ${apk.url}" }
+        override fun cancelAppUpdate() { calls += "cancelAppUpdate" }
         override fun openPage(url: String) { calls += "openPage $url" }
     }
 
@@ -323,6 +325,22 @@ class HomeScreenTest {
         state = state.copy(job = VmClient.Job(), roms = listOf(old.copy(buildVersion = "2026.12.01"), current))
         rule.onNodeWithTag("update-rom-${old.id}").assertDoesNotExist()
         rule.onNodeWithText("No updates found on", substring = true).assertExists()
+
+        // The app's own update.
+        calls.clear()
+        val apk = Updates.Apk("https://example.org/a.apk", 100L shl 20, "")
+        state = state.copy(update = Updates.Result.Found(release.copy(apk = apk), true), statuses = emptyList())
+        rule.onNodeWithTag("update-app").performClick()
+        state = state.copy(appUpdate = AppUpdate.State.Downloading(30L shl 20, 100L shl 20))
+        rule.onNodeWithText("Downloading: 30 MB of 100 MB").assertExists()
+        rule.onNodeWithTag("update-app").assertDoesNotExist()
+        rule.onNodeWithText("Close").assertDoesNotExist()
+        rule.onNodeWithText("Cancel").performClick()
+        state = state.copy(appUpdate = AppUpdate.State.Failed(Updates.Reason.Text("no network")))
+        rule.onNodeWithText("Not updated: no network").assertExists()
+        rule.onNodeWithTag("update-app").performClick()
+        assertEquals(listOf("updateApp ${apk.url}", "cancelAppUpdate", "updateApp ${apk.url}"), calls)
+        state = state.copy(appUpdate = AppUpdate.State.Idle)
 
         calls.clear()
         state = state.copy(update = Updates.Result.NoRelease)

@@ -45,6 +45,31 @@ class UpdatesTest {
         assertNull(Updates.romBuildVersion("""{"id": "x"}"""))
     }
 
+    @Test
+    fun theReleasesApk() {
+        val sha = "ab".repeat(32)
+        val good = "https://github.com/BrainCluster/nestbox/releases/download/v0.2.0/nestbox-0.2.0.apk"
+        fun apk(name: String = "nestbox-0.2.0.apk", url: String = good, digest: String = "sha256:$sha", size: Long = 5) =
+            Updates.parseRelease(
+                """{"tag_name": "v0.2.0", "assets": [{"name": "$name", "browser_download_url": "$url", "digest": "$digest", "size": $size}]}""",
+            ).apk
+        assertEquals(Updates.Apk(good, 5, sha), apk())
+        assertNull(apk(name = "nestbox-0.2.0-unsigned.apk"))
+        assertNull(apk(url = "https://example.org/nestbox-0.2.0.apk"))
+        assertNull(apk(digest = "null"))
+        assertNull(apk(size = 0))
+        assertNull(Updates.parseRelease(release).apk)
+    }
+
+    @Test
+    fun whatCanReplaceTheApp() {
+        val own = AppUpdate.Identity("org.nestbox.app", 702, setOf("key"))
+        assertNull(AppUpdate.wrong(own, own.copy(version = 703)))
+        assertEquals(R.string.app_update_not_newer, AppUpdate.wrong(own, own))
+        assertEquals(R.string.app_update_other_key, AppUpdate.wrong(own, own.copy(version = 703, signers = setOf("other"))))
+        assertEquals(R.string.app_update_other_app, AppUpdate.wrong(own, own.copy(packageName = "x", version = 703)))
+    }
+
     private fun rom(id: String, build: String?, verified: Boolean = true) =
         Library.Rom(id, id, 25, verified = verified, bytes = 1, buildVersion = build)
 

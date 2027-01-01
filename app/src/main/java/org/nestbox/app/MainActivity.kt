@@ -26,6 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +85,18 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         VmClient.bind(this)
+        if (savedInstanceState == null) AppUpdate.reset(this)
+        lifecycleScope.launch {
+            // Android's question about an update: only from the front.
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                AppUpdate.question.collect { question ->
+                    if (question != null) {
+                        AppUpdate.questionShown()
+                        startActivity(question)
+                    }
+                }
+            }
+        }
         setContent {
             NestboxTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -93,6 +108,7 @@ class MainActivity : ComponentActivity() {
                     var installInto by remember { mutableStateOf<String?>(null) }
                     var updateChecking by remember { mutableStateOf(false) }
                     var update by remember { mutableStateOf<Updates.Result?>(null) }
+                    val appUpdate by AppUpdate.state.collectAsState()
                     var romCheck by remember { mutableStateOf(Updates.loadRomCheck(this@MainActivity)) }
                     val scope = rememberCoroutineScope()
                     val appVersion = remember { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
@@ -207,7 +223,12 @@ class MainActivity : ComponentActivity() {
 
                             override fun dismissUpdate() {
                                 update = null
+                                AppUpdate.reset(this@MainActivity)
                             }
+
+                            override fun updateApp(apk: Updates.Apk) = AppUpdate.start(this@MainActivity, apk)
+
+                            override fun cancelAppUpdate() = AppUpdate.cancel()
 
                             override fun openPage(url: String) {
                                 try {
@@ -237,6 +258,7 @@ class MainActivity : ComponentActivity() {
                             canTranslate32 = Vm.canTranslate32(this@MainActivity),
                             updateChecking = updateChecking,
                             update = update,
+                            appUpdate = appUpdate,
                             romCheck = romCheck,
                             lastScreens = lastScreens,
                             appVersion = appVersion,

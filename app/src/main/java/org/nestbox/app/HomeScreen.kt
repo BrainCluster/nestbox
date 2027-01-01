@@ -107,6 +107,8 @@ data class HomeState(
     /** The update check (card R8): running, or what it found. */
     val updateChecking: Boolean = false,
     val update: Updates.Result? = null,
+    /** The app's own update ([AppUpdate]). */
+    val appUpdate: AppUpdate.State = AppUpdate.State.Idle,
     /** The latest builds of the installed ROMs, as the last check found them. */
     val romCheck: Updates.RomCheck = Updates.RomCheck(),
     /** This phone runs 32-bit code ([Library.Rom.needs32Bit] needs it). */
@@ -154,6 +156,9 @@ interface HomeActions {
     /** Asks GitHub for the latest release (the user's request only). */
     fun checkUpdates()
     fun dismissUpdate()
+    /** Downloads and installs the app's update; the phones that run are stopped. */
+    fun updateApp(apk: Updates.Apk)
+    fun cancelAppUpdate()
     fun openPage(url: String)
 }
 
@@ -963,9 +968,12 @@ private fun CatalogRow(
 @Composable
 private fun UpdateDialog(r: Updates.Result, state: HomeState, actions: HomeActions, onShowSystems: () -> Unit) {
     val updates = state.romUpdates
+    val app = state.appUpdate
+    val updating = app is AppUpdate.State.Downloading || app is AppUpdate.State.Installing
+    val jobRuns = state.job.state == VmJobs.RUNNING
     fun names(ids: Set<String>) = state.roms.filter { it.id in ids }.sortedBy { it.androidApi }.joinToString("\n") { "• " + it.name }
     AlertDialog(
-        onDismissRequest = actions::dismissUpdate,
+        onDismissRequest = { if (!updating) actions.dismissUpdate() },
         icon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
         title = { Text(stringResource(R.string.updates_title)) },
         text = {
@@ -978,6 +986,7 @@ private fun UpdateDialog(r: Updates.Result, state: HomeState, actions: HomeActio
                                 r.release.version,
                             ),
                         )
+                        if (r.appUpdate) AppUpdateNote(r.release, state, jobRuns, actions)
                         if (updates.isNotEmpty()) {
                             Text(stringResource(R.string.updates_roms_newer, names(updates.keys)))
                         } else if (r.romBuilds.isNotEmpty() && r.unknownRoms.isEmpty()) {
@@ -989,10 +998,7 @@ private fun UpdateDialog(r: Updates.Result, state: HomeState, actions: HomeActio
                     is Updates.Result.Failed -> Text(
                         stringResource(
                             R.string.updates_failed,
-                            when (val reason = r.reason) {
-                                is Updates.Reason.Text -> reason.text
-                                is Updates.Reason.Resource -> stringResource(reason.id, *reason.args.toTypedArray())
-                            },
+                            reasonText(r.reason),
                         ),
                     )
                 }
@@ -1004,8 +1010,15 @@ private fun UpdateDialog(r: Updates.Result, state: HomeState, actions: HomeActio
         },
         confirmButton = {
             Row {
-                if (r is Updates.Result.Found && r.appUpdate) {
-                    TextButton(onClick = { actions.openPage(r.release.page) }) { Text(stringResource(R.string.updates_release_page)) }
+                if (updating) {
+                    TextButton(onClick = actions::cancelAppUpdate) { Text(stringResource(R.string.action_cancel)) }
+                }
+                if (updating) return@Row
+                val apk = (r as? Updates.Result.Found)?.takeIf { it.appUpdate }?.release?.apk
+                if (apk != null) {
+                    TextButton(onClick = { actions.updateApp(apk) }, enabled = !jobRuns, modifier = Modifier.testTag("update-app")) {
+                        Text(stringResource(R.string.updates_update))
+                    }
                 }
                 if (r is Updates.Result.Found && updates.isNotEmpty()) {
                     TextButton(onClick = { actions.dismissUpdate(); onShowSystems() }) { Text(stringResource(R.string.updates_show_systems)) }
@@ -1014,6 +1027,43 @@ private fun UpdateDialog(r: Updates.Result, state: HomeState, actions: HomeActio
             }
         },
     )
+}
+
+@Composable
+private fun reasonText(reason: Updates.Reason): String = when (reason) {
+    is Updates.Reason.Text -> reason.text
+    is Updates.Reason.Resource -> stringResource(reason.id, *reason.args.toTypedArray())
+}
+
+/** How the app's own update goes, or what it will do. */
+@Composable
+private fun AppUpdateNote(release: Updates.Release, state: HomeState, jobRuns: Boolean, actions: HomeActions) {
+    when (val s = state.appUpdate) {
+        is AppUpdate.State.Downloading -> {
+            Text(stringResource(R.string.app_update_downloading, formatBytes(s.done), formatBytes(s.total)))
+            LinearProgressIndicator(progress = { s.done.toFloat() / s.total }, modifier = Modifier.fillMaxWidth())
+        }
+        AppUpdate.State.Installing -> {
+            Text(stringResource(R.string.app_update_installing))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        AppUpdate.State.Idle, is AppUpdate.State.Failed -> {
+            if (s is AppUpdate.State.Failed) {
+                Text(stringResource(R.string.app_update_failed, reasonText(s.reason)), color = MaterialTheme.colorScheme.error)
+            } else if (release.apk != null) {
+                Text(
+                    stringResource(
+                        when {
+                            jobRuns -> R.string.app_update_wait_job
+                            state.running.isNotEmpty() -> R.string.app_update_stops_phones
+                            else -> R.string.app_update_android_asks
+                        },
+                    ),
+                )
+            }
+            TextButton(onClick = { actions.openPage(release.page) }) { Text(stringResource(R.string.updates_release_page)) }
+        }
+    }
 }
 
 @Composable

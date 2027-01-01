@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Phone check (K6): asks the user to exempt the app, nothing more. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Nestbox's own updates (release.md), when the user asks for one;
+         Android asks again before it installs. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <!-- Shizuku, for the phone check's fixes. -->
@@ -87,6 +90,11 @@
             android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- Android's installer answers here (AppUpdate.kt). -->
+        <receiver
+            android:name=".AppUpdate$Answer"
+            android:exported="false" />
 
         <!-- "Open with" and "Share" for APK files: installs into the guest. -->
         <activity

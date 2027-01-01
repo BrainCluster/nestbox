@@ -228,14 +228,36 @@ no network access but user-initiated downloads):
   the manifest (`<id>.json`) of each installed ROM the release carries, not
   of the others. It compares the tag with the app's version and each
   manifest's `build.version` with the installed ROM's, and says what it
-  found. For a newer app it opens the release page in the browser, and the
-  user installs the APK. Installed ROMs with a later build get an
+  found. A newer app is installed with **Update** (section 6.1); the release
+  page is a button beside it. Installed ROMs with a later build get an
   **Update** button on the Systems tab, whose icon shows how many there
   are; it downloads the release's package, which replaces the installed
   build (section 7). The builds found are kept in the app, so the buttons
   stay until the ROM is updated. ROMs the importer would not replace
   (unsigned, or without a build version) get none. Nothing else is sent,
   and nothing is checked on its own.
+
+### 6.1 The app's own update
+
+**Update** in the dialog (`AppUpdate.kt`) downloads `nestbox-<version>.apk`
+into the app's cache and hands it to Android's `PackageInstaller`:
+
+1. The address must be in this project's releases, and the size and SHA-256
+   must be the ones GitHub's answer gives for the file (`size`, `digest`).
+   A release without them has no **Update**, only its page.
+2. The APK must be this app, signed with the key of the installed one, and
+   newer. Android refuses anything else too, but only after the phones were
+   stopped. So a copy someone else signed (a debug build, another shop's)
+   says that it cannot be updated from here.
+3. The virtual phones that run are stopped as with **Stop**: Android kills
+   the processes of an app it replaces. If one does not stop in a minute,
+   the update is given up.
+4. Android asks the user, the first time also whether Nestbox may install
+   apps (`REQUEST_INSTALL_PACKAGES`). Nestbox closes; the phones and ROMs
+   stay, as with any update.
+
+**Cancel** works until the user has answered Android. The download runs
+while the app is open and starts from the beginning after a failure.
 
 ## 7. ROM updates
 
@@ -265,6 +287,8 @@ key, `fixtures/update-rom.pub`).
 | `release verify --unsigned <other checkout> --signed <finish's APK>` | reproduced |
 | `UpdatesTest` (unit) | 3/3 |
 | `HomeScreenTest` (on the phone) | 10/10, with the update dialog and the download address |
+| `AppUpdateTest` (on the phone, 2027-01-01) | 3/3: damaged, cancelled, wrong APKs |
+| `AppUpdateInstallTest` (by hand, a copy with its own id, 2027-01-01) | 0.7.0 to 0.7.2 with a running Android 4.4: it stops in 4 s, Android asks, the phone is kept and starts again; **Cancel** leaves everything |
 | `UpdatesCheckTest` (on the phone, against GitHub) | passes: "no release yet" |
 | `rom test` (an update) | passes |
 | `guest test m5` on Google's image, NestboxNet with its new key | 10/10 |

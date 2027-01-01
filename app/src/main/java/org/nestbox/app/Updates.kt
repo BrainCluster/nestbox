@@ -35,7 +35,12 @@ object Updates {
          * whose package the release carries too.
          */
         val romManifests: Map<String, String> = emptyMap(),
+        /** The app itself, if the release has it with its checksum. */
+        val apk: Apk? = null,
     )
+
+    /** A release's `nestbox-<version>.apk`; [sha256] in lower case. */
+    data class Apk(val url: String, val size: Long, val sha256: String)
 
     sealed class Result {
         data class Found(
@@ -64,11 +69,24 @@ object Updates {
         val j = JSONObject(json)
         val tag = j.getString("tag_name")
         val list = j.optJSONArray("assets")
-        val assets = (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
+        val all = (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
+        val assets = all
             .associate { it.optString("name") to it.optString("browser_download_url") }
         val manifests = assets.filterKeys { it.endsWith(".json") }.mapKeys { it.key.removeSuffix(".json") }
             .filterKeys { "$it.nbrom" in assets }
-        return Release(tag.removePrefix("v"), j.optString("html_url"), manifests)
+        val version = tag.removePrefix("v")
+        return Release(
+            version, j.optString("html_url"), manifests,
+            all.firstOrNull { it.optString("name") == "nestbox-$version.apk" }?.let(::parseApk),
+        )
+    }
+
+    private fun parseApk(asset: JSONObject): Apk? {
+        val url = asset.optString("browser_download_url")
+        val sha = asset.optString("digest").removePrefix("sha256:").lowercase()
+        val size = asset.optLong("size")
+        val good = url.startsWith("https://github.com/$REPO/releases/") && size > 0 && Regex("[0-9a-f]{64}").matches(sha)
+        return if (good) Apk(url, size, sha) else null
     }
 
     /** `rom.json`'s `build.version`. */
