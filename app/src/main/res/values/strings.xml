@@ -371,7 +371,7 @@
     <string name="home_more">More</string>
     <string name="home_more_for">More for %1$s</string>
     <string name="home_about">About Nestbox</string>
-    <string name="home_about_tagline">Older Android versions, from 4.4 to 13, as virtual phones inside an app. No root, no ads, no telemetry.</string>
+    <string name="home_about_tagline">Older Android versions, from 4.4 to 14, as virtual phones inside an app. No root, no ads, no telemetry.</string>
     <string name="home_about_license">Free software under the GNU General Public License, version 3 or later. Nestbox is in alpha: expect rough edges.</string>
     <string name="home_project_page">Project page</string>
     <string name="home_no_virtual_phones">No virtual phones yet</string>

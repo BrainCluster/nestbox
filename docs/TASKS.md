@@ -117,8 +117,8 @@ is in syscalls.md section 22.
   tested on the F3 the same day: a new phone made from it starts and stays up
   (`VmJobsTest`), `m4` 30 of 30, and the install, audio, key, display and
   screen suites pass. Of the emulator image's test apps, 13 of 14 run; the
-  other one stops on Android 13 too. Still to do: the release and the app's
-  list of ROMs.
+  other one stops on Android 13 too. In the app's list of ROMs and in the
+  release from 0.7.4.
 
 ### M7 in progress (2026-12-06): Android 13 (E11)
 

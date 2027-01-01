@@ -371,7 +371,7 @@
     <string name="home_more">更多</string>
     <string name="home_more_for">%1$s 的更多选项</string>
     <string name="home_about">关于 Nestbox</string>
-    <string name="home_about_tagline">在应用内以虚拟机方式运行 Android 4.4 到 13。无需 root，无广告，无遥测。</string>
+    <string name="home_about_tagline">在应用内以虚拟机方式运行 Android 4.4 到 14。无需 root，无广告，无遥测。</string>
     <string name="home_about_license">自由软件，采用 GNU 通用公共许可证第 3 版或更高版本。Nestbox 尚处于 alpha 阶段：可能存在一些问题。</string>
     <string name="home_project_page">项目主页</string>
     <string name="home_no_virtual_phones">还没有虚拟机</string>

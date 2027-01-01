@@ -15,7 +15,7 @@
   <img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0-1c242c">
 </p>
 
-Nestbox runs a complete Android system (Android 4.4 KitKat up to Android 13)
+Nestbox runs a complete Android system (Android 4.4 KitKat up to Android 14)
 inside an ordinary app. Each **virtual phone** boots its own init, system
 server, launcher and apps, with its own storage, settings and installed
 apps, and you use it full screen like a second phone. Old games and apps
