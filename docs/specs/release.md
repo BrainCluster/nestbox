@@ -2,7 +2,7 @@
 
 Status: card R8, done 2026-11-28. The first release, 0.1.0, was made with
 the pipeline below and published at
-`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.7.1 (2026-12-30) carries new builds of the Android 9, 11, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4, 5.1 and 7.1 builds as 0.7.0. 0.7.0 (2026-12-29) carries new builds of all seven ROMs, made on 2026-12-28 and 2026-12-29 from its tag's `guest/`. 0.6.5 (2026-12-28) carries the same seven ROM builds as 0.6.4; `guest/` at its tag has two sound patches (`frameworks_av`, `frameworks_wilhelm`) that they do not have yet. 0.6.4 (2026-12-27) carries the same seven ROM builds as 0.6.3 (`guest/` did not change). 0.6.3 (2026-12-26) carries new builds of the Android 5.1, 7.1, 9, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4 and 11 builds as 0.6.2. 0.6.2 (2026-12-26) carries the same seven ROM builds as 0.6.1 (`guest/` did not change). 0.6.1 (2026-12-26) carries the same seven ROM builds as 0.6.0 (`guest/` did not change). 0.6.0 (2026-12-25) carries new builds of the Android 4.4, 5.1 and 7.1 ROMs from its tag's `guest/`, and the same 9, 11, 12 and 13 builds as 0.5.0. 0.5.0 (2026-12-22) carries the same seven ROM builds as 0.4.2 (`guest/` did not change). 0.4.2 (2026-12-20) carries the same seven ROM builds as 0.4.1 (`guest/` did not change). 0.4.1 (2026-12-19) carries the same seven ROM builds as 0.4.0 (`guest/` did not change). 0.4.0 (2026-12-17) carries the same seven ROM builds as 0.3.0 (`guest/` did not change). 0.3.0 (2026-12-15) carries a rebuilt Android 4.4 ROM (`gralloc44.py`, built from `guest/` as at its tag) and the same other six ROM builds as 0.2.3. 0.2.2 (2026-12-11) adds Nestbox's Android 11, 12 and 13 ROMs, built from its tag's `guest/` (rom-build.md section 11), and carries the same four older ROM builds as 0.2.0 (their sources are unchanged in effect: `guest/`'s changes apply to Android 10 and later). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
+`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.7.2 (2027-01-01) carries new builds of the Android 9, 12 and 13 ROMs, made on 2026-12-31 from `guest/` at b17097e or just before it, and the same 4.4, 5.1, 7.1 and 11 builds as 0.7.1; `guest/` at its tag has two patches (`pendingsurface.py`, `satellites.py`) that no ROM has yet: `nb-run` makes the same changes at boot. 0.7.1 (2026-12-30) carries new builds of the Android 9, 11, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4, 5.1 and 7.1 builds as 0.7.0. 0.7.0 (2026-12-29) carries new builds of all seven ROMs, made on 2026-12-28 and 2026-12-29 from its tag's `guest/`. 0.6.5 (2026-12-28) carries the same seven ROM builds as 0.6.4; `guest/` at its tag has two sound patches (`frameworks_av`, `frameworks_wilhelm`) that they do not have yet. 0.6.4 (2026-12-27) carries the same seven ROM builds as 0.6.3 (`guest/` did not change). 0.6.3 (2026-12-26) carries new builds of the Android 5.1, 7.1, 9, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4 and 11 builds as 0.6.2. 0.6.2 (2026-12-26) carries the same seven ROM builds as 0.6.1 (`guest/` did not change). 0.6.1 (2026-12-26) carries the same seven ROM builds as 0.6.0 (`guest/` did not change). 0.6.0 (2026-12-25) carries new builds of the Android 4.4, 5.1 and 7.1 ROMs from its tag's `guest/`, and the same 9, 11, 12 and 13 builds as 0.5.0. 0.5.0 (2026-12-22) carries the same seven ROM builds as 0.4.2 (`guest/` did not change). 0.4.2 (2026-12-20) carries the same seven ROM builds as 0.4.1 (`guest/` did not change). 0.4.1 (2026-12-19) carries the same seven ROM builds as 0.4.0 (`guest/` did not change). 0.4.0 (2026-12-17) carries the same seven ROM builds as 0.3.0 (`guest/` did not change). 0.3.0 (2026-12-15) carries a rebuilt Android 4.4 ROM (`gralloc44.py`, built from `guest/` as at its tag) and the same other six ROM builds as 0.2.3. 0.2.2 (2026-12-11) adds Nestbox's Android 11, 12 and 13 ROMs, built from its tag's `guest/` (rom-build.md section 11), and carries the same four older ROM builds as 0.2.0 (their sources are unchanged in effect: `guest/`'s changes apply to Android 10 and later). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
 tag's `guest/` on one pod (`build/pod-all.sh`, 1 h 40 min). Code: `tools/nb.py release`,
 `.github/workflows/release.yml`, `app/.../Updates.kt`,
 `runtime/nb-supervisor/src/rompkg.rs` (ROM updates).
@@ -67,7 +67,8 @@ carries a second build signed with AOSP's public test platform key,
 `guest-net/aosp-platform-test.p12` (password `android`), converted from
 AOSP's `build/target/product/security/platform.pk8` and `.x509.pem`:
 registering a network needs a signature permission there (network.md
-section 6). That key is AOSP's published test key, not a secret.
+section 6). That key is AOSP's published test key, not a secret. NestboxLocation
+(`guest-location/`, gps.md section 5) is signed with it too.
 
 ## 4. Making a release
 
@@ -192,9 +193,10 @@ the published APK and ship ours. Things its reviewers will ask about:
 - the APK carries native executables named `lib*.so`, which Android runs
   from `nativeLibraryDir` (they are built from `runtime/` in the same
   build);
-- `assets/guest/NestboxNet.apk`, `assets/guest/NestboxNet-platform.apk`
-  and `assets/guest/NestboxDisplay.apk` are built from `guest-net/` and
-  `guest-display/` in the same build (signed with the published keys
+- `assets/guest/NestboxNet.apk`, `assets/guest/NestboxNet-platform.apk`,
+  `assets/guest/NestboxDisplay.apk` and `assets/guest/NestboxLocation.apk`
+  are built from `guest-net/`, `guest-display/` and `guest-location/` in the
+  same build (signed with the published keys
   below);
 - `guest-net/nestboxnet-public.p12` and `guest-net/aosp-platform-test.p12`
   are binary files, keys published on purpose (section 3);
