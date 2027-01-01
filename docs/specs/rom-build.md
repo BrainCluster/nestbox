@@ -612,3 +612,23 @@ since the broadcast it sends at the end waited for all those before it, and
 ROM's radio daemon reads `rild.libpath`, the ROM sets
 `vendor.rild.libpath`, and without a library it registered no `IRadio`.
 `nb-run` sets both (`write_vendor_build_prop`).
+
+## 12. Android 14: `nbox14_arm64`
+
+Not built yet (2027-01-01). Prepared and checked against the source files of
+`android-security-14.0.0_r32`, the newest tag of the line Google's tested
+image comes from (`UE1A`); the quarterly releases of 14 (tags from
+`android-14.0.0_r29` on) have another build system and another emulator device.
+
+As section 11, except:
+
+| | |
+|---|---|
+| Device | the 64-bit phone in `device/generic/goldfish` (`sdk_phone64_arm64`); the 32-bit side is gone |
+| APEX | Android 14 makes `.apex` files only, and its apexd wants to find them (syscalls.md section 22). `mkrootfs.py` unpacks each to `/apex/<name>` with the build's own `debugfs_static`, and `slimapex.py` leaves in the file only what apexd reads: 310 MiB of files become 5 for Google's image |
+| `fastpath.py` | libc's `renameat` is `renameat2` |
+| `hwcvsync.py`, `keeplistening.py`, `satellites.py` | the same changes in their new places (`hwc3`, `VsyncSchedule`, `GnssHwListener.cpp`) |
+| `oldapps.py` | new: the package manager takes apps made for versions before 6.0, whoever installs them |
+
+The renderControl encoder of the new build needs an entry in nb-run's
+`PATCHES`, as every build of it.

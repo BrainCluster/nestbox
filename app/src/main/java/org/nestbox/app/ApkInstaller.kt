@@ -84,7 +84,6 @@ object ApkInstaller {
             val app = ApkCheck.App(
                 label = label,
                 minSdk = ai?.minSdkVersion ?: 0,
-                targetSdk = ai?.targetSdkVersion ?: 0,
                 nativeAbis = zip.nativeAbis,
                 v1Signed = zip.v1Signed,
             )
@@ -96,7 +95,7 @@ object ApkInstaller {
 
             // pm is a shell script; the loader starts native programs only.
             val testOnly = ai != null && (ai.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
-            val r = installSingle(context, id, name, testOnly, info.packageName)
+            val r = installSingle(context, id, name, testOnly, sys.api, info.packageName)
             return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)
             } else {
@@ -110,12 +109,12 @@ object ApkInstaller {
 
     /** `pm install` of one APK already staged at [GUEST_TMP]/[name]; retries without -f if pm rejects it. */
     private fun installSingle(
-        context: Context, id: String, name: String, testOnly: Boolean, packageName: String,
+        context: Context, id: String, name: String, testOnly: Boolean, api: Int, packageName: String,
     ): GuestShell.Result {
         fun pmInstall(internal: Boolean): GuestShell.Result {
             val r = GuestShell.run(
                 context,
-                listOf("/system/bin/sh", "/system/bin/pm", "install") + ApkCheck.pmFlags(testOnly, internal) +
+                listOf("/system/bin/sh", "/system/bin/pm", "install") + ApkCheck.pmFlags(testOnly, api, internal) +
                     "$GUEST_TMP/$name",
                 300,
                 id,
@@ -134,12 +133,12 @@ object ApkInstaller {
      * commit's (or the first failure's) output, for [ApkCheck.pmSucceeded].
      */
     private fun installSession(
-        context: Context, id: String, staged: List<Pair<File, String>>, testOnly: Boolean, packageName: String,
+        context: Context, id: String, staged: List<Pair<File, String>>, testOnly: Boolean, api: Int, packageName: String,
     ): GuestShell.Result {
         fun pm(vararg args: String, timeout: Long = 300): GuestShell.Result =
             GuestShell.run(context, listOf("/system/bin/sh", "/system/bin/pm") + args, timeout, id)
         fun create(internal: Boolean): GuestShell.Result =
-            pm("install-create", *ApkCheck.pmFlags(testOnly, internal).toTypedArray())
+            pm("install-create", *ApkCheck.pmFlags(testOnly, api, internal).toTypedArray())
         var created = create(internal = true)
         if (ApkCheck.unknownOption(created.output)) created = create(internal = false)
         Log.i(Vm.TAG, "pm install-create $packageName: exit ${created.exitCode}: ${created.output.trim()}")
@@ -212,7 +211,6 @@ object ApkInstaller {
             val app = ApkCheck.App(
                 label = label,
                 minSdk = parsed?.minSdkVersion ?: 0,
-                targetSdk = parsed?.targetSdkVersion ?: 0,
                 nativeAbis = zip.nativeAbis,
                 v1Signed = zip.v1Signed,
             )
@@ -223,9 +221,9 @@ object ApkInstaller {
             }
             val testOnly = parsed != null && (parsed.flags and ApplicationInfo.FLAG_TEST_ONLY) != 0
             val r = if (staged.size == 1) {
-                installSingle(context, id, staged[0].second, testOnly, info.packageName)
+                installSingle(context, id, staged[0].second, testOnly, sys.api, info.packageName)
             } else {
-                installSession(context, id, staged, testOnly, info.packageName)
+                installSession(context, id, staged, testOnly, sys.api, info.packageName)
             }
             return if (ApkCheck.pmSucceeded(r.output)) {
                 Outcome.Installed(label, info.packageName)

@@ -28,7 +28,11 @@ pub const SOCK_NAME: &[u8] = b"pipe";
 pub fn is_device(guest: &[u8]) -> bool {
     matches!(
         guest,
-        b"/dev/goldfish_pipe" | b"/dev/qemu_pipe" | b"/dev/android_pipe"
+        b"/dev/goldfish_pipe"
+            // Android 14's name.
+            | b"/dev/goldfish_pipe_dprctd"
+            | b"/dev/qemu_pipe"
+            | b"/dev/android_pipe"
     )
 }
 

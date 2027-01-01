@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SurfaceFlinger keeps following the composer's vsync (Android 11 to 13).
+"""SurfaceFlinger keeps following the composer's vsync (Android 11 to 14).
 
 It listens to the composer's ticks until it has six of them, works out the
 rate, and stops; only present fences would tell it later that it drifts, and
@@ -13,6 +13,9 @@ rate, several times a second.
 With this it does not stop while apps ask for frames (each request sets
 mLastResyncTime), and stops 750 ms after the last one; that is also when the
 next request makes it listen again.
+
+In Android 14 what listens is a class of its own, one for each display
+(VsyncSchedule); the scheduler, which knows the last request, tells it.
 
 Usage: keeplistening.py <frameworks/native>
 """
@@ -33,10 +36,62 @@ NEW = """            // Nestbox: keep listening while apps ask for frames.
     if (needsHwVsync) {
 """
 
+# Android 14: file, and its replacements.
+NEW14 = {
+    "VsyncSchedule.h": [(
+        """    bool addResyncSample(ISchedulerCallback&, TimePoint timestamp,
+                         ftl::Optional<Period> hwcVsyncPeriod);
+""", """    // Nestbox: with `keep` they stay enabled.
+    bool addResyncSample(ISchedulerCallback&, TimePoint timestamp,
+                         ftl::Optional<Period> hwcVsyncPeriod, bool keep = false);
+""")],
+    "VsyncSchedule.cpp": [(
+        """                                    ftl::Optional<Period> hwcVsyncPeriod) {
+    bool needsHwVsync = false;
+""", """                                    ftl::Optional<Period> hwcVsyncPeriod, bool keep) {
+    bool needsHwVsync = false;
+"""), (
+        """                                                            &periodFlushed);
+        }
+    }
+    if (needsHwVsync) {
+""", """                                                            &periodFlushed);
+            needsHwVsync |= keep;
+        }
+    }
+    if (needsHwVsync) {
+""")],
+    "Scheduler.cpp": [(
+        """    return schedule->addResyncSample(mSchedulerCallback, TimePoint::fromNs(timestamp),
+                                     hwcVsyncPeriod);
+""", """    // Nestbox: keep listening while apps ask for frames.
+    const bool keep = systemTime() - mLastResyncTime.load() < ms2ns(750);
+    return schedule->addResyncSample(mSchedulerCallback, TimePoint::fromNs(timestamp),
+                                     hwcVsyncPeriod, keep);
+""")],
+}
+
+
+def android14(folder):
+    done = {}
+    for name, changes in NEW14.items():
+        s = (folder / name).read_bytes().decode("utf-8")
+        for old, new in changes:
+            if s.count(old) != 1:
+                sys.exit(f"keeplistening.py: {folder / name} is not as expected")
+            s = s.replace(old, new)
+        done[name] = s
+    for name, s in done.items():
+        (folder / name).write_bytes(s.encode("utf-8"))
+        print("keeplistening.py: patched", folder / name)
+
 
 def main():
     path = Path(sys.argv[1]) / "services/surfaceflinger/Scheduler/Scheduler.cpp"
     s = path.read_bytes().decode("utf-8")
+    if "schedule->addResyncSample(" in s:
+        android14(path.parent)
+        return
     at = s.find(START)
     end = s.find("\n}\n", at)
     body = s[at:end]

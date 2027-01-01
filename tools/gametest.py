@@ -47,7 +47,12 @@ shot() {
   while [ -e want -a $i -lt 24 ]; do service call SurfaceFlinger 1004 > /dev/null; sleep 0.25; i=$((i+1)); done
   rm -f want
 }
-flips() { dumpsys SurfaceFlinger | grep -m 1 flips; }
+# Android 14's dump no longer has the count, but its statistics have.
+flips() {
+  f=$(dumpsys SurfaceFlinger | grep -m 1 flips=)
+  [ -n "$f" ] || f=$(dumpsys SurfaceFlinger --timestats -dump 2> /dev/null | grep -m 1 totalFrames | sed 's/.* = /flips=/')
+  echo "$f"
+}
 focus() { dumpsys activity activities | grep -m 1 -E 'mFocusedActivity|mResumedActivity|topResumedActivity'; }
 servers() { ps | grep -E ' (system_server|/system/bin/surfaceflinger|/system/bin/mediaserver|zygote)$'; }
 # An earlier app's "has stopped" would stay on top of this one.
@@ -55,6 +60,7 @@ i=0
 while [ $i -lt 8 ] && dumpsys window windows | grep mCurrentFocus | grep -q -E 'Application Error|Not Responding'; do
   input keyevent 66; i=$((i+1))
 done
+dumpsys SurfaceFlinger --timestats -enable > /dev/null 2>&1
 input keyevent 3; sleep 1
 mark "servers-before: $(servers | while read u p r; do echo -n "$p "; done)"
 mark "start"
@@ -420,6 +426,8 @@ def install(app: dict, apk: Path, api: int) -> str:
     """Installs an APK, or a folder of an app's split APKs. Android's answer."""
     # Granted at once, so that no question covers the app.
     opts = "-r -d" + (" -g" if api >= 23 else "")
+    if api >= 34:
+        opts += " --bypass-low-target-sdk-block"
     if not apk.is_dir():
         nb.push_guest_file(nb.pkg_name(None), apk, GAME_APK)
         ans = nb.guest_sh(f"chmod 644 {GAME_APK}; sh /system/bin/pm install {opts} -f {GAME_APK} 2>&1; "
@@ -514,7 +522,9 @@ def run_app(app: dict, apk: Path, out: Path, api: int, dog: Watchdog) -> dict:
         time.sleep(1)
         left = guest_processes() - procs0
         # The app's, and programs. Other apps' processes come and go on their own.
-        mine = [p for p in left if pkg in p or p.startswith("/") and "app_process" not in p]
+        # Android 14 starts its artd when an app is installed and leaves it running.
+        mine = [p for p in left if pkg in p or p.startswith("/") and "app_process" not in p
+                and not p.endswith("/artd")]
         # After a restart of the system its services are new, not left behind.
         if mine and not any(f[0] == "system restarted" for f in res["found"]):
             res["found"].append(("processes left behind", ", ".join(mine)[:200]))

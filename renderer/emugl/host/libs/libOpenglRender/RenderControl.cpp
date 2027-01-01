@@ -646,6 +646,22 @@ static int rcGetFBDisplayConfigsParam(int configId, EGLint param) {
 }
 static int rcGetFBDisplayActiveConfig() { return 0; }
 
+// Android 14. The name of the guest's program, which nothing here needs, and
+// the extensions of the renderer itself, which rcGetGLString gives along with
+// the context's.
+static void rcSetProcessMetadata(void*, void*, uint32_t) {}
+static int rcGetHostExtensionsString(uint32_t bufferSize, void* buffer)
+{
+    char text[512];
+    const int len = snprintf(text, sizeof(text), "%s %s%s%s",
+                             ChecksumCalculatorThreadInfo::getMaxVersionString(), kYuvCache,
+                             nb_no_host_errors() ? kNoHostError : "",
+                             nb_gles3() ? kGles3 : "") + 1;
+    if (!buffer || (uint32_t)len > bufferSize) return -len;
+    memcpy(buffer, text, len);
+    return len;
+}
+
 void initRenderControlContext(renderControl_decoder_context_t *dec)
 {
     dec->rcGetRendererVersion = rcGetRendererVersion;
@@ -716,4 +732,6 @@ void initRenderControlContext(renderControl_decoder_context_t *dec)
     dec->rcGetFBDisplayConfigsCount = rcGetFBDisplayConfigsCount;
     dec->rcGetFBDisplayConfigsParam = rcGetFBDisplayConfigsParam;
     dec->rcGetFBDisplayActiveConfig = rcGetFBDisplayActiveConfig;
+    dec->rcSetProcessMetadata = rcSetProcessMetadata;
+    dec->rcGetHostExtensionsString = rcGetHostExtensionsString;
 }

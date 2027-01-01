@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The emulator composers' vsync from the phone's display (Android 9 to 13).
+"""The emulator composers' vsync from the phone's display (Android 9 to 14).
 
 From Android 9 the ticks SurfaceFlinger follows come from a thread of the
 emulator's hardware composer: at 1/60 s after the last one (Android 9: after
@@ -64,8 +64,8 @@ PHASED = [("""        if (lastTimeNs < 0) {
     }
 """), "        phasedWaitNs = nbNextTick(currentNs, lastTimeNs < 0 ? currentNs : lastTimeNs, kOneRefreshNs);\n"]
 
-# File name: where the helper goes (before this line), and the replacements,
-# each (the texts it may be, the new one).
+# File name: where the helper goes (before this line, or the one of these the
+# file has), and the replacements, each (the texts it may be, the new one).
 FILES = {
     # Android 9
     "hwcomposer.cpp": ("static void* hwc_vsync_thread(void* data) {\n", [
@@ -102,11 +102,16 @@ FILES = {
     ]),
     "EmuHWC2.cpp": ("using namespace HWC2;\n", [PHASED]),
     "Display.cpp": ("namespace android {\n", [PHASED]),
-    # Android 13
-    "VsyncThread.cpp": ("namespace android {\n", [
-        (("    auto nextVsync = GetNextVsyncInPhase(vsyncPeriod, mPreviousVsync, now);\n",),
+    # Android 13, and 14 (in composer3's own namespace)
+    "VsyncThread.cpp": (("namespace android {\n",
+                         "namespace aidl::android::hardware::graphics::composer3::impl {\n"), [
+        (("    auto nextVsync = GetNextVsyncInPhase(vsyncPeriod, mPreviousVsync, now);\n",
+          "    TimePoint nextVsync = GetNextVsyncInPhase(vsyncPeriod, mPreviousVsync, now);\n"),
+         "    const auto nbNanos = [](auto t) {\n"
+         "        return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();\n"
+         "    };\n"
          "    auto nextVsync = asTimePoint(\n"
-         "        nbNextTick(asNanos(now), asNanos(mPreviousVsync), vsyncPeriod.count()));\n"),
+         "        nbNextTick(nbNanos(now), nbNanos(mPreviousVsync), vsyncPeriod.count()));\n"),
     ]),
 }
 
@@ -115,6 +120,8 @@ def main():
     path = Path(sys.argv[1])
     before, changes = FILES[path.name]
     s = path.read_bytes().decode("utf-8")
+    if not isinstance(before, str):
+        before = next((b for b in before if b in s), before[0])
     ok = s.count(before) == 1 and s.count("\n#include ") > 0
     for olds, new in changes:
         found = [old for old in olds if old in s]

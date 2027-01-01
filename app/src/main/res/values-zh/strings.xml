@@ -478,7 +478,6 @@
     <string name="apk_only_32bit">%1$s 仅包含 32 位代码，而这台虚拟机（%2$s）只能运行 64 位应用。</string>
     <string name="apk_wrong_abi">%1$s 的代码仅适用于 %2$s，这台虚拟机（%3$s）无法运行。</string>
     <string name="apk_v2_only">%1$s 仅使用较新的 APK 签名方案签名，Android 7.0 之前无法验证。这台虚拟机运行的是 %2$s。</string>
-    <string name="apk_old_target">%1$s 针对 %2$s 构建，对于 %3$s 来说太旧；后者只安装针对 %4$s 或更高版本构建的应用。</string>
     <string name="apk_hint_phone">你的虚拟机 %1$s 可以运行它。</string>
     <string name="apk_hint_phones">你的虚拟机 %1$s 可以运行它。</string>
     <string name="apk_hint_make_phone">用 %1$s 创建一台虚拟机即可运行它。</string>

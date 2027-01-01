@@ -44,8 +44,7 @@ Every failure is logged as `install failed: <reason>`.
 `ApkCheck.problem` compares the APK with the running virtual phone's
 system. The system's facts come from its `build.prop`
 (`ro.build.version.sdk`, `ro.product.cpu.abilist`, or under
-`ro.system.` from Android 12, else `abi`/`abi2`;
-`ro.build.version.min_supported_target_sdk`), falling back to the
+`ro.system.` from Android 12, else `abi`/`abi2`), falling back to the
 container's `rom.json`. The first problem found is the answer:
 
 | Problem | Seen from |
@@ -53,7 +52,11 @@ container's `rom.json`. The first problem found is the answer:
 | Needs a newer Android | `minSdkVersion` > the system's API |
 | No code for this system's processor: 32-bit only on Android 11 to 13 (64-bit only), 64-bit only on 4.4, x86 only anywhere | `lib/<abi>/*.so` in the APK against the system's ABI list (`armeabi` added where `armeabi-v7a` runs) |
 | Signed with v2 or later only, which Android before 7.0 cannot check | no `META-INF/*.RSA`/`.DSA`/`.EC` and a system below API 24 |
-| Made for too old an Android | `targetSdkVersion` below `min_supported_target_sdk`, from API 34 only (Android 13 sets 23 but only warns) |
+
+Android 14 refuses apps made for versions before 6.0
+(`INSTALL_FAILED_DEPRECATED_SDK_VERSION`). They run, so its `pm` gets
+`--bypass-low-target-sdk-block`. The package installer inside the guest
+still refuses them; that needs a change in the ROM.
 
 Files the phone's parser refuses are told apart (`ApkCheck.notAnApp`): not
 a zip; an app bundle (`.apks`, `.xapk`, `.apkm`: APK files inside, no

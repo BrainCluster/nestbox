@@ -94,6 +94,73 @@ mod android {
         Ok(())
     }
 
+    /// Gives a file the SELinux label the guest sees (the shim's `xattr`).
+    fn set_label(p: &Path, label: &str) -> Res<()> {
+        let value = cpath(Path::new(label));
+        // SAFETY: valid path, name and value buffers.
+        let r = unsafe {
+            libc::lsetxattr(
+                cpath(p).as_ptr(),
+                c"user.nb.security.selinux".as_ptr(),
+                value.as_ptr().cast(),
+                value.as_bytes_with_nul().len(),
+                0,
+            )
+        };
+        if r != 0 {
+            let e = io::Error::last_os_error();
+            return Err(format!("label {}: {e}", p.display()));
+        }
+        Ok(())
+    }
+
+    /// Android 14's system_server looks at what bpfloader pinned for 464XLAT
+    /// (owners, modes and labels), and at the program that uses it, and
+    /// aborts when anything differs. `pins` holds the maps (bpfmaps.rs),
+    /// which the guest sees as /sys/fs/bpf; the programs are empty files.
+    fn label_bpf(dir: &Path, pins: &Path) -> Res<()> {
+        const SYSTEM: u32 = 1000;
+        let shared = pins.join("net_shared");
+        ctx(fs::create_dir_all(&shared), "create", &shared)?;
+        for prog in [
+            "egress4_clat_rawip",
+            "ingress6_clat_rawip",
+            "ingress6_clat_ether",
+        ] {
+            let p = shared.join(format!("prog_clatd_schedcls_{prog}"));
+            ctx(fs::write(&p, b""), "write", &p)?;
+        }
+        for (d, label) in [
+            (pins, "u:object_r:fs_bpf:s0"),
+            (&shared, "u:object_r:fs_bpf_net_shared:s0"),
+        ] {
+            let all = Meta {
+                mode: 0o1777,
+                ..Meta::default()
+            };
+            set_meta(d, &all)?;
+            set_label(d, label)?;
+            for e in ctx(fs::read_dir(d), "read", d)?.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                let prog = e.file_name().to_string_lossy().starts_with("prog_");
+                let m = Meta {
+                    mode: if prog { 0o440 } else { 0o660 },
+                    gid: SYSTEM,
+                    ..Meta::default()
+                };
+                set_meta(&e.path(), &m)?;
+                set_label(&e.path(), label)?;
+            }
+        }
+        let clatd = dir.join("root/apex/com.android.tethering/bin/for-system/clatd");
+        if clatd.exists() {
+            set_label(&clatd, "u:object_r:clatd_exec:s0")?;
+        }
+        Ok(())
+    }
+
     /// Guest paths that are served by the host (SP3 section 4).
     const HOST_BINDINGS: &[&str] = &[
         "/proc",
@@ -1068,6 +1135,40 @@ mod android {
                 },
             ],
         },
+        // Android 14, the emulator's image.
+        Patch {
+            guest: ENCODER64,
+            name: "lib_renderControl_enc.so",
+            edits: &[
+                Edit {
+                    offset: 0x13174,
+                    old: &[0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x02, 0xa9],
+                    new: &ZERO64,
+                },
+                Edit {
+                    offset: 0x14a6c,
+                    old: &[
+                        0xff, 0xc3, 0x02, 0xd1, 0xfd, 0x7b, 0x05, 0xa9, 0xfc, 0x6f, 0x06, 0xa9,
+                        0xfa, 0x67, 0x07, 0xa9, 0xf8, 0x5f, 0x08, 0xa9, 0xf6, 0x57, 0x09, 0xa9,
+                        0xf4, 0x4f, 0x0a, 0xa9,
+                    ],
+                    new: &[
+                        0xe2, 0x03, 0x06, 0x2a, // mov w2, w6: x = format
+                        0xe3, 0x03, 0x07, 0x2a, // mov w3, w7: y = type
+                        0xe4, 0x0b, 0x40, 0xb9, // ldr w4, [sp, #8]: width = pixels_size
+                        0x25, 0x00, 0x80, 0x52, // mov w5, #1: height
+                        0x26, 0x21, 0x83, 0x52, // mov w6, #0x1909: format = GL_LUMINANCE
+                        0x27, 0x80, 0x82, 0x52, // mov w7, #0x1401: type = GL_UNSIGNED_BYTE
+                        0xf0, 0xfa, 0xff, 0x17, // b rcUpdateColorBuffer's encoder
+                    ],
+                },
+                Edit {
+                    offset: 0x1683c,
+                    old: &[0xff, 0x43, 0x02, 0xd1, 0xfd, 0x7b, 0x03, 0xa9],
+                    new: &RET64,
+                },
+            ],
+        },
         // Android 11, Nestbox's ROM, 32-bit (Thumb): the codecs use it. The
         // same, but only x and y are in registers.
         Patch {
@@ -1422,9 +1523,10 @@ mod android {
         let goldfish = prof.bits & PROFILE_GOLDFISH != 0;
         // An image without the OMX codecs it lists (vintf.rs): Codec2 has
         // them all, which the ROM's boot properties turn off, and an
-        // encoder's input surface is made in its own process (-1).
+        // encoder's input surface is made in its own process (-1). Android
+        // 14's image has none and lists none.
         let vintf_files = nb_supervisor::vintf::without_missing_omx(&dir.join("root"));
-        if !vintf_files.is_empty() {
+        if !vintf_files.is_empty() || rom.android_api >= 34 {
             for (k, v) in [
                 ("debug.stagefright.ccodec", "4"),
                 ("debug.stagefright.c2inputsurface", "-1"),
@@ -1845,6 +1947,17 @@ mod android {
             "00000000000000000000000000000001 01 80 10 80       lo\n",
         )?;
         let hw = &prof.hardware;
+        let idle_adbd = dir.join("adbd");
+        put(
+            boot,
+            &idle_adbd,
+            "#!/system/bin/sh\nwhile sleep 86400; do :; done\n",
+        )?;
+        ctx(
+            fs::set_permissions(&idle_adbd, fs::Permissions::from_mode(0o755)),
+            "chmod",
+            &idle_adbd,
+        )?;
         let mut bound: Vec<(String, PathBuf)> = vec![
             ("/sys/class/power_supply".into(), power.clone()),
             ("/sys/class/net".into(), sysnet.clone()),
@@ -1859,8 +1972,11 @@ mod android {
             ("/system/bin/adbd".into(), disabled.clone()),
             // Android 11 and later: in its APEX module, which `nb.py rootfs
             // fetch` unpacks to /apex (card E11). Missed at first: Android
-            // 11's guest adbd listened on TCP 5555 of every interface.
-            ("/apex/com.android.adbd/bin/adbd".into(), disabled.clone()),
+            // 11's guest adbd listened on TCP 5555 of every interface. It is
+            // not hidden but replaced by a program that does nothing:
+            // system_server starts adbd itself when USB debugging is turned
+            // on, and crashes if there is nothing to start.
+            ("/apex/com.android.adbd/bin/adbd".into(), idle_adbd.clone()),
         ];
         if matches!(rom.android_api, 24 | 25) {
             // Cameras and phones on a USB port, which the guest has not.
@@ -1957,7 +2073,25 @@ mod android {
             let mut name = [0u8; 16];
             name[..7].copy_from_slice(b"cgroup2");
             let mut path = [0u8; 32];
-            path[0] = b'/';
+            if rom.android_api >= 34 {
+                // Android 14's netd accepts only the usual place. It is a
+                // plain folder, new at every boot, that holds the process
+                // groups (the shim's cgroup.rs).
+                const CGROUP2: &str = "/sys/fs/cgroup";
+                path[..CGROUP2.len()].copy_from_slice(CGROUP2.as_bytes());
+                let groups = dir.join("cgroup2");
+                if boot && groups.exists() {
+                    ctx(
+                        nb_supervisor::rmtree::remove_tree(&groups),
+                        "remove",
+                        &groups,
+                    )?;
+                }
+                ctx(fs::create_dir_all(&groups), "create", &groups)?;
+                bound.push((CGROUP2.into(), groups));
+            } else {
+                path[0] = b'/';
+            }
             rc.extend_from_slice(&name);
             rc.extend_from_slice(&path);
             let rc_path = dir.join("cgroup.rc");
@@ -1978,6 +2112,12 @@ mod android {
                         Ok(_) => {}
                         Err(e) => eprintln!("nb-run: BPF map records: {e}"),
                     }
+                    if rom.android_api >= 34 {
+                        label_bpf(&dir, &maps)?;
+                    }
+                }
+                if rom.android_api >= 34 {
+                    bound.push(("/sys/fs/bpf".into(), maps));
                 }
                 // Android 12's emulator image has a real Bluetooth HAL
                 // (btlinux), which needs an HCI device an app cannot open:
@@ -2053,6 +2193,26 @@ done
                     }
                     bound.push(("/proc/net/xt_quota".into(), quota));
                 }
+                if rom.android_api >= 34 {
+                    // Android 14's bpfloader starts with a directory in
+                    // /sys/fs/bpf even without programs to load, and init
+                    // shuts the guest down when it fails. This one only says
+                    // that it is done, which netd waits for.
+                    let loader = dir.join("bpfloader");
+                    put(
+                        boot,
+                        &loader,
+                        "#!/system/bin/sh\nsetprop bpf.progs_loaded 1\n",
+                    )?;
+                    ctx(
+                        fs::set_permissions(&loader, fs::Permissions::from_mode(0o755)),
+                        "chmod",
+                        &loader,
+                    )?;
+                    bound.push(("/system/bin/bpfloader".into(), loader));
+                    // It tries every kernel module of the emulator's.
+                    bound.push(("/vendor/bin/dlkm_loader".into(), disabled.clone()));
+                }
             }
             // vold aborts FUSE connections it left behind by listing this
             // directory, and dies when it may not (an app may not); there
@@ -2075,7 +2235,35 @@ done
                 ctx(fs::create_dir_all(&d), "create", &d)?;
                 bound.push((format!("/linkerconfig/{sub}"), d));
             }
-            bound.push(("/linkerconfig".into(), lc.join("bootstrap")));
+            if prof.bits & nb_abi::PROFILE_APEXD != 0 {
+                // Android 14's apexd starts the modules in two steps, and
+                // the configuration for the first lacks the others: the
+                // shim points this link at the one init binds.
+                let current = lc.join("current");
+                if boot {
+                    let _ = fs::remove_file(&current);
+                    ctx(symlink("bootstrap", &current), "symlink", &current)?;
+                }
+                bound.push(("/linkerconfig".into(), current));
+                // Without the queue settings of a loop device apexd does not
+                // use it (nb_shim::loopdev has the devices themselves).
+                let blocks = dir.join("sys_block");
+                let queue = blocks.join("loop0/queue");
+                ctx(fs::create_dir_all(&queue), "create", &queue)?;
+                let ahead = queue.join("read_ahead_kb");
+                if !ahead.exists() {
+                    ctx(fs::write(&ahead, "128\n"), "write", &ahead)?;
+                }
+                for i in 1..128 {
+                    let l = blocks.join(format!("loop{i}"));
+                    if fs::symlink_metadata(&l).is_err() {
+                        ctx(symlink("loop0", &l), "symlink", &l)?;
+                    }
+                }
+                bound.push(("/sys/block".into(), blocks));
+            } else {
+                bound.push(("/linkerconfig".into(), lc.join("bootstrap")));
+            }
             bound.extend(patched_binaries(&dir, PATCHES)?);
         }
         if goldfish {
@@ -2277,6 +2465,20 @@ done
             let _ = fs::remove_dir_all(&p);
             let _ = fs::remove_file(&p);
         }
+        // /apex is a new tmpfs at every start of a phone: what the last
+        // one's apexd mounted there (the shim's links) goes.
+        if boot
+            && prof.bits & nb_abi::PROFILE_APEXD != 0
+            && let Ok(entries) = fs::read_dir(dir.join("root/apex"))
+        {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.contains('@') || name.ends_with("apex-info-list.xml") {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
         // So that the guest can see the nodes. Opening them is handled by
         // the shim (nb_shim::binder, nb_shim::ashmem), never by these files.
         // "input": the guest's input reader watches it for devices to appear.
@@ -2322,6 +2524,8 @@ done
             ("graphics/fb0", 29 << 8),
             ("goldfish_pipe", 10 << 8 | 62),
             ("eac", 10 << 8 | 63),
+            // apexd waits for it (Android 14).
+            ("loop-control", 10 << 8 | 237),
             ("input/event0", 13 << 8 | 64),
             // Android 4.4's logger (card E4): the shim opens them.
             ("log/main", 10 << 8 | 36),
@@ -2337,6 +2541,9 @@ done
                 continue;
             }
             if !legacy_logger && name.starts_with("log/") {
+                continue;
+            }
+            if prof.bits & nb_abi::PROFILE_APEXD == 0 && name == "loop-control" {
                 continue;
             }
             let node = devroot.join(name);

@@ -725,6 +725,16 @@ GUEST_PROFILES = {
                        "ro.apex.updatable": "false", "ro.product.first_api_level": "27",
                        "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
     },
+    # Android 14 (card E11): as Android 13, but its apexd mounts the modules
+    # itself (nb_shim::loopdev): init no longer knows flattened ones.
+    "34": {
+        "android_api": 34,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "4",
+                       "ro.product.first_api_level": "27",
+                       "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
+    },
 }
 
 
@@ -2129,6 +2139,8 @@ SYS_IMAGES = {
     "31": ("arm64-v8a-31_r03", "arm64-v8a"),
     # Android 13 (card E11).
     "33": ("arm64-v8a-33_r02", "arm64-v8a"),
+    # Android 14 (card E11): 64-bit programs only.
+    "34": ("arm64-v8a-34_r04", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 
@@ -2512,6 +2524,8 @@ def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
         logical = super_partitions(f, gpt_partitions(f)["super"][0])
         if "system" not in logical:
             die("no system partition in super")
+        # Kernel modules (Android 14, EROFS): the guest has no kernel.
+        logical = {p: e for p, e in logical.items() if not p.endswith("_dlkm")}
         for part, extents in logical.items():
             ext = out_dir / f"{part}.ext4"
             if not ext.exists():
@@ -2559,9 +2573,21 @@ def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
     # namespace is visible to libnativeloader only then (zygote aborted).
     flat = f"{DEVICE_TMP}/flat{name}"
     pay = f"{DEVICE_TMP}/apexpay{name}"
+    # Android 14 (from init's removal of flattened modules on) runs the real
+    # apexd, which mounts the files itself through the shim's loop devices
+    # (nb_shim::loopdev): they stay, a compressed one as the .apex in it,
+    # which apexd would otherwise unpack to /data. /bootstrap-apex is /apex's
+    # content before apexd's second stage; there is one /apex here.
+    keep = name.isdigit() and int(name) >= 34
+    dirs = ("system/apex", "system_ext/apex", "product/apex", "vendor/apex") if keep else ("system/apex",)
+    files = " ".join(f"{flat}/{d}/*.{ext}" for d in dirs for ext in ("apex", "capex"))
+    done = ('case $a in *.capex) cp $s ${a%.capex}.apex; chown 0:0 ${a%.capex}.apex; '
+            'chmod 644 ${a%.capex}.apex; rm -f $a;; esac; ' if keep else
+            f"rm -f $a; mkdir -p {flat}/system/apex/$n; cp $d/apex_manifest.pb {flat}/system/apex/$n/; ")
+    last = f"rm -rf {flat}/bootstrap-apex; ln -s /apex {flat}/bootstrap-apex; " if keep else ""
     flatten = (
         f"cp -a {stage}/. {flat}/; "
-        f"for a in {flat}/system/apex/*.apex {flat}/system/apex/*.capex; do "
+        f"for a in {files}; do "
         f"[ -f $a ] || continue; "
         f"rm -rf {pay}; mkdir -p {pay}/mnt; s=$a; "
         f"case $a in *.capex) unzip -q -o $a original_apex -d {pay}; s={pay}/original_apex;; esac; "
@@ -2572,9 +2598,9 @@ def unpack_super_images(z, subdir: str, out_dir: Path, name: str) -> None:
         f"mount -t ext4 -o loop,ro {pay}/apex_payload.img {pay}/mnt; "
         f"cp -a {pay}/mnt/. $d/; umount {pay}/mnt; "
         f"[ -f $d/apex_manifest.pb ] || cp {pay}/apex_manifest.pb $d/; "
-        f"rm -rf $d/lost+found; chown 0:0 $d; chmod 755 $d; rm -f $a; "
-        f"mkdir -p {flat}/system/apex/$n; cp $d/apex_manifest.pb {flat}/system/apex/$n/; "
-        f"echo apex $n; done; rm -rf {pay}; "
+        f"rm -rf $d/lost+found; chown 0:0 $d; chmod 755 $d; "
+        f"{done}"
+        f"echo apex $n; done; rm -rf {pay}; {last}"
     )
     print("unpacking on device ...")
     script = (
