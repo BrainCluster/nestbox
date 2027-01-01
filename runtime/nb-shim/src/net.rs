@@ -27,6 +27,8 @@ struct Rewritten {
     addr: SockaddrUn,
     len: usize,
     dirfd: isize,
+    /// The supervisor's netd socket ([connect_netd]).
+    netd: bool,
 }
 
 impl Rewritten {
@@ -78,6 +80,7 @@ unsafe fn rewrite_abstract(addr: *const u8, len: usize) -> Result<Rewritten, isi
         },
         len: 2 + 1 + np + name.len(),
         dirfd: -1,
+        netd: false,
     };
     out.addr.path[1..1 + np].copy_from_slice(&pre[..np]);
     out.addr.path[1 + np..1 + np + name.len()].copy_from_slice(name);
@@ -128,6 +131,7 @@ unsafe fn rewrite(addr: *const u8, len: usize) -> Result<Option<Rewritten>, isiz
         },
         len: 0,
         dirfd: -1,
+        netd: false,
     };
     if host.len() < SUN_PATH {
         out.addr.path[..host.len()].copy_from_slice(host);
@@ -186,21 +190,38 @@ const SERVED: &[&[u8]] = &[
 
 const VOLD: &[u8] = b"/dev/socket/vold";
 
+/// How long a `connect` waits for the supervisor's netd socket, which
+/// appears once the guest's own netd is ready: tries, 20 ms apart. Android's
+/// system server comes early when the phone is fast, and after a refusal it
+/// sleeps five seconds, on a thread the whole boot waits for.
+const NETD_TRIES: u32 = 250;
+
+/// `connect` to the supervisor's netd socket, waiting until it exists.
+///
+/// # Safety
+/// `a` holds the arguments of a `connect` with a valid address.
+unsafe fn connect_netd(a: &[usize; 6]) -> isize {
+    let mut tries = NETD_TRIES;
+    loop {
+        // SAFETY: forwarded.
+        let r = unsafe { raw(nr::CONNECT as usize, a) };
+        if (r != -(ENOENT as isize) && r != -(ECONNREFUSED as isize)) || tries == 0 {
+            return r;
+        }
+        tries -= 1;
+        let pause = [0isize, 20_000_000]; // struct timespec
+        // SAFETY: a valid timespec; no remainder asked for.
+        unsafe { sys!(nr::NANOSLEEP, pause.as_ptr(), 0usize) };
+    }
+}
+
 /// For a `connect` to a served socket: the supervisor's address.
 ///
 /// # Safety
 /// `addr` must be readable for `len` bytes.
 unsafe fn served(addr: *const u8, len: usize) -> Option<Rewritten> {
-    if addr.is_null() || len < 3 || len > core::mem::size_of::<SockaddrUn>() {
-        return None;
-    }
-    // SAFETY: at least 3 readable bytes, and `len` bounded above.
-    let raw = unsafe { core::slice::from_raw_parts(addr, len) };
-    if u16::from_ne_bytes([raw[0], raw[1]]) != AF_UNIX {
-        return None;
-    }
-    let path = &raw[2..];
-    let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
+    // SAFETY: as the caller promises.
+    let path = unsafe { socket_path(addr, len)? };
     // Android 5's vold too, with PROFILE_VOLD_STUB
     // (nb_supervisor::voldproto).
     let vold = st().profile & nb_abi::PROFILE_VOLD_STUB != 0 && path == VOLD;
@@ -222,6 +243,7 @@ unsafe fn served(addr: *const u8, len: usize) -> Option<Rewritten> {
         },
         len: 2 + n + 1,
         dirfd: -1,
+        netd: name == b"netd",
     };
     out.addr.path[..dir.len()].copy_from_slice(dir);
     out.addr.path[dir.len()] = b'/';
@@ -258,8 +280,15 @@ pub unsafe fn with_addr(n: u32, a: &[usize; 6], idx: usize) -> R {
             let mut b = *a;
             b[idx] = &rw.addr as *const SockaddrUn as usize;
             b[idx + 1] = rw.len;
+            let netd = n == nr::CONNECT && rw.netd;
             // SAFETY: the rewritten address outlives the call.
-            let r = unsafe { raw(n as usize, &b) };
+            let r = unsafe {
+                if netd {
+                    connect_netd(&b)
+                } else {
+                    raw(n as usize, &b)
+                }
+            };
             rw.close();
             Ok(r)
         }
@@ -522,7 +551,35 @@ pub unsafe fn bind(a: &[usize; 6]) -> R {
         unsafe { sys!(nr::CONNECT, a[0], kernel.as_ptr(), 12usize) };
         return Ok(0);
     }
+    // SAFETY: the kernel has just read the address, `a[2]` bytes long.
+    if r == 0 && unsafe { socket_path(addr, a[2]) } == Some(MDNS) {
+        // SAFETY: a system call on the guest's descriptor.
+        unsafe { sys!(nr::LISTEN, a[0], 4usize) };
+    }
     Ok(r)
+}
+
+/// netd's network discovery socket. init creates it, netd listens on it at
+/// the end of its own start; a system server that connects before that is
+/// refused and sleeps five seconds while the boot waits. So it listens from
+/// the start ([bind]), and an early client is accepted when netd is ready.
+const MDNS: &[u8] = b"/dev/socket/mdns";
+
+/// The path in a unix socket address.
+///
+/// # Safety
+/// `addr` must be null or readable for `len` bytes.
+unsafe fn socket_path<'a>(addr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if addr.is_null() || len < 3 || len > core::mem::size_of::<SockaddrUn>() {
+        return None;
+    }
+    // SAFETY: at least 3 readable bytes, and `len` bounded above.
+    let raw = unsafe { core::slice::from_raw_parts(addr, len) };
+    if u16::from_ne_bytes([raw[0], raw[1]]) != AF_UNIX {
+        return None;
+    }
+    let path = &raw[2..];
+    Some(&path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())])
 }
 
 /// True if the guest is binding (or connecting to) a netlink or packet

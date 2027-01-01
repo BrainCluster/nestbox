@@ -175,13 +175,16 @@ impl Listeners {
         // The netd stub must not answer before the guest's netd has
         // registered its binder service: system_server looks that service
         // up as soon as the command socket accepts it. The real netd opens
-        // its command socket last, so the stub waits for that.
+        // its command socket last, so the stub waits for that, and a client
+        // that comes earlier waits for the stub (the shim's `connect`).
+        // Android 5 and older have no such service: nothing to wait for.
+        let wait = !self.legacy_addrinfo;
         let (netd_path, guest_netd) = (self.netd_path, self.guest_netd);
         let _ = std::thread::Builder::new()
             .name("nb-netd-wait".into())
             .spawn(move || {
-                while !listening(&guest_netd) {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                while wait && !listening(&guest_netd) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 match listen_stream(&netd_path) {
                     Ok(fd) => spawn_acceptor(fd, "nb-netd", move |c| {

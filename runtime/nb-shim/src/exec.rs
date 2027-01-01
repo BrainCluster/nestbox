@@ -209,6 +209,85 @@ fn pwrite_off_lo(_off: usize) -> usize {
     0
 }
 
+fn firewall_tool(exe: &[u8]) -> Option<&'static [u8]> {
+    match exe {
+        b"/system/bin/iptables" => Some(b"iptables"),
+        b"/system/bin/ip6tables" => Some(b"ip6tables"),
+        _ => None,
+    }
+}
+
+/// The table an `iptables` command line wants to read or change; `None` for
+/// one that does neither (help, the version, a mistake).
+fn firewall_command(args: &[*const u8]) -> Option<&'static [u8]> {
+    const TABLES: [&[u8]; 5] = [b"filter", b"nat", b"mangle", b"raw", b"security"];
+    let arg = |i: usize| -> Option<&[u8]> {
+        let p = *args.get(i)?;
+        if !readable(p, 1) {
+            return None;
+        }
+        let mut n = 0;
+        // SAFETY: the page of each byte was found readable.
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+            if n > 255 || ((p as usize + n) & 4095 == 0 && !readable(p.wrapping_add(n), 1)) {
+                return None;
+            }
+        }
+        // SAFETY: n bytes were just read.
+        Some(unsafe { core::slice::from_raw_parts(p, n) })
+    };
+    let (mut table, mut command): (&'static [u8], bool) = (b"filter", false);
+    let mut i = 1;
+    while i < args.len() {
+        match arg(i)? {
+            b"-t" => {
+                i += 1;
+                let name = arg(i)?;
+                table = TABLES.iter().copied().find(|t| *t == name)?;
+            }
+            b"-w" if !command => return None, // not known to old versions
+            [b'-', c, rest @ ..] if b"ADIRLSFZNXPE".contains(c) && rest.is_empty() => {
+                command = true
+            }
+            [b'-', c, ..] if b"hV".contains(c) => return None,
+            b"--help" | b"--version" => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    command.then_some(table)
+}
+
+/// The phone's firewall is closed to an app, so `iptables` always ends the
+/// same way (exit code 3). Said here at once: Android 4.4's netd runs it
+/// some 270 times at every start, one after the other, which took half of a
+/// translated guest's start (arm32-translation.md section 9.11).
+fn firewall_refused(tool: &[u8], table: &[u8]) -> ! {
+    let mut line = [0u8; 256];
+    let mut n = 0;
+    for part in [
+        tool,
+        b": can't initialize ",
+        tool,
+        b" table `",
+        table,
+        b"': Permission denied\nPerhaps ",
+        tool,
+        b" or your kernel needs to be upgraded.\n",
+    ] {
+        line[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    // SAFETY: plain syscalls; the process ends as the program would.
+    unsafe {
+        sys!(nr::WRITE, 2, line.as_ptr(), n);
+        loop {
+            sys!(nr::EXIT_GROUP, 3);
+        }
+    }
+}
+
 /// # Safety
 /// `p`, `argv` and `envp` must be valid per the `execve` contract.
 pub unsafe fn execve(
@@ -296,6 +375,16 @@ pub unsafe fn execve(
                 break;
             }
             argc += 1;
+        }
+    }
+
+    if depth == 0
+        && let Some(tool) = firewall_tool(g.bytes())
+    {
+        // SAFETY: argc arguments were counted above.
+        let args = unsafe { core::slice::from_raw_parts(argv, argc) };
+        if let Some(table) = firewall_command(args) {
+            firewall_refused(tool, table);
         }
     }
 

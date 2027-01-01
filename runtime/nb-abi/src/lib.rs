@@ -122,6 +122,7 @@ pub mod errno {
     pub const ENOSYS: i32 = 38;
     pub const ELOOP: i32 = 40;
     pub const ENODATA: i32 = 61;
+    pub const ECONNREFUSED: i32 = 111;
 }
 
 // ---------------------------------------------------------------------------

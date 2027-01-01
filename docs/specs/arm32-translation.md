@@ -1158,6 +1158,54 @@ crash, a hang or a stop for low memory; the phone always had more than 1.7 GB
 free. Two of them, run twice with each kind of cache, had the same frame rate
 in one and 56 instead of 58 frames a second in the other.
 
+### 9.11 Faster starts (2027-01-01)
+
+Android 4.4 fully translated took about 23 s from "starting guest" to the
+home screen's first frame, against 2.7 s native. Most of that was waiting,
+not translating:
+
+| | home screen |
+|---|---|
+| before | 23 s |
+| `iptables` answered at once | 7.8 s, or 12.7 s when a wait below was hit |
+| no five-second waits | 7.8 s |
+| blocks found without the lock | 6.2 s |
+
+**`iptables`.** 4.4's netd runs `iptables` and `ip6tables` some 270 times at
+each start, one after the other. The phone's firewall is closed to an app,
+so each ends with exit code 3 and the same message. The shim's `execve` now
+says that itself (`exec.rs`, `firewall_refused`). Only a command on a table
+is answered this way; help, the version, `-w` and mistakes run the program.
+
+**Five-second waits.** system_server connects to netd for two services and,
+when refused, sleeps five seconds while the boot waits: see syscalls.md
+section 17.
+
+**Blocks found without the lock** (patch 0016). A jump that misses a
+thread's own dispatch table (4096 entries) took the shared cache's lock to
+look the block up: more than 2 s of processor time in the first 9 s of a
+boot. Now it looks in an index first: 262 144 entries by location, 4 MB of
+address space, written with the lock and read without. An entry's key is
+read before and after its code pointer, and no two blocks share a pointer,
+so a reader never takes a mixed entry. A reader fills its thread's table and
+then checks the index again, an invalidation clears the index and then the
+tables, each with a full barrier between: one of the two sees the other.
+
+Cold starts on 4.4, medians of five: settings 877 to 750 ms, calculator 673
+to 628, contacts 813 to 691, browser 1950 to 1436 (native: 303, 259, 319,
+364).
+
+**Set aside: translated code kept on disk.** A store of blocks per program,
+checked against the guest's memory and relocated when loaded, was correct
+(891 037 blocks translated again, none different) but gained 0.3 s of 7.9 s
+at the boot, nothing measurable once the lock was gone, and nothing for app
+starts on 4.4 or on 7.1 (hello32: 397 ms without, 449 ms with), for 130 MB a
+phone. Translating is cheap, about 12 us a block; from Android 7 the linker
+loads libraries at new addresses each time, so most stored blocks do not
+fit; and Dalvik's JIT writes new code in each process. What does help a
+32-bit app's start is the record of 9.4: hello32 on 7.1 takes 1.4 s until a
+first start has been recorded, 0.4 s after.
+
 ## 10. Code changed without cacheflush (card Y10, 2026-12-02)
 
 Old JITs (Unity's Mono before 2017) write code into writable and

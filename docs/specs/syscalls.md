@@ -626,6 +626,19 @@ the storage service answers; an app that dies while its file is loaded.
 `run` directory, where the supervisor serves it (network.md). Other calls
 on those paths are unchanged.
 
+Android's system server, when its connection to netd is refused, sleeps five
+seconds before it tries again, and the boot waits for it. Two cases
+(2027-01-01), both a matter of which side is faster:
+
+- **`netd`.** From Android 6 system_server looks up netd's binder service
+  once it is connected, so the supervisor opens its socket only when the
+  guest's own netd listens. A `connect` that finds no socket yet waits for
+  it, up to five seconds (`net.rs`, `connect_netd`). Android 5 and older have
+  no such service: the socket is there from the start.
+- **`mdns`.** Not served: netd's own. init creates the socket and netd
+  listens on it at the end of its start. The shim listens on it as soon as it
+  is bound, so an early client is accepted when netd gets there.
+
 ## 18. 32-bit guest programs (M6, card R2)
 
 The SDK's emulator image is 64-bit only; Nestbox's own ROM has the arm32

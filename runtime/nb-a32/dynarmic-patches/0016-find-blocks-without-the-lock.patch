@@ -1,0 +1,169 @@
+Finding a block of a shared code cache without its lock
+(docs/specs/arm32-translation.md 9.11): a direct-mapped index by location in
+front of the block table, for what misses a Jit's own dispatch table.
+
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 340eadbf..032bff86 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -7,6 +7,8 @@
+ #include <cstdio>
+ #include <cstring>
+ 
++#include <sys/mman.h>
++
+ #include <mcl/bit_cast.hpp>
+ 
+ #include "dynarmic/backend/arm64/a64_address_space.h"
+@@ -39,7 +41,59 @@ AddressSpace::AddressSpace(size_t code_cache_size)
+     });
+ }
+ 
+-AddressSpace::~AddressSpace() = default;
++AddressSpace::~AddressSpace() {
++    if (index) {
++        munmap(index, index_pages * index_per_page * sizeof(IndexEntry));
++    }
++}
++
++// Nestbox: a block from the index, also put into the calling Jit's table. An
++// invalidation removes it from the index first and then from every table; the
++// other way round here, so one of the two sees the other.
++CodePtr AddressSpace::Peek(u64 descriptor, FastDispatchEntry* table) {
++    IndexEntry& e = index[IndexOf(descriptor)];
++    const u64 key = ~descriptor;
++    if (e.key.load(std::memory_order_acquire) != key) {
++        return nullptr;
++    }
++    const CodePtr entry_point = e.code_ptr.load(std::memory_order_acquire);
++    FastDispatchEntry* const mine = table ? &table[FastDispatchIndex(descriptor)] : nullptr;
++    if (mine) {
++        __atomic_store_n(&mine->location_descriptor, ~u64{0}, __ATOMIC_RELAXED);
++        mine->code_ptr = entry_point;
++        __atomic_store_n(&mine->location_descriptor, descriptor, __ATOMIC_RELEASE);
++    }
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    if (e.key.load(std::memory_order_acquire) == key && e.code_ptr.load(std::memory_order_acquire) == entry_point) {
++        return entry_point;
++    }
++    if (mine) {
++        __atomic_store_n(&mine->location_descriptor, ~u64{0}, __ATOMIC_RELAXED);
++    }
++    return nullptr;
++}
++
++void AddressSpace::IndexPut(u64 descriptor, CodePtr entry_point) {
++    if (!index) {
++        return;
++    }
++    IndexEntry& e = index[IndexOf(descriptor)];
++    e.key.store(0, std::memory_order_relaxed);
++    std::atomic_thread_fence(std::memory_order_release);
++    e.code_ptr.store(entry_point, std::memory_order_release);
++    e.key.store(~descriptor, std::memory_order_release);
++}
++
++void AddressSpace::IndexRemove(u64 descriptor) {
++    if (!index) {
++        return;
++    }
++    IndexEntry& e = index[IndexOf(descriptor)];
++    if (e.key.load(std::memory_order_relaxed) == ~descriptor) {
++        e.key.store(0, std::memory_order_relaxed);
++    }
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++}
+ 
+ CodePtr AddressSpace::Get(IR::LocationDescriptor descriptor) {
+     if (const auto iter = block_entries.find(descriptor); iter != block_entries.end()) {
+@@ -109,6 +163,19 @@ void AddressSpace::Referrers::Remove(u32 offset) {
+ }
+ 
+ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor, u64 fast_dispatch_table) {
++    if (shared) {
++        if (!index) {
++            std::lock_guard g{lock};
++            if (!index) {
++                void* const p = mmap(nullptr, index_pages * index_per_page * sizeof(IndexEntry), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++                ASSERT(p != MAP_FAILED);
++                __atomic_store_n(&index, static_cast<IndexEntry*>(p), __ATOMIC_RELEASE);
++            }
++        }
++        if (const CodePtr found = Peek(descriptor.Value(), reinterpret_cast<FastDispatchEntry*>(fast_dispatch_table))) {
++            return found;
++        }
++    }
+     std::unique_lock g{lock};
+     CodePtr entry_point;
+     while (!(entry_point = Get(descriptor))) {
+@@ -140,6 +207,9 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor, u64 fast_disp
+         entry_point = Place(location, end, std::move(block_info)).entry_point;
+         break;
+     }
++    if (shared) {
++        IndexPut(descriptor.Value(), entry_point);
++    }
+     if (fast_dispatch_table) {
+         // Only the calling thread reads or fills this table; others remove
+         // entries, with the lock and one store.
+@@ -208,6 +278,7 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+         const CodePtr entry_point = iter->second;
+         block_entries.erase(iter);
+         if (shared) {
++            IndexRemove(descriptor.Value());
+             for (FastDispatchEntry* table : fast_dispatch_tables) {
+                 auto& e = table[FastDispatchIndex(descriptor.Value())];
+                 if (__atomic_load_n(&e.location_descriptor, __ATOMIC_RELAXED) == descriptor.Value()) {
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 7aebb3cb..fe97664d 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <deque>
+ #include <mutex>
+ #include <optional>
+@@ -72,10 +73,7 @@ public:
+     // Nestbox: one lock for everything but running the code. The innermost
+     // one: nothing else is locked, and no callback made, while it is held.
+     std::mutex lock;
+-    bool Retired() {
+-        std::lock_guard g{lock};
+-        return retired;
+-    }
++    bool Retired() const { return retired.load(std::memory_order_acquire); }
+     size_t CodeSize() {
+         std::lock_guard g{lock};
+         return static_cast<size_t>(code.offset());
+@@ -205,7 +203,27 @@ protected:
+     // Nestbox: several threads run this code. Then a full cache is retired
+     // instead of cleared: its Jits move to a new one.
+     bool shared = false;
+-    bool retired = false;
++    std::atomic<bool> retired{false};
++
++    // Nestbox: the blocks of a shared cache by location, read without the
++    // lock: a direct-mapped index in front of block_entries, for what misses
++    // a Jit's own table. Written with the lock. A block's entry point is
++    // never another's, so a reader that finds the same one twice has one that
++    // was not invalidated in between.
++    struct IndexEntry {
++        std::atomic<u64> key{0};  // the descriptor, inverted; 0: empty
++        std::atomic<CodePtr> code_ptr{nullptr};
++    };
++    static constexpr size_t index_pages = 1024, index_per_page = 256;
++    // 2 KiB of the guest's code share a page of the index.
++    static size_t IndexOf(u64 descriptor) {
++        const u32 pc = static_cast<u32>(descriptor);
++        return ((pc >> 11) * 0x9E37'79B1u >> 22) * index_per_page + (pc >> 3) % index_per_page;
++    }
++    IndexEntry* index = nullptr;
++    CodePtr Peek(u64 descriptor, FastDispatchEntry* table);
++    void IndexPut(u64 descriptor, CodePtr entry_point);
++    void IndexRemove(u64 descriptor);
+ 
+     ExceptionHandler exception_handler;
+     FastmemManager fastmem_manager;
