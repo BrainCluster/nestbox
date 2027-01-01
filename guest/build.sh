@@ -472,6 +472,8 @@ patches9() {
     # GL contexts destroyed while current went on living on the host.
     git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/egl/egl.cpp
     python3.8 "$HERE/patches/device_goldfish/deadcontext.py" "$AOSP/device/generic/goldfish-opengl/system/egl/egl.cpp"
+    # And window surfaces.
+    python3.8 "$HERE/patches/device_goldfish/pendingsurface.py" "$AOSP/device/generic/goldfish-opengl/system/egl/egl.cpp"
     no_bluetooth 9
     sound
 }

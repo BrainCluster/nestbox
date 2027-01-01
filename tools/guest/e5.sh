@@ -92,5 +92,7 @@ check "system_server started once" '[ "$(echo "$log" | grep -c "Entered the Andr
 check "no native crash in the log" '[ "$(echo "$log" | grep -c "Fatal signal")" = 0 ]'
 check "no Java crash in the log" '[ "$(echo "$log" | grep -c "FATAL EXCEPTION")" = 0 ]'
 
+check "USB debugging is off" '[ "$(settings get global adb_enabled)" != 1 ]'
+
 echo "1..$n"
 [ $fails -eq 0 ]

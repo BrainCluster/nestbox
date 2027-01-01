@@ -241,6 +241,11 @@ back and the picture is black.
   of GPU memory for each app start, a context that system_server destroys
   while it is current; `guest/patches/device_goldfish/deadcontext.py`. The
   log line `guests hold N contexts, ...` shows such leaks.)
+- (Fixed 2026-12-31: on Android 9 every time the screen turned off kept a
+  window of its size, about 11 MB. The guest's EGL library forgets a surface
+  that is destroyed while it is current. nb-run patches the library of the
+  ROMs so far at boot (`EGL9_PATCHES`), later ones have
+  `guest/patches/device_goldfish/pendingsurface.py`.)
 - (Fixed 2026-12-31: every app start still kept a few color buffers, and
   a guest that stopped kept all of its graphics memory. A window that a
   dying process left behind gave up a reference it never had; after the

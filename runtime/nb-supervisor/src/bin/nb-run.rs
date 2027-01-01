@@ -888,8 +888,8 @@ mod android {
         edits: &'static [Edit],
     }
 
-    /// At `offset` in the file are the bytes `old`, the start of a function,
-    /// which becomes `new` (no longer than the function).
+    /// At `offset` in the file are the bytes `old`, whose start becomes `new`
+    /// (or `new` is the longer: a function's whole body).
     struct Edit {
         offset: usize,
         old: &'static [u8],
@@ -1115,6 +1115,67 @@ mod android {
                     new: &[0x70, 0x47], // bx lr
                 },
             ],
+        },
+    ];
+
+    const EGL9_64: &str = "/vendor/lib64/egl/libEGL_emulation.so";
+    const EGL9_32: &str = "/vendor/lib/egl/libEGL_emulation.so";
+
+    /// Android 9's EGL library forgets a window surface that is destroyed
+    /// while it is current: before it destroys one that waits for that, it
+    /// asks whether the variable is a surface, not what it holds
+    /// (`s_destroyPendingSurfaceAndSetNull`). Turning the screen off does this
+    /// once, and each time kept a window of the screen's size, about 11 MB of
+    /// GPU memory. The argument is loaded from the variable here. ROMs built
+    /// later have it in the source (`guest/patches/device_goldfish/
+    /// pendingsurface.py`).
+    const EGL9_PATCHES: &[Patch] = &[
+        Patch {
+            guest: EGL9_64,
+            name: "libEGL_emulation64.so",
+            edits: &[
+                // The bl after each keeps other builds out.
+                Edit {
+                    offset: 0x10894, // eglReleaseThread
+                    old: &[0xe1, 0x03, 0x17, 0xaa, 0x9c, 0xea, 0xff, 0x97],
+                    new: &[0xe1, 0x02, 0x40, 0xf9], // ldr x1, [x23]
+                },
+                Edit {
+                    offset: 0x108d4,
+                    old: &[0xe1, 0x03, 0x16, 0xaa, 0x8c, 0xea, 0xff, 0x97],
+                    new: &[0xc1, 0x02, 0x40, 0xf9], // ldr x1, [x22]
+                },
+                Edit {
+                    offset: 0x11ff4, // eglMakeCurrent
+                    old: &[0xe1, 0x03, 0x1c, 0xaa, 0xc4, 0xe4, 0xff, 0x97],
+                    new: &[0x81, 0x03, 0x40, 0xf9], // ldr x1, [x28]
+                },
+                Edit {
+                    offset: 0x12038,
+                    old: &[0xe1, 0x03, 0x1b, 0xaa, 0xb3, 0xe4, 0xff, 0x97],
+                    new: &[0x61, 0x03, 0x40, 0xf9], // ldr x1, [x27]
+                },
+            ],
+        },
+        // The ROM of 2026-12-31.
+        Patch {
+            guest: EGL9_32,
+            name: "libEGL_emulation32.so",
+            edits: &[Edit {
+                offset: 0x12d36,
+                old: &[0x21, 0x46, 0x78, 0x44, 0x0b, 0xf0, 0xcf, 0xf9],
+                new: &[0x21, 0x68], // ldr r1, [r4]
+            }],
+        },
+        // Those before.
+        Patch {
+            guest: EGL9_32,
+            name: "libEGL_emulation32.so",
+            edits: &[Edit {
+                offset: 0x12d2e,
+                old: &[0x21, 0x46, 0x78, 0x44, 0x0b, 0xf0, 0xcf, 0xf9],
+                new: &[0x21, 0x68], // ldr r1, [r4]
+            }],
         },
     ];
 
@@ -1784,6 +1845,24 @@ mod android {
             }
             bound.push(("/proc/net/xt_qtaguid".into(), counters));
         }
+        // USB debugging is off. The images are test builds, whose init turns
+        // it on whatever the properties say, and some apps do not run with
+        // it; there is no adbd to use it (above), which Android 12's
+        // system_server looked for every second. Before the Android services
+        // read the property, and after init has read /data's.
+        for rc in ["/init.usb.rc", "/system/etc/init/hw/init.usb.rc"] {
+            if let Ok(mut text) = fs::read(dir.join("root").join(&rc[1..])) {
+                text.extend_from_slice(
+                    b"\n# Nestbox\non early-boot\n    setprop persist.sys.usb.config none\n",
+                );
+                let copy = dir.join("init.usb.rc");
+                put(boot, &copy, text)?;
+                bound.push((rc.into(), copy));
+            }
+        }
+        if rom.android_api == 28 && goldfish {
+            bound.extend(patched_binaries(&dir, EGL9_PATCHES)?);
+        }
         if rom.android_api >= 21 {
             // The Camera app crashes without a camera, whoever opens it. An
             // app that asks for a photo gets NestboxDisplay's answer.
@@ -1815,6 +1894,31 @@ mod android {
             let no_bpf = dir.join("no-bpf");
             ctx(fs::create_dir_all(&no_bpf), "create", &no_bpf)?;
             bound.push(("/system/etc/bpf".into(), no_bpf.clone()));
+            // netd attaches its programs (the shim's stand-in, ebpf.rs)
+            // to the cgroup v2 root, which it looks up in init's
+            // cgroup.rc, and exits when it is not there. Init writes
+            // none: no cgroup can be mounted here. This one names the
+            // guest's / as that root, not mounted (flags 0, so nothing
+            // takes it as usable). Process groups stay where they were
+            // without it: an empty root gave /uid_<uid>/pid_<pid> too.
+            // Android 11 has no such program, but each process that starts
+            // logged some 40 errors without the file.
+            // Layout (libprocessgroup cgrouprc_format): file version 1 and a
+            // count, then per controller version, flags, name[16] and
+            // path[32].
+            let mut rc = Vec::with_capacity(64);
+            for v in [1u32, 1, 2, 0] {
+                rc.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut name = [0u8; 16];
+            name[..7].copy_from_slice(b"cgroup2");
+            let mut path = [0u8; 32];
+            path[0] = b'/';
+            rc.extend_from_slice(&name);
+            rc.extend_from_slice(&path);
+            let rc_path = dir.join("cgroup.rc");
+            put(boot, &rc_path, rc)?;
+            bound.push(("/dev/cgroup_info/cgroup.rc".into(), rc_path));
             if rom.android_api >= 31 {
                 // Android 12's bpfloader also loads the tethering module's
                 // programs and no longer checks for BPF support first.
@@ -1831,29 +1935,6 @@ mod android {
                         Err(e) => eprintln!("nb-run: BPF map records: {e}"),
                     }
                 }
-                // netd attaches its programs (the shim's stand-in, ebpf.rs)
-                // to the cgroup v2 root, which it looks up in init's
-                // cgroup.rc, and exits when it is not there. Init writes
-                // none: no cgroup can be mounted here. This one names the
-                // guest's / as that root, not mounted (flags 0, so nothing
-                // takes it as usable). Process groups stay where they were
-                // without it: an empty root gave /uid_<uid>/pid_<pid> too.
-                // Layout of Android 12 (libprocessgroup cgrouprc_format):
-                // file version 1 and a count, then per controller version,
-                // flags, name[16] and path[32].
-                let mut rc = Vec::with_capacity(64);
-                for v in [1u32, 1, 2, 0] {
-                    rc.extend_from_slice(&v.to_le_bytes());
-                }
-                let mut name = [0u8; 16];
-                name[..7].copy_from_slice(b"cgroup2");
-                let mut path = [0u8; 32];
-                path[0] = b'/';
-                rc.extend_from_slice(&name);
-                rc.extend_from_slice(&path);
-                let rc_path = dir.join("cgroup.rc");
-                put(boot, &rc_path, rc)?;
-                bound.push(("/dev/cgroup_info/cgroup.rc".into(), rc_path));
                 // Android 12's emulator image has a real Bluetooth HAL
                 // (btlinux), which needs an HCI device an app cannot open:
                 // it aborted, and the Bluetooth app with it, in a loop. The

@@ -115,6 +115,9 @@ check "its keys use the generic layout" 'logcat -d | grep -q "nestbox-input.*Gen
 check "surfaceflinger reports the mode" 'dumpsys SurfaceFlinger | grep -q "${dw}x${dh}"'
 check "the framebuffer device is shared" '[ -c /dev/graphics/fb0 ]'
 
+# Some apps do not run with it.
+check "USB debugging is off" '[ "$(settings get global adb_enabled)" != 1 ]'
+
 # No camera: an app that asks for a photo hears that it was cancelled
 # (NestboxDisplay's NoCameraActivity), where the Camera app crashed.
 if [ "$(getprop ro.build.version.sdk)" -ge 21 ]; then

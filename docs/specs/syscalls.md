@@ -323,6 +323,7 @@ Files the launcher writes and binds over guest paths:
 | `/proc/mounts`, `/proc/self/mounts` | static table (root, dev, devpts, proc, sysfs, system, cache, data; from Android 11 also `/mnt/pass_through/0/emulated`, where installd looks for the shared storage in which it deletes the files of an uninstalled app: they stayed, before 2026-12-31). Without it `vold` reads the host's mounts and tries to unmount them |
 | `/proc/filesystems` | static list |
 | `/sbin/adbd` | bound to a non-existent path so the service cannot start. The emulator image's adbd listens on TCP 5555, which would expose a guest root shell on the phone's network |
+| `init.usb.rc` | a copy that also sets `persist.sys.usb.config` to `none` at `early-boot`: USB debugging is off. Init turns it on for every test build, and some apps do not run with it |
 | `/system/priv-app/MtpDocumentsProvider` (Android 7) | bound to a non-existent path. It asks vold for a FUSE mount the guest cannot have and crashed at every file picker; there is no USB port to serve |
 | `Camera2` in `/system/app`, `/system/product/app` and `/product/app` (Android 5.0 and later) | bound to a non-existent path. The app crashes without a camera; NestboxDisplay answers for it (display-input.md section 11) |
 | `/vendor/etc/permissions/android.hardware.bluetooth.xml` (Android 11 and later) | a file of `<unavailable-feature>` entries for cameras and Bluetooth, which the ROM's other files announce and the guest lacks |
@@ -719,7 +720,12 @@ runs none of Nestbox's loaders (the app, a supervisor), or one of another
 virtual phone. A pid of 0 or below is judged by the group's leader. A process
 that is gone or a zombie is left to the kernel.
 
-Android 14 also reads `cgroup.events` and may write `cgroup.kill`; neither
-is made here yet.
+Android 14 needs nothing more. Android 15 also waits on `cgroup.events` and
+kills through `cgroup.kill` where that exists; neither is made here yet.
+
+From Android 11 a program finds the groups' places in init's
+`/dev/cgroup_info/cgroup.rc`. Init writes none here, so nb-run binds one that
+names the guest's `/` as the cgroup v2 root (on 11 since 2026-12-31: every
+program that started logged some 40 errors without it).
 
 Test: `nb.py guest cprog cgroup`, also with `--arm32`.
