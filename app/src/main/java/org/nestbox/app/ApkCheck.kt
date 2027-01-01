@@ -18,7 +18,6 @@ object ApkCheck {
     data class App(
         val label: String,
         val minSdk: Int,
-        val targetSdk: Int,
         /** The ABIs of its native code (`lib/<abi>/`); empty for an app without any. */
         val nativeAbis: Set<String> = emptySet(),
         /** Has a JAR (v1) signature, the only kind Android before 7.0 checks. */
@@ -30,8 +29,6 @@ object ApkCheck {
         val api: Int,
         /** The ABIs its package manager accepts, best first. */
         val abis: List<String>,
-        /** `ro.build.version.min_supported_target_sdk`; 0 if none. */
-        val minTargetSdk: Int = 0,
     )
 
     /** What the file is, as a zip. */
@@ -43,9 +40,6 @@ object ApkCheck {
         val nativeAbis: Set<String> = emptySet(),
         val v1Signed: Boolean = false,
     )
-
-    /** The Android 14 rule: apps older than this cannot be installed where the system sets it. */
-    private const val FIRST_ENFORCING_API = 34
 
     private const val ARM32 = "armeabi-v7a"
     private const val ARM_OLD = "armeabi"
@@ -99,7 +93,7 @@ object ApkCheck {
             }
             withOldArm(rom)
         }
-        return System(api, abis, prop(props, "ro.build.version.min_supported_target_sdk")?.toIntOrNull() ?: 0)
+        return System(api, abis)
     }
 
     /** The system of an installed ROM. */
@@ -150,12 +144,6 @@ object ApkCheck {
         if (!app.v1Signed && sys.api in 1..23) {
             return msg(R.string.apk_v2_only, app.label, here)
         }
-        if (sys.api >= FIRST_ENFORCING_API && sys.minTargetSdk > 0 && app.targetSdk in 1 until sys.minTargetSdk) {
-            return msg(
-                R.string.apk_old_target,
-                app.label, systemName(app.targetSdk), here, systemName(sys.minTargetSdk),
-            )
-        }
         return null
     }
 
@@ -167,11 +155,14 @@ object ApkCheck {
      * -f ([internal]) keeps the app in internal storage: an app with
      * `installLocation="preferExternal"` (Glow Hockey) is otherwise put on
      * an SD card the guest does not have (INSTALL_FAILED_CONTAINER_ERROR,
-     * seen on 4.4 and 5.1).
+     * seen on 4.4 and 5.1). Android 14 refuses an app made for a version
+     * before 6.0 unless it is told not to; the app itself runs as well as on
+     * 13.
      */
-    fun pmFlags(testOnly: Boolean, internal: Boolean = true): List<String> =
+    fun pmFlags(testOnly: Boolean, api: Int, internal: Boolean = true): List<String> =
         listOf("-r", "-d") +
             (if (testOnly) listOf("-t") else emptyList()) +
+            (if (api >= 34) listOf("--bypass-low-target-sdk-block") else emptyList()) +
             (if (internal) listOf("-f") else emptyList())
 
     /** pm refused an option rather than the app. */

@@ -108,3 +108,13 @@ rcReadColorBufferDMA
     len pixels pixels_size
     var_flag pixels DMA
     flag flushOnEncode
+
+rcSetProcessMetadata
+    dir key in
+    len key (strlen((char*)key) + 1)
+    dir value in
+    len value valueSize
+
+rcGetHostExtensionsString
+    dir buffer out
+    len buffer bufferSize

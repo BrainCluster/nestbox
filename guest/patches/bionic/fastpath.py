@@ -146,10 +146,14 @@ def patch(bionic, arch, names, trap_re, call, android44=False):
 MARK = "# Nestbox fast path (guest/patches/bionic/fastpath.py)"
 
 
-def generator_names(names):
+def generator_names(names, calls):
     """Android 10 and later name libc's checking wrappers with two
-    underscores (___close was __close)."""
-    return [n[1:] if n.startswith("___") else n for n in names]
+    underscores (___close was __close). Android 14's renameat is renameat2
+    with no flags; `calls` is the text of SYSCALLS.TXT."""
+    names = [n[1:] if n.startswith("___") else n for n in names]
+    if " renameat(" not in calls:
+        names = ["renameat2" if n == "renameat" else n for n in names]
+    return names
 
 
 def patch_generator(bionic):
@@ -164,6 +168,8 @@ def patch_generator(bionic):
         text = f.read()
     if MARK in text:
         sys.exit("fastpath: %s is patched already; reset it first" % gen)
+    with open(os.path.join(bionic, "libc", "SYSCALLS.TXT")) as f:
+        calls = f.read()
     helpers = {}
     for arch in ("arm64", "arm"):
         with open(os.path.join(here, "__nb_svc_%s.S" % arch)) as f:
@@ -196,7 +202,7 @@ def patch_generator(bionic):
         "\n"
     ) % (
         MARK,
-        {"arm64": generator_names(ARM64), "arm": generator_names(ARM)},
+        {"arm64": generator_names(ARM64, calls), "arm": generator_names(ARM, calls)},
         {"arm64": r"(?m)^    svc     #0\n", "arm": r"(?m)^    swi     #0\n"},
         {"arm64": CALL_ARM64, "arm": CALL_ARM},
         helpers,

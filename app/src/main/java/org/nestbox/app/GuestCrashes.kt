@@ -257,7 +257,7 @@ object GuestCrashes {
         val hint = if (c.kind == Kind.NEWER_ANDROID && ai != null) {
             // Where it would go, on a newer Android than this one.
             val zip = ApkCheck.archive(apk)
-            val app = ApkCheck.App(label, maxOf(ai.minSdkVersion, api + 1), ai.targetSdkVersion, zip.nativeAbis, zip.v1Signed)
+            val app = ApkCheck.App(label, maxOf(ai.minSdkVersion, api + 1), zip.nativeAbis, zip.v1Signed)
             ApkInstaller.whereElse(context, app, containerId)
         } else {
             null

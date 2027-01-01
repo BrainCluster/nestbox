@@ -19,11 +19,11 @@ class ApkCheckTest {
     private val kitkat = ApkCheck.System(19, listOf("armeabi-v7a", "armeabi"))
     private val lollipop = ApkCheck.System(22, both)
     private val nougat = ApkCheck.System(25, both)
-    private val pie = ApkCheck.System(28, both, 17)
-    private val thirteen = ApkCheck.System(33, listOf("arm64-v8a"), 23)
+    private val pie = ApkCheck.System(28, both)
+    private val thirteen = ApkCheck.System(33, listOf("arm64-v8a"))
 
-    private fun app(min: Int = 16, target: Int = 30, abis: Set<String> = emptySet(), v1: Boolean = true) =
-        ApkCheck.App("Game", min, target, abis, v1)
+    private fun app(min: Int = 16, abis: Set<String> = emptySet(), v1: Boolean = true) =
+        ApkCheck.App("Game", min, abis, v1)
 
     private fun t(id: Int, vararg args: Any) = UiText(id, args.toList())
     private fun list(conjunction: Int, vararg items: Any) = UiList(items.toList(), conjunction)
@@ -79,13 +79,6 @@ class ApkCheckTest {
         val a = app(v1 = false)
         assertEquals(R.string.apk_v2_only, ApkCheck.problem(a, lollipop)!!.id)
         assertNull(ApkCheck.problem(a, nougat))
-    }
-
-    @Test
-    fun oldTargetIsRefusedOnlyFromAndroid14() {
-        assertNull(ApkCheck.problem(app(target = 19), thirteen))
-        val fourteen = ApkCheck.System(34, listOf("arm64-v8a"), 23)
-        assertEquals(R.string.apk_old_target, ApkCheck.problem(app(target = 19), fourteen)!!.id)
     }
 
     @Test
@@ -163,9 +156,13 @@ class ApkCheckTest {
 
     @Test
     fun pmFlags() {
-        assertEquals(listOf("-r", "-d", "-f"), ApkCheck.pmFlags(testOnly = false))
-        assertEquals(listOf("-r", "-d", "-t", "-f"), ApkCheck.pmFlags(testOnly = true))
-        assertEquals(listOf("-r", "-d"), ApkCheck.pmFlags(testOnly = false, internal = false))
+        assertEquals(listOf("-r", "-d", "-f"), ApkCheck.pmFlags(testOnly = false, api = 33))
+        assertEquals(listOf("-r", "-d", "-t", "-f"), ApkCheck.pmFlags(testOnly = true, api = 19))
+        assertEquals(listOf("-r", "-d"), ApkCheck.pmFlags(testOnly = false, api = 25, internal = false))
+        assertEquals(
+            listOf("-r", "-d", "--bypass-low-target-sdk-block", "-f"),
+            ApkCheck.pmFlags(testOnly = false, api = 34),
+        )
         assertTrue(ApkCheck.unknownOption("Error: Unknown option: -f"))
         assertFalse(ApkCheck.unknownOption("Failure [INSTALL_FAILED_OLDER_SDK]"))
     }

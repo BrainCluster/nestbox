@@ -38,6 +38,7 @@ const OBJ_GET: usize = 7;
 const PROG_ATTACH: usize = 8;
 const PROG_DETACH: usize = 9;
 const OBJ_GET_INFO_BY_FD: usize = 15;
+const PROG_QUERY: usize = 16;
 
 /// Where pinned objects live.
 const BPF_FS: &[u8] = b"/sys/fs/bpf/";
@@ -203,6 +204,27 @@ pub unsafe fn bpf(a: &[usize; 6]) -> isize {
             }
             // SAFETY: as above.
             unsafe { core::ptr::write_unaligned(attr.add(4) as *mut u32, n as u32) };
+            0
+        }
+        PROG_QUERY => {
+            // Android 14's netd aborts unless the program it just attached
+            // is there. union bpf_attr: { __u32 target_fd, attach_type,
+            // query_flags, attach_flags; __aligned_u64 prog_ids; __u32
+            // prog_cnt; }
+            if a[1] == 0 || a[2] < 28 {
+                return -(EINVAL as isize);
+            }
+            let attr = a[1] as *mut u8;
+            // SAFETY: the caller's attribute block holds at least 28 bytes,
+            // and `ids` has room for `room` numbers.
+            unsafe {
+                let ids = core::ptr::read_unaligned(attr.add(16) as *const u64) as *mut u32;
+                let room = core::ptr::read_unaligned(attr.add(24) as *const u32);
+                if !ids.is_null() && room > 0 {
+                    core::ptr::write_unaligned(ids, 1);
+                }
+                core::ptr::write_unaligned(attr.add(24) as *mut u32, 1);
+            }
             0
         }
         // Nothing is pinned by the guest itself: its objects could not exist.

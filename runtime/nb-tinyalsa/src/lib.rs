@@ -1,4 +1,4 @@
-//! `libtinyalsa.so` for the guest's audio HAL on Android 11 to 13
+//! `libtinyalsa.so` for the guest's audio HAL on Android 11 to 14
 //! (docs/specs/audio.md section 2.3). The emulator's HAL there
 //! (`android.hardware.audio@N.0-impl.ranchu`) drives an ALSA card through
 //! this library; Nestbox has none, so the HAL threw all sound away and
@@ -210,6 +210,32 @@ pub unsafe extern "C" fn pcm_read(pcm: *mut Pcm, data: *mut c_void, count: c_uin
         data = rest;
     }
     0
+}
+
+/// Android 14's HAL counts in frames (tinyalsa 2); the result is how many
+/// were written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pcm_writei(pcm: *mut Pcm, data: *const c_void, frames: c_uint) -> c_int {
+    // SAFETY: from pcm_open; `frames` frames of 16-bit samples at `data`.
+    unsafe {
+        let bytes = frames * 2 * (*pcm).channels;
+        match pcm_write(pcm, data, bytes) {
+            0 => frames as c_int,
+            e => e,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pcm_readi(pcm: *mut Pcm, data: *mut c_void, frames: c_uint) -> c_int {
+    // SAFETY: as pcm_writei.
+    unsafe {
+        let bytes = frames * 2 * (*pcm).channels;
+        match pcm_read(pcm, data, bytes) {
+            0 => frames as c_int,
+            e => e,
+        }
+    }
 }
 
 /// The HAL gives a stream up without a mixer, so there is one, with no

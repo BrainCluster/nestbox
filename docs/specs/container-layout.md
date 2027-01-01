@@ -187,7 +187,8 @@ for the manifest's `target-level`, which requires OMX (without that,
 `debug.stagefright.ccodec=4`, whatever the ROM says, so that the codecs
 are Codec2's, and `debug.stagefright.c2inputsurface=-1`, so that an
 encoder's input surface does not come from OMX either (`screenrecord`
-crashed on Android 12).
+crashed on Android 12). Android 14 has no OMX service and lists none; it
+gets the two properties too (without them no sound file could be decoded).
 
 The files bound into the guest (this section's and the others') are written
 at boot. A command that joins the running guest (`nb-run run` without

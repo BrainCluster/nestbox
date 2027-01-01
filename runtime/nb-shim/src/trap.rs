@@ -340,6 +340,12 @@ const CONDS_A64: &[Cond] = &[
         arg: 1,
         values: crate::ion::IOCTLS,
     },
+    // Android 14's apexd (card E11), which is always 64-bit here.
+    Cond::ArgIn {
+        nr: a64::IOCTL,
+        arg: 1,
+        values: crate::loopdev::IOCTLS,
+    },
     Cond::ArgIn {
         nr: a64::IOCTL,
         arg: 1,
@@ -1557,12 +1563,13 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             nr::BPF => crate::ebpf::bpf(a),
             // Trapped by request number: 'b' is binder, 'w' is ashmem,
             // 'F' is the framebuffer, 'G' the goldfish address space, 'I' ion,
-            // 'E' input.
+            // 'E' input, 'L' loop devices.
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x77 => ashmem::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x46 => fbdev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x47 => crate::gfas::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x49 => crate::ion::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x45 => crate::dev::ioctl(a),
+            nr::IOCTL if (a[1] >> 8) & 0xff == 0x4c => crate::loopdev::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x62 => binder::ioctl(a),
             nr::IOCTL if (a[1] >> 8) & 0xff == 0x89 => net::ifreq_ioctl(a),
             nr::IOCTL if a[1] & !0xff == 0xae00 => crate::dev::log_ioctl(a),

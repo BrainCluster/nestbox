@@ -284,6 +284,10 @@ impl Rom {
         if self.android_api < 21 {
             bits |= nb_abi::PROFILE_LEGACY_MMAP;
         }
+        // Android 14's init has no flattened APEX modules any more.
+        if self.android_api >= 34 {
+            bits |= nb_abi::PROFILE_APEXD;
+        }
         // Init 7.1 sets ro.boot.X from androidboot.X, ro.hardware from
         // androidboot.hardware, and, with qemu=1, ro.kernel.X from X.
         let mut boot_words = Vec::new();

@@ -42,6 +42,8 @@ pub mod gfpipe;
 #[cfg(target_os = "android")]
 pub mod ion;
 #[cfg(target_os = "android")]
+pub mod loopdev;
+#[cfg(target_os = "android")]
 pub mod net;
 #[cfg(target_os = "android")]
 pub mod sys;

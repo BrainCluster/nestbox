@@ -1043,6 +1043,9 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     if crate::ion::is_device(g.bytes()) {
         return Ok(crate::ion::open(flags));
     }
+    if apexd() && crate::loopdev::is_device(g.bytes()) {
+        return Ok(crate::loopdev::open(flags));
+    }
     // The emulator's devices, for the ROMs made for it (card E0). Without
     // the profile they are ordinary paths, and do not exist.
     let goldfish = st().profile & nb_abi::PROFILE_GOLDFISH != 0;
@@ -1157,6 +1160,14 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     };
     // SAFETY: valid host path.
     let mut fd = unsafe { sys!(nr::OPENAT, AT_FDCWD, hp.ptr(), flags, rmode) };
+    if (fd == err(ELOOP) || fd == err(ENOTDIR))
+        && flags & O_NOFOLLOW != 0
+        && may_be_mount_point(g.bytes())
+        && is_mount_link(&hp)
+    {
+        // SAFETY: valid host path.
+        fd = unsafe { sys!(nr::OPENAT, AT_FDCWD, hp.ptr(), flags & !O_NOFOLLOW, rmode) };
+    }
     if fd == err(ELOOP) && flags & O_NOFOLLOW != 0 {
         // An emulated hard link is a symlink on the host; open what it names.
         let mut store = HostPath::new();
@@ -1209,13 +1220,16 @@ pub unsafe fn fstatat(dirfd: i32, p: *const u8, buf: *mut u8, flags: u32) -> R {
         )
     };
     if r == 0 && may_be_mount_point(g.bytes()) && is_mount_link(&hp) {
-        // A mount point: the directory mounted there, on its own device.
+        // A mount point: the directory mounted there.
         // SAFETY: valid host path; buf belongs to the guest.
         unsafe {
             let r = sys!(NR_FSTATAT, AT_FDCWD, hp.ptr(), buf, 0);
             if r == 0 {
-                let dev = buf.cast::<u64>();
-                dev.write_unaligned(dev.read_unaligned() ^ MOUNT_DEV_FLIP);
+                // A bind within one file system keeps its device.
+                if g.bytes() != USER_0 {
+                    let dev = buf.cast::<u64>();
+                    dev.write_unaligned(dev.read_unaligned() ^ MOUNT_DEV_FLIP);
+                }
                 overlay_stat(buf, &Target::Path(&hp, false));
             }
             return Ok(r);
@@ -1374,7 +1388,37 @@ pub unsafe fn faccessat(dirfd: i32, p: *const u8, mode: u32) -> R {
     // SAFETY: forwarded.
     unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
     // SAFETY: valid host path.
-    Ok(unsafe { sys!(nr::FACCESSAT, AT_FDCWD, hp.ptr(), mode) })
+    let r = unsafe { sys!(nr::FACCESSAT, AT_FDCWD, hp.ptr(), mode) };
+    if r == 0 && mode & W_OK != 0 && apexd() && denies_writing(g.bytes(), &hp) {
+        return Err(err(EACCES));
+    }
+    Ok(r)
+}
+
+const W_OK: u32 = 2;
+
+/// Android 14's ART does not load code from a file that the app could write,
+/// and asks `access`. The phone lets the guest write every file of the
+/// container, so for the files of the system and of apps an app's question
+/// is answered from the owner and mode the guest sees, as is that of Android's
+/// own apps, some of which are system users. Folders, storage and programs
+/// that run as root get the phone's answer.
+fn denies_writing(guest: &[u8], hp: &HostPath) -> bool {
+    const PLACES: &[&[u8]] = &[
+        b"/system/",
+        b"/system_ext/",
+        b"/product/",
+        b"/vendor/",
+        b"/apex/",
+        b"/data/app/",
+        b"/data/data/",
+        b"/data/user/",
+        b"/data/user_de/",
+    ];
+    st().creds.ruid != 0
+        && PLACES.iter().any(|d| guest.starts_with(d))
+        && real_stat_mode(hp, false).is_ok_and(|m| m & S_IFMT == S_IFREG)
+        && !nb_abi::may_write(&st().creds, meta_of(hp).as_ref())
 }
 
 /// # Safety
@@ -1988,7 +2032,20 @@ fn is_mount_link(hp: &HostPath) -> bool {
 /// Guest paths under which mount points are looked for by `stat`. Keeps the
 /// extra `readlink` away from every other `stat`.
 fn may_be_mount_point(guest: &[u8]) -> bool {
-    guest.starts_with(b"/mnt/") || guest.starts_with(b"/storage")
+    guest.starts_with(b"/mnt/")
+        || guest.starts_with(b"/storage")
+        || path::apex_module_len(guest).is_some()
+        || (guest == USER_0 && apexd())
+}
+
+/// `/data/data` is mounted here. Android 14's vold looks at this path itself
+/// before it unlocks the user, and when it finds no directory the user's data
+/// is wiped; older versions look at `/data/data`.
+const USER_0: &[u8] = b"/data/user/0";
+
+/// True if the guest's apexd mounts its modules itself (Android 14).
+fn apexd() -> bool {
+    st().profile & nb_abi::PROFILE_APEXD != 0
 }
 
 /// True if both host paths lead to the same file.
@@ -2084,6 +2141,14 @@ pub unsafe fn mount(a: &[usize; 6]) -> R {
         let kind = unsafe { guest_str(a[2] as *const u8)? };
         (kind == b"sdcardfs", kind == b"fuse")
     };
+    if apexd() && a[0] != 0 && flags & (MS_REMOUNT | MS_BIND) == 0 {
+        // SAFETY: a guest string.
+        let dev = unsafe { guest_str(a[0] as *const u8)? };
+        if path::is_loop_device(dev) {
+            // SAFETY: forwarded.
+            return unsafe { mount_module(a[1] as *const u8) };
+        }
+    }
     if flags & MS_REMOUNT != 0 || !(sdcardfs || fuse || flags & MS_BIND != 0) || a[0] == 0 {
         return Ok(0);
     }
@@ -2091,6 +2156,14 @@ pub unsafe fn mount(a: &[usize; 6]) -> R {
     // SAFETY: forwarded.
     unsafe {
         xlate(AT_FDCWD, a[1] as *const u8, &mut dst, &mut g)?;
+    }
+    if apexd() && !fuse && !sdcardfs {
+        // SAFETY: a guest string.
+        let from = unsafe { guest_str(a[0] as *const u8)? };
+        // SAFETY: `from` is a NUL-terminated guest string.
+        if unsafe { bind_apexd(from, &dst, g.bytes()) } {
+            return Ok(0);
+        }
     }
     let emulated = g.bytes().starts_with(b"/mnt/") && g.bytes().ends_with(b"/emulated");
     let from = if fuse {
@@ -2139,17 +2212,131 @@ pub unsafe fn mount(a: &[usize; 6]) -> R {
     {
         return Ok(0);
     }
+    link_mount(&src, &dst);
+    Ok(0)
+}
+
+/// Makes `dst`, whose directory was just removed, a mount point of the
+/// directory `src`; an empty directory again if that fails. `src` must leave
+/// room for the mark.
+fn link_mount(src: &HostPath, dst: &HostPath) -> bool {
     let mut target = HostPath::new();
     target.buf[..src.len].copy_from_slice(src.bytes());
     target.buf[src.len..src.len + MOUNT_MARK.len()].copy_from_slice(MOUNT_MARK);
     target.len = src.len + MOUNT_MARK.len();
     // SAFETY: valid host paths.
     unsafe {
-        if sys!(nr::SYMLINKAT, target.ptr(), AT_FDCWD, dst.ptr()) != 0 {
+        let linked = sys!(nr::SYMLINKAT, target.ptr(), AT_FDCWD, dst.ptr()) == 0;
+        if !linked {
             sys!(nr::MKDIRAT, AT_FDCWD, dst.ptr(), 0o755usize);
         }
+        linked
     }
-    Ok(0)
+}
+
+/// apexd's mount of a loop device on `/apex/<name>@<version>` (Android 14):
+/// shows the module unpacked at `/apex/<name>` (`loopdev`). A loop device
+/// mounted anywhere else is refused: nothing reads it.
+///
+/// # Safety
+/// `at` must be a readable C string.
+unsafe fn mount_module(at: *const u8) -> R {
+    let (mut src, mut dst, mut g) = (HostPath::new(), HostPath::new(), GuestPath::new());
+    // SAFETY: forwarded.
+    unsafe { xlate(AT_FDCWD, at, &mut dst, &mut g)? };
+    let n = path::apex_module_len(g.bytes()).ok_or(err(ENODEV))?;
+    xlate_abs(&g.bytes()[..n], &mut src)?;
+    if !is_unpacked_apex(&g.bytes()[..n], &src) || src.len + MOUNT_MARK.len() >= HP_CAP {
+        return Err(err(ENODEV));
+    }
+    // SAFETY: valid host path.
+    if unsafe { sys!(nr::UNLINKAT, AT_FDCWD, dst.ptr(), AT_REMOVEDIR) } != 0 {
+        return Err(err(EBUSY));
+    }
+    if link_mount(&src, &dst) {
+        Ok(0)
+    } else {
+        Err(err(EIO))
+    }
+}
+
+/// The binds of Android 14's start that change what a path shows: apexd's
+/// list of modules and the linker's configuration, both first for the
+/// modules of the bootstrap stage and then for all. Each is a relative link
+/// that is pointed elsewhere (nb-run binds `/linkerconfig` to such a link).
+///
+/// # Safety
+/// `from` must be followed by a NUL byte.
+unsafe fn bind_apexd(from: &[u8], dst: &HostPath, at: &[u8]) -> bool {
+    let dir: &[u8] = match at {
+        b"/apex/apex-info-list.xml" => b"/apex/",
+        b"/linkerconfig" => b"/linkerconfig/",
+        _ => return false,
+    };
+    let Some(name) = from.strip_prefix(dir) else {
+        return false;
+    };
+    if name.is_empty() || name.contains(&b'/') {
+        return false;
+    }
+    // SAFETY: valid host path; `name` ends at from's NUL byte. A directory
+    // at `dst` (an older container) is left alone: UNLINKAT refuses it.
+    let linked = unsafe {
+        sys!(nr::UNLINKAT, AT_FDCWD, dst.ptr(), 0usize);
+        sys!(nr::SYMLINKAT, name.as_ptr(), AT_FDCWD, dst.ptr()) == 0
+    };
+    if linked && name.starts_with(b".bootstrap-") {
+        forget_modules(dst);
+    }
+    linked
+}
+
+/// The bootstrap stage's `/apex/<name>@<version>` are in a mount namespace
+/// of their own on a phone. There is one here, and the second apexd must
+/// find its mount points free: they are removed when the first is done.
+/// `in_apex` is a file in `/apex`.
+fn forget_modules(in_apex: &HostPath) {
+    const DIR: u32 = O_DIRECTORY | O_CLOEXEC;
+    let Some(slash) = in_apex.bytes().iter().rposition(|&c| c == b'/') else {
+        return;
+    };
+    let mut p = HostPath::new();
+    p.buf[..slash].copy_from_slice(&in_apex.bytes()[..slash]);
+    p.len = slash;
+    #[repr(align(8))]
+    struct Entries([u8; 2048]);
+    let mut e = Entries([0; 2048]);
+    // SAFETY: valid path, descriptor and buffer. The names are
+    // NUL-terminated in their records.
+    unsafe {
+        let fd = sys!(nr::OPENAT, AT_FDCWD, p.ptr(), DIR, 0);
+        if fd < 0 {
+            return;
+        }
+        loop {
+            let n = sys!(nr::GETDENTS64, fd, e.0.as_mut_ptr(), e.0.len());
+            if n <= 0 {
+                break;
+            }
+            let data = &e.0[..n as usize];
+            let mut at = 0;
+            // struct linux_dirent64: ino, off, u16 reclen, u8 type, name.
+            while at + 19 < data.len() {
+                let len = u16::from_le_bytes([data[at + 16], data[at + 17]]) as usize;
+                if len < 20 || at + len > data.len() {
+                    break;
+                }
+                const DT_LNK: u8 = 10;
+                let name = &data[at + 19..at + len];
+                let end = name.iter().position(|&b| b == 0).unwrap_or(0);
+                if data[at + 18] == DT_LNK && name[..end].contains(&b'@') {
+                    sys!(nr::UNLINKAT, fd, name.as_ptr(), 0usize);
+                }
+                at += len;
+            }
+        }
+        sys!(nr::CLOSE, fd);
+    }
 }
 
 /// `umount2`: a mount point made by [`mount`] becomes an empty directory

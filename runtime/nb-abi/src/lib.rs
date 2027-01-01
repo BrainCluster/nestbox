@@ -102,6 +102,7 @@ pub mod errno {
     pub const ESRCH: i32 = 3;
     pub const EINTR: i32 = 4;
     pub const EIO: i32 = 5;
+    pub const ENXIO: i32 = 6;
     pub const ENOEXEC: i32 = 8;
     pub const EBADF: i32 = 9;
     pub const EAGAIN: i32 = 11;
@@ -113,6 +114,7 @@ pub mod errno {
     pub const EFAULT: i32 = 14;
     pub const EBUSY: i32 = 16;
     pub const EEXIST: i32 = 17;
+    pub const ENODEV: i32 = 19;
     pub const ENOTDIR: i32 = 20;
     pub const EISDIR: i32 = 21;
     pub const EINVAL: i32 = 22;
@@ -236,6 +238,10 @@ pub const PROFILE_UNIPROCESSOR: u32 = 1 << 8;
 /// sets it back ([`LEGACY_STACK_LIMIT`]). Set from the ROM's Android
 /// version.
 pub const PROFILE_LEGACY_MMAP: u32 = 1 << 9;
+/// Android 14 and later: apexd mounts the APEX modules itself, through loop
+/// devices the shim stands in for (`nb_shim::loopdev`, card E11). Set from
+/// the ROM's Android version.
+pub const PROFILE_APEXD: u32 = 1 << 10;
 /// The soft stack limit the loader restores after a legacy-layout exec:
 /// Android's.
 pub const LEGACY_STACK_LIMIT: u64 = 8 << 20;
@@ -378,6 +384,25 @@ pub fn exec_creds(c: &Creds, mode: u16, uid: u32, gid: u32) -> Creds {
     n
 }
 
+/// Whether the guest process `c` may write a file with the owner and mode
+/// `m`. A file without any recorded is root's, as `stat` reports it.
+pub fn may_write(c: &Creds, m: Option<&Meta>) -> bool {
+    let Some(m) = m else {
+        return c.ruid == 0;
+    };
+    let groups = &c.groups[..(c.ngroups as usize).min(MAX_GROUPS)];
+    let bit = if c.ruid == 0 {
+        return true;
+    } else if c.ruid == m.uid {
+        0o200
+    } else if c.rgid == m.gid || groups.contains(&m.gid) {
+        0o020
+    } else {
+        0o002
+    };
+    m.mode & bit != 0
+}
+
 /// Mode bits the real file gets so the app can always use it (SP4 section 3).
 pub fn real_mode(guest_mode: u16, is_dir: bool) -> u16 {
     (guest_mode & 0o777) | if is_dir { 0o700 } else { 0o600 }
@@ -386,6 +411,28 @@ pub fn real_mode(guest_mode: u16, is_dir: bool) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_may_write() {
+        // SAFETY: plain numbers, for which all zero is valid.
+        let root: Creds = unsafe { core::mem::zeroed() };
+        let mut app = root;
+        (app.ruid, app.rgid, app.ngroups) = (10050, 10050, 1);
+        app.groups[0] = 3003;
+        let file = |uid, gid, mode| Meta {
+            uid,
+            gid,
+            mode,
+            ..Meta::default()
+        };
+        assert!(!may_write(&app, None));
+        assert!(!may_write(&app, Some(&file(1000, 1000, 0o644))));
+        assert!(may_write(&app, Some(&file(10050, 10050, 0o600))));
+        assert!(!may_write(&app, Some(&file(10050, 10050, 0o444))));
+        assert!(may_write(&app, Some(&file(0, 3003, 0o660))));
+        assert!(!may_write(&app, Some(&file(0, 3004, 0o660))));
+        assert!(may_write(&root, None));
+    }
 
     #[test]
     fn exec_set_user_id() {

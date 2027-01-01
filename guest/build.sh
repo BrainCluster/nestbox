@@ -10,7 +10,8 @@
 #                                 android-5.1.1_r38 for Android 5.1, card E5;
 #                                 android-4.4.4_r2 for Android 4.4, card E4;
 #                                 android-11.0.0_r48, android-12.0.0_r34 and
-#                                 android-13.0.0_r84 for Android 11 to 13)
+#                                 android-13.0.0_r84 for Android 11 to 13,
+#                                 android-security-14.0.0_r32 for Android 14)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
@@ -18,7 +19,7 @@
 #
 # For a stock target (aosp_*: card R1, and E9's first step) build makes the
 # tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*, nbox4_*,
-# nbox11_*, nbox12_*, nbox13_*) it first copies Nestbox's device tree (guest/device next to this
+# nbox11_* to nbox14_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
@@ -169,8 +170,11 @@ build() {
         nbox1[0-9]_*)
             nestbox_new_tree "${target%-*}"
             # The sandbox has no loop devices for apexd: modules as
-            # directories (mkrootfs.py moves them to /apex/<name>).
-            export OVERRIDE_TARGET_FLATTEN_APEX=true
+            # directories (mkrootfs.py moves them to /apex/<name>). Android
+            # 14's init does not know those: its build makes .apex files,
+            # which mkrootfs.py unpacks.
+            export OVERRIDE_TARGET_FLATTEN_APEX=true OVERRIDE_PRODUCT_COMPRESSED_APEX=false
+            case "$target" in nbox14_*) export OVERRIDE_TARGET_FLATTEN_APEX=false ;; esac
             # Nestbox changes no API; Android 11's test API lint
             # failed on the unchanged tree.
             export WITHOUT_CHECK_API=true ;;
@@ -221,7 +225,12 @@ build() {
     rm -f "$AOSP/out/target/product/"*/obj/ETC/*_build_prop_intermediates/build.prop
     # envsetup.sh's make wrapper reads unset variables (Android 13: USE_RBE).
     set +u
-    make -j"$JOBS" droid fs_config
+    local tools=fs_config
+    case "$(cat .nestbox-tag 2>/dev/null)" in
+        android-security-14.*) tools="fs_config debugfs_static" ;;
+    esac
+    # shellcheck disable=SC2086
+    make -j"$JOBS" droid $tools
     set -u
     echo "build done: $target in $(( (SECONDS - t0) / 60 )) min"
 }
@@ -251,8 +260,8 @@ nestbox_tree() {
     patches
 }
 
-# Nestbox's Android 11, 12 and 13 devices (nbox11_arm64, nbox12_arm64,
-# nbox13_arm64): the emulator phone of Google's images, which Nestbox
+# Nestbox's Android 11 to 14 devices (nbox11_arm64, nbox12_arm64,
+# nbox13_arm64, nbox14_arm64): the emulator phone of Google's images, which Nestbox
 # boots, with Nestbox's name, boot animation and patches (patches10).
 nestbox_new_tree() {
     device_tree "$1"
@@ -273,29 +282,36 @@ patches10() {
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # Android 11's Settings checks for the adapter itself.
     case "$(cat "$AOSP/.nestbox-tag")" in
-        android-12.*|android-13.*)
+        android-12.*|android-13.*|android-security-14.*)
             no_bluetooth 12
             # Buffers the GPU wrote, read by mapping.
             git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/GLESv2_enc/GL2Encoder.cpp
             python3.8 "$HERE/patches/device_goldfish/hostmap.py" \
                 "$AOSP/device/generic/goldfish-opengl/system/GLESv2_enc/GL2Encoder.cpp" ;;
     esac
+    local satellites=gnss/gnss_hw_listener.cpp flinger=Scheduler.cpp
     case "$(cat "$AOSP/.nestbox-tag")" in
-        android-11.*) composer=EmuHWC2.cpp ;;
-        android-12.*) composer=Display.cpp ;;
-        android-13.*) composer=VsyncThread.cpp ;;
+        android-11.*) composer=hwc2/EmuHWC2.cpp ;;
+        android-12.*) composer=hwc2/Display.cpp ;;
+        android-13.*) composer=hwc2/VsyncThread.cpp ;;
+        android-security-14.*)
+            composer=hwc3/VsyncThread.cpp
+            satellites=gnss/GnssHwListener.cpp flinger='*Schedule*'
+            # Apps made for versions before 6.0 install.
+            git -C "$AOSP/frameworks/base" checkout -q -- \
+                services/core/java/com/android/server/pm/InstallPackageHelper.java
+            python3.8 "$HERE/patches/frameworks_base/oldapps.py" "$AOSP/frameworks/base" ;;
         *) die "no frame times patch for $(cat "$AOSP/.nestbox-tag")" ;;
     esac
-    composer=system/hwc2/$composer
+    composer=system/$composer
     git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- "$composer"
     python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" \
         "$AOSP/device/generic/goldfish-opengl/$composer"
     # The satellites of a GPS fix count as used.
-    git -C "$AOSP/device/generic/goldfish" checkout -q -- gnss/gnss_hw_listener.cpp
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- "$satellites"
     python3.8 "$HERE/patches/device_goldfish/satellites.py" \
-        "$AOSP/device/generic/goldfish/gnss/gnss_hw_listener.cpp"
-    git -C "$AOSP/frameworks/native" checkout -q -- \
-        services/surfaceflinger/Scheduler/Scheduler.cpp
+        "$AOSP/device/generic/goldfish/$satellites"
+    git -C "$AOSP/frameworks/native" checkout -q -- "services/surfaceflinger/Scheduler/$flinger"
     python3.8 "$HERE/patches/frameworks_native/keeplistening.py" "$AOSP/frameworks/native"
     sound
 }

@@ -479,7 +479,6 @@
     <string name="apk_only_32bit">%1$s has 32-bit code only, and this virtual phone (%2$s) runs 64-bit apps only.</string>
     <string name="apk_wrong_abi">%1$s has code only for %2$s, which this virtual phone (%3$s) cannot run.</string>
     <string name="apk_v2_only">%1$s is signed only with the newer APK signature scheme, which Android before 7.0 cannot check. This virtual phone runs %2$s.</string>
-    <string name="apk_old_target">%1$s was made for %2$s, too old for %3$s, which installs apps made for %4$s or newer only.</string>
     <string name="apk_hint_phone">Your virtual phone %1$s can run it.</string>
     <string name="apk_hint_phones">Your virtual phones %1$s can run it.</string>
     <string name="apk_hint_make_phone">Make a virtual phone with %1$s to run it.</string>

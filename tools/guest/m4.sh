@@ -161,6 +161,8 @@ if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
     red=0
     for i in 1 2 3 4 5 6 7 8 9 10; do
         sleep 1
+        # Android 14 first says that the app was made for an older version.
+        dumpsys window | grep -q "mCurrentFocus.*DeprecatedTargetSdk" && input keyevent 4
         red=$(reds)
         [ $red -ge 6 ] && break
     done

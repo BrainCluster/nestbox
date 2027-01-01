@@ -1215,6 +1215,41 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
 			SET_LASTCALL("rcGetFBDisplayActiveConfig");
 			break;
 		}
+		case OP_rcSetProcessMetadata: {
+			uint32_t size_key __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8);
+			InputBuffer inptr_key(ptr + 8 + 4, size_key);
+			uint32_t size_value __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + size_key);
+			InputBuffer inptr_value(ptr + 8 + 4 + size_key + 4, size_value);
+			uint32_t var_valueSize = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + size_key + 4 + size_value);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + size_key + 4 + size_value + 4, ptr + 8 + 4 + size_key + 4 + size_value + 4, checksumSize, 
+					"renderControl_decoder_context_t::decode, OP_rcSetProcessMetadata: GL checksumCalculator failure\n");
+			}
+			this->rcSetProcessMetadata((void*)(inptr_key.get()), (void*)(inptr_value.get()), var_valueSize);
+			SET_LASTCALL("rcSetProcessMetadata");
+			break;
+		}
+		case OP_rcGetHostExtensionsString: {
+			uint32_t var_bufferSize = Unpack<uint32_t,uint32_t>(ptr + 8);
+			uint32_t size_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::validOrDie(ptr, 8 + 4 + 4, ptr + 8 + 4 + 4, checksumSize, 
+					"renderControl_decoder_context_t::decode, OP_rcGetHostExtensionsString: GL checksumCalculator failure\n");
+			}
+			size_t totalTmpSize = size_buffer;
+			totalTmpSize += sizeof(int);
+			totalTmpSize += checksumSize;
+			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+			OutputBuffer outptr_buffer(&tmpBuf[0], size_buffer);
+			*(int *)(&tmpBuf[0 + size_buffer]) = 			this->rcGetHostExtensionsString(var_bufferSize, (void*)(outptr_buffer.get()));
+			outptr_buffer.flush();
+			if (useChecksum) {
+				ChecksumCalculatorThreadInfo::writeChecksum(&tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+			}
+			stream->flush();
+			SET_LASTCALL("rcGetHostExtensionsString");
+			break;
+		}
 			default:
 				unknownOpcode = true;
 		} //switch

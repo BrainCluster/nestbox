@@ -100,6 +100,26 @@ cards below come from that list.
 - Cost: about 0.55 µs per checked page, against 3.5 µs for a whole trapped
   `faccessat` in the guest.
 
+### E11 (2027-01-01): Android 14, the emulator's image
+
+**Google's Android 14 emulator image** (`arm64-v8a-34_r04`, `rootfs fetch
+34`, `guest setup --rootfs 34`, profile `34`) boots on the F3 in GPU mode to
+Launcher3 in about 20 s the first time and 7 s after that, on a fresh
+container and on a used one; `guest test m4` passes 29 of 29. What it needed
+is in syscalls.md section 22.
+
+- The image runs 64-bit programs only, as the ROMs of Android 11 to 13.
+- Its graphics encoder is patched as 13's, at other addresses (nb-run's
+  `PATCHES`); a ROM of our own needs its own entry.
+- The image's SdkSetup turns USB debugging on at the first boot (syscalls.md
+  section 22, `adbd`).
+- **Our own ROM** (`nbox-14-arm64`, rom-build.md section 12), built and
+  tested on the F3 the same day: a new phone made from it starts and stays up
+  (`VmJobsTest`), `m4` 30 of 30, and the install, audio, key, display and
+  screen suites pass. Of the emulator image's test apps, 13 of 14 run; the
+  other one stops on Android 13 too. Still to do: the release and the app's
+  list of ROMs.
+
 ### M7 in progress (2026-12-06): Android 13 (E11)
 
 **Google's Android 13 emulator image** (`arm64-v8a-33_r02`, `rootfs fetch

@@ -175,6 +175,25 @@ pub fn to_guest(st: &ProcState, host: &[u8], out: &mut [u8]) -> Result<usize, i3
     concat(host, b"", out)
 }
 
+/// True for `/dev/loop<N>` and `/dev/block/loop<N>`.
+pub fn is_loop_device(guest: &[u8]) -> bool {
+    let Some(n) = guest
+        .strip_prefix(b"/dev/block/loop")
+        .or_else(|| guest.strip_prefix(b"/dev/loop"))
+    else {
+        return false;
+    };
+    !n.is_empty() && n.iter().all(u8::is_ascii_digit)
+}
+
+/// The module that the mount of a loop device on `guest` shows: the length
+/// of `/apex/<name>` in `/apex/<name>@<version>`.
+pub fn apex_module_len(guest: &[u8]) -> Option<usize> {
+    let name = guest.strip_prefix(b"/apex/")?;
+    let at = name.iter().position(|&c| c == b'@')?;
+    (at > 0 && !name.contains(&b'/')).then_some(b"/apex/".len() + at)
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -315,5 +334,34 @@ mod tests {
             "/system/bin/sh"
         );
         assert_eq!(guest(&st, "pipe:[1234]"), "pipe:[1234]");
+    }
+
+    #[test]
+    fn loop_devices() {
+        assert!(is_loop_device(b"/dev/block/loop12"));
+        assert!(is_loop_device(b"/dev/loop0"));
+        for no in [
+            &b"/dev/loop-control"[..],
+            b"/dev/block/loop",
+            b"/dev/block/loop1p2",
+        ] {
+            assert!(!is_loop_device(no));
+        }
+    }
+
+    #[test]
+    fn apex_modules() {
+        assert_eq!(
+            apex_module_len(b"/apex/com.android.art@340090000"),
+            Some(b"/apex/com.android.art".len())
+        );
+        for no in [
+            &b"/apex/com.android.art"[..],
+            b"/apex/@1",
+            b"/apex/a@1/lib",
+            b"/mnt/obb/a@1",
+        ] {
+            assert_eq!(apex_module_len(no), None);
+        }
     }
 }
