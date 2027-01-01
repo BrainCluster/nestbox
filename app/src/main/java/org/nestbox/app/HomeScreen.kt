@@ -44,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -107,6 +109,9 @@ data class HomeState(
     /** The update check (card R8): running, or what it found. */
     val updateChecking: Boolean = false,
     val update: Updates.Result? = null,
+    /** A newer app the check at the start found: shown as a card, not a dialog. */
+    val appUpdateFound: Updates.Result.Found? = null,
+    val checksOnOpen: Boolean = true,
     /** The app's own update ([AppUpdate]). */
     val appUpdate: AppUpdate.State = AppUpdate.State.Idle,
     /** The latest builds of the installed ROMs, as the last check found them. */
@@ -156,6 +161,9 @@ interface HomeActions {
     /** Asks GitHub for the latest release (the user's request only). */
     fun checkUpdates()
     fun dismissUpdate()
+    /** Shows [HomeState.appUpdateFound] as [HomeState.update]. */
+    fun showUpdate()
+    fun setChecksOnOpen(on: Boolean)
     /** Downloads and installs the app's update; the phones that run are stopped. */
     fun updateApp(apk: Updates.Apk)
     fun cancelAppUpdate()
@@ -314,6 +322,12 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit,
             onClick = { open = false; actions.checkUpdates() },
         )
         DropdownMenuItem(
+            text = { Text(stringResource(R.string.updates_on_open)) },
+            trailingIcon = { Checkbox(checked = state.checksOnOpen, onCheckedChange = null) },
+            modifier = Modifier.testTag("updates-on-open").semantics(mergeDescendants = true) {},
+            onClick = { actions.setChecksOnOpen(!state.checksOnOpen) },
+        )
+        DropdownMenuItem(
             text = { Text(stringResource(R.string.home_licences)) },
             leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
             onClick = { open = false; actions.openLicences() },
@@ -326,7 +340,7 @@ private fun AppMenu(state: HomeState, actions: HomeActions, onAbout: () -> Unit,
     }
 }
 
-/** What both tabs' lists show first: a phone-check problem. */
+/** What both tabs' lists show first: a phone-check problem, a newer app. */
 private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
     state.checkProblem?.let { problem ->
         item(key = "check-problem") {
@@ -345,6 +359,28 @@ private fun LazyListScope.banners(state: HomeState, actions: HomeActions) {
                     Icon(Icons.Filled.Warning, contentDescription = null)
                     Text(problem, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = actions::openChecks) { Text(stringResource(R.string.home_fix)) }
+                }
+            }
+        }
+    }
+    state.appUpdateFound?.let { found ->
+        item(key = "app-update") {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier.fillMaxWidth().testTag("app-update"),
+            ) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                    Text(
+                        stringResource(R.string.updates_app_available, found.release.version),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = actions::showUpdate) { Text(stringResource(R.string.updates_update)) }
                 }
             }
         }

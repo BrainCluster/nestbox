@@ -61,6 +61,8 @@ class HomeScreenTest {
         override fun openLicences() { calls += "openLicences" }
         override fun checkUpdates() { calls += "checkUpdates" }
         override fun dismissUpdate() { calls += "dismissUpdate" }
+        override fun showUpdate() { calls += "showUpdate" }
+        override fun setChecksOnOpen(on: Boolean) { calls += "setChecksOnOpen $on" }
         override fun updateApp(apk: Updates.Apk) { calls += "updateApp ${apk.url}" }
         override fun cancelAppUpdate() { calls += "cancelAppUpdate" }
         override fun openPage(url: String) { calls += "openPage $url" }
@@ -348,6 +350,15 @@ class HomeScreenTest {
         rule.onNodeWithText("Release page").assertDoesNotExist()
         rule.onNodeWithText("Close").performClick()
         assertEquals(listOf("dismissUpdate"), calls)
+    }
+
+    @Test
+    fun aNewerAppFoundAtTheStart() {
+        val found = Updates.Result.Found(Updates.Release("0.2.0", "https://example.org/r"), true)
+        show(HomeState(containers, emptyMap(), roms, appUpdateFound = found))
+        rule.onNode(hasText("Update") and hasAnyAncestor(hasTestTag("app-update"))).performClick()
+        appMenu("Check when Nestbox opens")
+        assertEquals(listOf("showUpdate", "setChecksOnOpen false"), calls)
     }
 
     @Test

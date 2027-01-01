@@ -209,8 +209,9 @@ Obtainium needs nothing: it reads GitHub releases and picks
 
 ## 6. The app online
 
-The app goes online only when the user asks (docs/PLAN.md: no telemetry,
-no network access but user-initiated downloads):
+The app goes online by itself only for the update check when it is opened
+(from 0.7.3, the maintainer's decision of 2027-01-01); everything else the user
+asks for (docs/PLAN.md: no telemetry):
 
 - **Get** next to a system in the Systems tab's Download list
   (`RomCatalog.kt`): the release's ROMs, each at
@@ -234,8 +235,11 @@ no network access but user-initiated downloads):
   are; it downloads the release's package, which replaces the installed
   build (section 7). The builds found are kept in the app, so the buttons
   stay until the ROM is updated. ROMs the importer would not replace
-  (unsigned, or without a build version) get none. Nothing else is sent,
-  and nothing is checked on its own.
+  (unsigned, or without a build version) get none. Nothing else is sent.
+- **Check when Nestbox opens** in the same menu, on by default: the same
+  check when the app is opened, at most every 15 minutes. A newer app is
+  offered on a card on the home screen, newer ROMs by the Systems tab's
+  number; without a connection nothing is said.
 
 ### 6.1 The app's own update
 
