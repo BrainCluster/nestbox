@@ -2,7 +2,7 @@
 
 Status: card R8, done 2026-11-28. The first release, 0.1.0, was made with
 the pipeline below and published at
-`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.7.2 (2027-01-01) carries new builds of the Android 9, 12 and 13 ROMs, made on 2026-12-31 from `guest/` at b17097e or just before it, and the same 4.4, 5.1, 7.1 and 11 builds as 0.7.1; `guest/` at its tag has two patches (`pendingsurface.py`, `satellites.py`) that no ROM has yet: `nb-run` makes the same changes at boot. 0.7.1 (2026-12-30) carries new builds of the Android 9, 11, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4, 5.1 and 7.1 builds as 0.7.0. 0.7.0 (2026-12-29) carries new builds of all seven ROMs, made on 2026-12-28 and 2026-12-29 from its tag's `guest/`. 0.6.5 (2026-12-28) carries the same seven ROM builds as 0.6.4; `guest/` at its tag has two sound patches (`frameworks_av`, `frameworks_wilhelm`) that they do not have yet. 0.6.4 (2026-12-27) carries the same seven ROM builds as 0.6.3 (`guest/` did not change). 0.6.3 (2026-12-26) carries new builds of the Android 5.1, 7.1, 9, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4 and 11 builds as 0.6.2. 0.6.2 (2026-12-26) carries the same seven ROM builds as 0.6.1 (`guest/` did not change). 0.6.1 (2026-12-26) carries the same seven ROM builds as 0.6.0 (`guest/` did not change). 0.6.0 (2026-12-25) carries new builds of the Android 4.4, 5.1 and 7.1 ROMs from its tag's `guest/`, and the same 9, 11, 12 and 13 builds as 0.5.0. 0.5.0 (2026-12-22) carries the same seven ROM builds as 0.4.2 (`guest/` did not change). 0.4.2 (2026-12-20) carries the same seven ROM builds as 0.4.1 (`guest/` did not change). 0.4.1 (2026-12-19) carries the same seven ROM builds as 0.4.0 (`guest/` did not change). 0.4.0 (2026-12-17) carries the same seven ROM builds as 0.3.0 (`guest/` did not change). 0.3.0 (2026-12-15) carries a rebuilt Android 4.4 ROM (`gralloc44.py`, built from `guest/` as at its tag) and the same other six ROM builds as 0.2.3. 0.2.2 (2026-12-11) adds Nestbox's Android 11, 12 and 13 ROMs, built from its tag's `guest/` (rom-build.md section 11), and carries the same four older ROM builds as 0.2.0 (their sources are unchanged in effect: `guest/`'s changes apply to Android 10 and later). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
+`github.com/BrainCluster/nestbox/releases/tag/v0.1.0` (section 8). 0.7.3 (2027-01-01) carries the same seven ROM builds as 0.7.2 (`guest/` did not change). 0.7.2 (2027-01-01) was made a pre-release on the day it came out: new Android 11 to 13 guests never finished their first boot (syscalls.md, `adbd`). It carries new builds of the Android 9, 12 and 13 ROMs, made on 2026-12-31 from `guest/` at b17097e or just before it, and the same 4.4, 5.1, 7.1 and 11 builds as 0.7.1; `guest/` at its tag has two patches (`pendingsurface.py`, `satellites.py`) that no ROM has yet: `nb-run` makes the same changes at boot. 0.7.1 (2026-12-30) carries new builds of the Android 9, 11, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4, 5.1 and 7.1 builds as 0.7.0. 0.7.0 (2026-12-29) carries new builds of all seven ROMs, made on 2026-12-28 and 2026-12-29 from its tag's `guest/`. 0.6.5 (2026-12-28) carries the same seven ROM builds as 0.6.4; `guest/` at its tag has two sound patches (`frameworks_av`, `frameworks_wilhelm`) that they do not have yet. 0.6.4 (2026-12-27) carries the same seven ROM builds as 0.6.3 (`guest/` did not change). 0.6.3 (2026-12-26) carries new builds of the Android 5.1, 7.1, 9, 12 and 13 ROMs from its tag's `guest/`, and the same 4.4 and 11 builds as 0.6.2. 0.6.2 (2026-12-26) carries the same seven ROM builds as 0.6.1 (`guest/` did not change). 0.6.1 (2026-12-26) carries the same seven ROM builds as 0.6.0 (`guest/` did not change). 0.6.0 (2026-12-25) carries new builds of the Android 4.4, 5.1 and 7.1 ROMs from its tag's `guest/`, and the same 9, 11, 12 and 13 builds as 0.5.0. 0.5.0 (2026-12-22) carries the same seven ROM builds as 0.4.2 (`guest/` did not change). 0.4.2 (2026-12-20) carries the same seven ROM builds as 0.4.1 (`guest/` did not change). 0.4.1 (2026-12-19) carries the same seven ROM builds as 0.4.0 (`guest/` did not change). 0.4.0 (2026-12-17) carries the same seven ROM builds as 0.3.0 (`guest/` did not change). 0.3.0 (2026-12-15) carries a rebuilt Android 4.4 ROM (`gralloc44.py`, built from `guest/` as at its tag) and the same other six ROM builds as 0.2.3. 0.2.2 (2026-12-11) adds Nestbox's Android 11, 12 and 13 ROMs, built from its tag's `guest/` (rom-build.md section 11), and carries the same four older ROM builds as 0.2.0 (their sources are unchanged in effect: `guest/`'s changes apply to Android 10 and later). 0.2.1 (2026-12-11) carries the same four ROM builds as 0.2.0 (`guest/` did not change). 0.2.0 (2026-12-08) carries all four of Nestbox's ROMs, rebuilt from its
 tag's `guest/` on one pod (`build/pod-all.sh`, 1 h 40 min). Code: `tools/nb.py release`,
 `.github/workflows/release.yml`, `app/.../Updates.kt`,
 `runtime/nb-supervisor/src/rompkg.rs` (ROM updates).
@@ -85,6 +85,13 @@ python tools/nb.py release finish 0.1.0 --publish
 
 Push `main` first and wait until CI passes before you push the tag: the
 release is built from the tagged commit.
+
+Before the tag, make a **new** virtual phone from every ROM the release
+carries, with the release's code: `nb.py instrument --class
+org.nestbox.app.VmJobsTest --arg rom_id=<id>` does it and checks that
+Android stays up. 0.7.2 was
+tested only in guests that were set up already, and new ones crashed in
+their first boot.
 
 `release finish` downloads CI's `nestbox-<version>-unsigned.apk` from the
 draft, signs it with `apksigner` (`--alignment-preserved`, v2 and v3), checks
@@ -209,8 +216,9 @@ Obtainium needs nothing: it reads GitHub releases and picks
 
 ## 6. The app online
 
-The app goes online only when the user asks (docs/PLAN.md: no telemetry,
-no network access but user-initiated downloads):
+The app goes online by itself only for the update check when it is opened
+(from 0.7.3, the maintainer's decision of 2027-01-01); everything else the user
+asks for (docs/PLAN.md: no telemetry):
 
 - **Get** next to a system in the Systems tab's Download list
   (`RomCatalog.kt`): the release's ROMs, each at
@@ -234,8 +242,11 @@ no network access but user-initiated downloads):
   are; it downloads the release's package, which replaces the installed
   build (section 7). The builds found are kept in the app, so the buttons
   stay until the ROM is updated. ROMs the importer would not replace
-  (unsigned, or without a build version) get none. Nothing else is sent,
-  and nothing is checked on its own.
+  (unsigned, or without a build version) get none. Nothing else is sent.
+- **Check when Nestbox opens** in the same menu, on by default: the same
+  check when the app is opened, at most every 15 minutes. A newer app is
+  offered on a card on the home screen, newer ROMs by the Systems tab's
+  number; without a connection nothing is said.
 
 ### 6.1 The app's own update
 

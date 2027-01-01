@@ -62,6 +62,15 @@ class UpdatesTest {
     }
 
     @Test
+    fun checksWhenOpened() {
+        val now = 1_800_000_000_000
+        assertTrue(Updates.due(0, now))
+        assertFalse(Updates.due(now - 1000, now))
+        assertTrue(Updates.due(now - Updates.ON_OPEN_MS, now))
+        assertTrue(Updates.due(now + 1000, now))
+    }
+
+    @Test
     fun whatCanReplaceTheApp() {
         val own = AppUpdate.Identity("org.nestbox.app", 702, setOf("key"))
         assertNull(AppUpdate.wrong(own, own.copy(version = 703)))

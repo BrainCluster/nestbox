@@ -202,7 +202,8 @@ Kotlin, Jetpack Compose, single-activity. Two processes: UI and `:vm`
 (foreground service, type `specialUse`). Onboarding checks ABI support, page
 size, free space and the phantom-process limit, and can fix the last one via
 root or Shizuku, or shows the adb command. No network access except
-user-initiated ROM download with checksum and signature verification.
+user-initiated ROM download with checksum and signature verification, and
+(from 0.7.3) the update check when the app opens, which can be turned off.
 
 ## 5. Technology choices
 

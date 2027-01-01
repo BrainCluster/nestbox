@@ -1975,7 +1975,8 @@ mod android {
             // 11's guest adbd listened on TCP 5555 of every interface. It is
             // not hidden but replaced by a program that does nothing:
             // system_server starts adbd itself when USB debugging is turned
-            // on, and crashes if there is nothing to start.
+            // on, which SdkSetup does at a new guest's first boot, and
+            // crashes if there is nothing to start.
             ("/apex/com.android.adbd/bin/adbd".into(), idle_adbd.clone()),
         ];
         if matches!(rom.android_api, 24 | 25) {

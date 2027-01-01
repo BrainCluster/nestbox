@@ -85,7 +85,8 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         VmClient.bind(this)
-        if (savedInstanceState == null) AppUpdate.reset(this)
+        val firstOpen = savedInstanceState == null
+        if (firstOpen) AppUpdate.reset(this)
         lifecycleScope.launch {
             // Android's question about an update: only from the front.
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -108,6 +109,8 @@ class MainActivity : ComponentActivity() {
                     var installInto by remember { mutableStateOf<String?>(null) }
                     var updateChecking by remember { mutableStateOf(false) }
                     var update by remember { mutableStateOf<Updates.Result?>(null) }
+                    var appUpdateFound by remember { mutableStateOf<Updates.Result.Found?>(null) }
+                    var checksOnOpen by remember { mutableStateOf(Updates.checksOnOpen(this@MainActivity)) }
                     val appUpdate by AppUpdate.state.collectAsState()
                     var romCheck by remember { mutableStateOf(Updates.loadRomCheck(this@MainActivity)) }
                     val scope = rememberCoroutineScope()
@@ -139,6 +142,22 @@ class MainActivity : ComponentActivity() {
                     }
                     val pickRom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         if (uri != null) runImport(Source.File(uri), allowUnsigned = false)
+                    }
+
+                    suspend fun check(): Updates.Result {
+                        val found = withContext(Dispatchers.IO) {
+                            Updates.check(appVersion.ifEmpty { "0" }, Library.roms(filesDir).map { it.id }.toSet())
+                        }
+                        if (found is Updates.Result.Found) {
+                            romCheck = romCheck.with(found, System.currentTimeMillis())
+                            Updates.saveRomCheck(this@MainActivity, romCheck)
+                            appUpdateFound = found.takeIf { it.appUpdate }
+                        }
+                        return found
+                    }
+                    // Quiet: without a connection nothing is said.
+                    LaunchedEffect(Unit) {
+                        if (firstOpen && Updates.dueOnOpen(this@MainActivity)) check()
                     }
 
                     val actions = remember {
@@ -208,17 +227,18 @@ class MainActivity : ComponentActivity() {
                             override fun checkUpdates() {
                                 updateChecking = true
                                 scope.launch {
-                                    val found = withContext(Dispatchers.IO) {
-                                        val app = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
-                                        Updates.check(app, Library.roms(filesDir).map { it.id }.toSet())
-                                    }
-                                    if (found is Updates.Result.Found) {
-                                        romCheck = romCheck.with(found, System.currentTimeMillis())
-                                        Updates.saveRomCheck(this@MainActivity, romCheck)
-                                    }
-                                    update = found
+                                    update = check()
                                     updateChecking = false
                                 }
+                            }
+
+                            override fun showUpdate() {
+                                update = appUpdateFound
+                            }
+
+                            override fun setChecksOnOpen(on: Boolean) {
+                                checksOnOpen = on
+                                Updates.setChecksOnOpen(this@MainActivity, on)
                             }
 
                             override fun dismissUpdate() {
@@ -259,6 +279,8 @@ class MainActivity : ComponentActivity() {
                             updateChecking = updateChecking,
                             update = update,
                             appUpdate = appUpdate,
+                            appUpdateFound = appUpdateFound,
+                            checksOnOpen = checksOnOpen,
                             romCheck = romCheck,
                             lastScreens = lastScreens,
                             appVersion = appVersion,

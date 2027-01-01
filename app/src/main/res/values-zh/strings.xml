@@ -229,6 +229,7 @@
     <string name="updates_release_page">发布页面</string>
     <string name="updates_available">有可用更新</string>
     <string name="updates_check">检查更新</string>
+    <string name="updates_on_open">打开 Nestbox 时检查更新</string>
     <string name="updates_checking">正在检查…</string>
     <string name="updates_rom_new_build">有新的系统版本 %1$s。已创建的虚拟机保留原有系统版本；新建的虚拟机会使用新版本。</string>
     <string name="updates_updating">正在更新…</string>

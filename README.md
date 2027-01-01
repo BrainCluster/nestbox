@@ -105,8 +105,9 @@ virtual phone:
 
 **Privacy and distribution**
 
-- No accounts, no ads, no telemetry. Nestbox goes online only when you ask
-  it to: downloading a ROM, or checking for updates and installing one.
+- No accounts, no ads, no telemetry. Nestbox itself goes online only to
+  ask GitHub for a newer version when you open it, which you can turn off in
+  the menu, and for what you download.
 - No Google apps or services are included. You can install microG or any
   app store yourself.
 - Reproducible builds: the release APK can be rebuilt byte for byte from

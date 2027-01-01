@@ -117,6 +117,16 @@ check "the framebuffer device is shared" '[ -c /dev/graphics/fb0 ]'
 
 # Some apps do not run with it.
 check "USB debugging is off" '[ "$(settings get global adb_enabled)" != 1 ]'
+# Turned on, as SdkSetup does at a new guest's first boot: system_server then
+# starts adbd, and from Android 11 on it crashed when it could not (0.7.2).
+if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
+    ss=$(pidof system_server)
+    settings put global adb_enabled 1
+    sleep 4
+    check "turning USB debugging on does not crash Android" \
+        '[ -n "$ss" ] && [ "$(pidof system_server)" = "$ss" ]'
+    settings put global adb_enabled 0
+fi
 
 # No camera: an app that asks for a photo hears that it was cancelled
 # (NestboxDisplay's NoCameraActivity), where the Camera app crashed.

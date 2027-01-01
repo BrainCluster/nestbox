@@ -9,11 +9,12 @@ import java.net.URL
 
 /**
  * Releases on GitHub (card R8, docs/specs/release.md section 5). The app
- * goes online only when the user asks: **Download ROM…** (whose address
- * starts as the latest release's ROM) and **Check for updates**, which
- * reads the latest release and the manifests of the installed ROMs it
- * carries. Nothing is sent but the requests themselves; nothing is checked
- * on its own.
+ * goes online by itself for one thing, the update check when it is opened,
+ * which the user can turn off ([checksOnOpen]); everything else is asked
+ * for: **Download ROM…** (whose address starts as the latest release's ROM)
+ * and **Check for updates**. A check reads the latest release and the
+ * manifests of the installed ROMs it carries. Nothing is sent but the
+ * requests themselves.
  */
 object Updates {
     const val REPO = "BrainCluster/nestbox"
@@ -170,6 +171,31 @@ object Updates {
         check.builds.forEach { (id, build) -> e.putString(PREF_ROM + id, build) }
         e.apply()
     }
+
+    /** Apart from [PREFS], which each check writes anew. */
+    private const val SETTINGS = "update-settings"
+    private const val PREF_ON_OPEN = "on-open"
+    private const val PREF_TRIED = "tried"
+    /** Opening the app again and again asks GitHub only once in this time. */
+    const val ON_OPEN_MS = 15 * 60_000L
+
+    private fun settings(context: Context) = context.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+
+    /** **Check when Nestbox opens**, on unless the user turned it off. */
+    fun checksOnOpen(context: Context): Boolean = settings(context).getBoolean(PREF_ON_OPEN, true)
+
+    fun setChecksOnOpen(context: Context, on: Boolean) = settings(context).edit().putBoolean(PREF_ON_OPEN, on).apply()
+
+    /** Whether to check now that the app opens; if so, notes the time. */
+    fun dueOnOpen(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+        val p = settings(context)
+        if (!p.getBoolean(PREF_ON_OPEN, true) || !due(p.getLong(PREF_TRIED, 0), now)) return false
+        p.edit().putLong(PREF_TRIED, now).apply()
+        return true
+    }
+
+    /** A clock that was set back does not stop the checks. */
+    fun due(tried: Long, now: Long): Boolean = now - tried !in 0 until ON_OPEN_MS
 
     private fun get(url: String): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection

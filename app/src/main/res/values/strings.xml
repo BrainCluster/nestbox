@@ -229,6 +229,7 @@
     <string name="updates_release_page">Release page</string>
     <string name="updates_available">Updates available</string>
     <string name="updates_check">Check for updates</string>
+    <string name="updates_on_open">Check when Nestbox opens</string>
     <string name="updates_checking">Checking…</string>
     <string name="updates_rom_new_build">Build %1$s is available. Virtual phones you already made keep their build; new ones get the update.</string>
     <string name="updates_updating">Updating…</string>
