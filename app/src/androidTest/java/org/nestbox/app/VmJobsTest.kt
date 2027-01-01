@@ -43,6 +43,28 @@ class VmJobsTest {
         throw AssertionError("$id not ${VmState.name(state)} after $seconds s: ${VmClient.slots.value}")
     }
 
+    private fun guest(id: String, command: String): String =
+        GuestShell.run(app, listOf("/system/bin/sh", "-c", command), 20, id).output
+
+    /** The pid of the guest's system_server; null when it does not run. Old `ps` takes no -A. */
+    private fun systemServer(id: String): String? =
+        guest(id, "ps -A 2>/dev/null | grep system_server || ps | grep system_server").lineSequence()
+            .firstOrNull { it.trim().endsWith("system_server") }?.trim()?.split(Regex("\\s+"))?.get(1)
+
+    /**
+     * The first boot goes on after `sys.boot_completed`: the image's setup
+     * app runs then. In 0.7.2 it crashed Android 11 to 13 every time, and
+     * each round reported a completed boot.
+     */
+    private fun assertStaysUp(id: String) {
+        Thread.sleep(5_000)
+        val first = systemServer(id)
+        assertTrue("system_server runs", first != null)
+        Thread.sleep(25_000)
+        assertEquals("Android did not restart", first, systemServer(id))
+        assertEquals("the setup is done", "1", guest(id, "settings get global device_provisioned").trim())
+    }
+
     @Test
     fun createBootDelete() {
         val wanted = InstrumentationRegistry.getArguments().getString("rom_id")
@@ -71,6 +93,7 @@ class VmJobsTest {
         // It boots, with the shared folder linked in.
         assertEquals(VmClient.Start.STARTED, VmClient.start(c.id))
         awaitState(c.id, VmState.RUNNING, 300)
+        assertStaysUp(c.id)
         assertFalse("a running phone is not deleted", VmClient.deleteContainer(c.id))
         VmClient.stop(c.id)
         awaitState(c.id, VmState.STOPPED, 30)

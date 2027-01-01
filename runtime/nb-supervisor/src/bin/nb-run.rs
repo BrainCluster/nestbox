@@ -1845,6 +1845,17 @@ mod android {
             "00000000000000000000000000000001 01 80 10 80       lo\n",
         )?;
         let hw = &prof.hardware;
+        let idle_adbd = dir.join("adbd");
+        put(
+            boot,
+            &idle_adbd,
+            "#!/system/bin/sh\nwhile sleep 86400; do :; done\n",
+        )?;
+        ctx(
+            fs::set_permissions(&idle_adbd, fs::Permissions::from_mode(0o755)),
+            "chmod",
+            &idle_adbd,
+        )?;
         let mut bound: Vec<(String, PathBuf)> = vec![
             ("/sys/class/power_supply".into(), power.clone()),
             ("/sys/class/net".into(), sysnet.clone()),
@@ -1859,8 +1870,12 @@ mod android {
             ("/system/bin/adbd".into(), disabled.clone()),
             // Android 11 and later: in its APEX module, which `nb.py rootfs
             // fetch` unpacks to /apex (card E11). Missed at first: Android
-            // 11's guest adbd listened on TCP 5555 of every interface.
-            ("/apex/com.android.adbd/bin/adbd".into(), disabled.clone()),
+            // 11's guest adbd listened on TCP 5555 of every interface. It is
+            // not hidden but replaced by a program that does nothing:
+            // system_server starts adbd itself when USB debugging is turned
+            // on, which SdkSetup does at a new guest's first boot, and
+            // crashes if there is nothing to start.
+            ("/apex/com.android.adbd/bin/adbd".into(), idle_adbd.clone()),
         ];
         if matches!(rom.android_api, 24 | 25) {
             // Cameras and phones on a USB port, which the guest has not.
