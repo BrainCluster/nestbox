@@ -172,7 +172,7 @@ private fun SystemTab(state: DisplayMenuState, actions: DisplayMenuActions, clos
     LaunchedEffect(state.containerId) {
         while (true) {
             runCatching {
-                val s = VmStats.sample(ctx, VmClient.slotOf(state.containerId) ?: 0)
+                val s = withContext(Dispatchers.IO) { VmStats.sample(ctx, VmClient.slotOf(state.containerId) ?: 0) }
                 memGb = s.guestMemKb / 1024.0 / 1024.0
             }
             runCatching {

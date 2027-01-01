@@ -760,15 +760,18 @@ A running virtual phone's card on the home screen has a Stats button,
 and the menu over its screen (section 13) a Stats item. Both open
 `VmStatsDialog`, which reads `VmStats.sample` every 2 s while it is open:
 
-- every process under the app's uid in `/proc`, except the app's own
-  (told apart by command line: the home screen's process and `:vm`). The
+- every process in `/proc` under the slot's process (`:vm`), which tells its
+  id and memory itself (`IVmService.pid`, `memoryKb`): a release build's
+  processes are not dumpable, so `/proc` (`hidepid=invisible`) hides them
+  from each other. Looked up by command line before 2027-01-01, they were
+  found in debug builds only, and a release showed no memory and no CPU. The
   guest's processes all run as that uid in the app's SELinux domain, so
   the app may read their `status`, `stat` and `smaps_rollup` (`run-as`
   may not: another domain). Their command line is Nestbox's loader; their
   kernel name (`comm`) is the guest's own (`system_server`, or the last 15
   characters of a package name, shown with "…");
 - memory: the guest's processes' PSS summed (RSS where `smaps_rollup`
-  cannot be read), `:vm`'s PSS (the supervisor's services and the GPU
+  cannot be read), `:vm`'s own PSS (the supervisor's services and the GPU
   renderer), and the phone's free memory (`ActivityManager.MemoryInfo`);
 - processor: the guest's CPU time between two readings over the elapsed
   time and the phone's cores; a process that started in between counts

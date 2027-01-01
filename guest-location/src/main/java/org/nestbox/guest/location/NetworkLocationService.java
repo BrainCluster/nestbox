@@ -38,6 +38,7 @@ public class NetworkLocationService extends Service {
         super.onCreate();
         provider = new Provider(this);
         enableOnce();
+        FirstBoot.keepUsbDebuggingOff(this);
     }
 
     @Override

@@ -233,6 +233,9 @@ object VmClient {
         return if (call(slot.index, false) { it.start(containerId, gpu) }) Start.STARTED else Start.FAILED
     }
 
+    /** [slot]'s process id and memory in KB, or null if it does not answer. */
+    fun processOf(slot: Int): Pair<Int, Long>? = call(slot, null) { it.pid() to it.memoryKb() }
+
     fun stop(containerId: String) = call(slotOf(containerId), Unit) { it.stop() }
 
     /** The slot each phone's surface was last attached in, to detach it there after the phone stopped. */

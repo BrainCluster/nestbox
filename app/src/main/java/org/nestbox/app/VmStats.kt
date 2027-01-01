@@ -11,9 +11,11 @@ import java.io.File
 /**
  * A running virtual phone's numbers, from `/proc` (display-input.md
  * section 14). Every guest process runs as the app's own user and SELinux
- * domain, so the app may read theirs; its own processes (the home screen's
+ * domain, so the app may read theirs. Its own processes (the home screen's
  * and the slots' `:vm` processes, which also hold the GPU renderers) are
- * told apart by name. Several phones can run at once (card P5): a phone's
+ * hidden from each other in a release build: Android makes them not
+ * dumpable, and /proc is mounted with hidepid. So a slot's process tells
+ * its id and memory itself ([VmClient.processOf]). Several phones can run at once (card P5): a phone's
  * processes are those under its slot's process, since its supervisor,
  * their ancestor, is that process's child.
  * Memory is PSS (`smaps_rollup`), so pages the processes share are counted
@@ -66,17 +68,14 @@ object VmStats {
         val me = Process.myUid()
         val pkg = context.packageName
         val all = ArrayList<Proc>()
-        var service: Proc? = null
+        val service = VmClient.processOf(slot)?.let { (pid, kb) -> Proc(pid, pkg + VmSlots.process(slot), kb, 0, 0) }
         for (dir in File("/proc").listFiles().orEmpty()) {
             val pid = dir.name.toIntOrNull() ?: continue
             val (cmd, p) = read(dir, pid, me) ?: continue
             // The app's own processes by their command line: their kernel
-            // names are cut short (".nestbox.app:vm").
-            when {
-                cmd == pkg + VmSlots.process(slot) -> service = p
-                cmd == pkg || cmd?.startsWith("$pkg:") == true -> {}
-                else -> all += p
-            }
+            // names are cut short (".nestbox.app:vm"). Only a debug build
+            // sees them here.
+            if (cmd != pkg && cmd?.startsWith("$pkg:") != true) all += p
         }
         val guest = service?.let { descendants(all, it.pid) } ?: emptyList()
         val mi = ActivityManager.MemoryInfo()

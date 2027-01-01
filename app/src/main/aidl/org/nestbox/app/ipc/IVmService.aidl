@@ -77,4 +77,11 @@ interface IVmService {
     boolean deleteRom(String romId);
 
     JobStatus job();
+
+    /**
+     * This slot's process id and its memory (PSS, in KB), for VmStats: a
+     * release build's processes are hidden from each other in /proc.
+     */
+    int pid();
+    long memoryKb();
 }

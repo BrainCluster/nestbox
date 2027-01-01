@@ -240,6 +240,10 @@ open class VmService : Service() {
         override fun deleteRom(romId: String) = slot == 0 && jobStarted(jobs.deleteRom(romId))
 
         override fun job(): JobStatus = jobs.status()
+
+        override fun pid() = android.os.Process.myPid()
+
+        override fun memoryKb() = android.os.Debug.getPss()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder

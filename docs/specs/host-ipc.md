@@ -176,6 +176,9 @@ boolean createContainer(String romId, String name);
 boolean deleteContainer(String containerId);              // not while it runs
 boolean deleteRom(String romId);
 JobStatus job();
+// This slot's process id and PSS in KB, for VmStats (display-input.md section 14).
+int pid();
+long memoryKb();
 // IVmCallback:
 void onJob(in JobStatus job);
 ```

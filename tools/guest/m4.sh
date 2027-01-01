@@ -125,6 +125,7 @@ if [ "$(getprop ro.build.version.sdk)" -ge 30 ]; then
     sleep 4
     check "turning USB debugging on does not crash Android" \
         '[ -n "$ss" ] && [ "$(pidof system_server)" = "$ss" ]'
+    check "it stays on once the first boot is over" '[ "$(settings get global adb_enabled)" = 1 ]'
     settings put global adb_enabled 0
 fi
 

@@ -76,6 +76,10 @@ class MultiPhoneTest {
             val statsB = VmStats.sample(app, slotB)
             assertTrue("processes of $a", statsA.guest.size > 5)
             assertTrue("processes of $b", statsB.guest.size > 5)
+            for (s in listOf(statsA, statsB)) {
+                println("stats: ${s.guest.size} processes, ${s.guestMemKb} KB; ${s.service}, seen in /proc: ${java.io.File("/proc/${s.service?.pid}").exists()}")
+            }
+            assertTrue("memory", statsA.guestMemKb > 0 && statsB.guestMemKb > 0 && statsA.service!!.memKb > 0)
             assertTrue("no process in both", statsA.guest.map { it.pid }.intersect(statsB.guest.map { it.pid }.toSet()).isEmpty())
 
             // One stops; the other keeps running.

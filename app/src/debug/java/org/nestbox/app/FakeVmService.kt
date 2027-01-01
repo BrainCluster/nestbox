@@ -108,6 +108,10 @@ class FakeVmService : Service() {
         override fun deleteRom(romId: String) = false
 
         override fun job(): JobStatus = job
+
+        override fun pid() = Process.myPid()
+
+        override fun memoryKb() = 1234L
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
