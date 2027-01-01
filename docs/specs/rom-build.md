@@ -615,7 +615,7 @@ ROM's radio daemon reads `rild.libpath`, the ROM sets
 
 ## 12. Android 14: `nbox14_arm64`
 
-Not built yet (2027-01-01). Prepared and checked against the source files of
+Built on 2027-01-01 (about an hour on 32 processors, 489 MB) from
 `android-security-14.0.0_r32`, the newest tag of the line Google's tested
 image comes from (`UE1A`); the quarterly releases of 14 (tags from
 `android-14.0.0_r29` on) have another build system and another emulator device.
@@ -625,10 +625,11 @@ As section 11, except:
 | | |
 |---|---|
 | Device | the 64-bit phone in `device/generic/goldfish` (`sdk_phone64_arm64`); the 32-bit side is gone |
-| APEX | Android 14 makes `.apex` files only, and its apexd wants to find them (syscalls.md section 22). `mkrootfs.py` unpacks each to `/apex/<name>` with the build's own `debugfs_static`, and `slimapex.py` leaves in the file only what apexd reads: 310 MiB of files become 5 for Google's image |
+| APEX | Android 14 makes `.apex` files only, and its apexd wants to find them (syscalls.md section 22). `mkrootfs.py` unpacks each to `/apex/<name>` with the build's own `debugfs_static`, and `slimapex.py` leaves in the file only what apexd reads: 310 MiB of files become 5 for Google's image. This tag can still build modules as directories, but its init does not know them: `OVERRIDE_TARGET_FLATTEN_APEX` is false here |
 | `fastpath.py` | libc's `renameat` is `renameat2` |
 | `hwcvsync.py`, `keeplistening.py`, `satellites.py` | the same changes in their new places (`hwc3`, `VsyncSchedule`, `GnssHwListener.cpp`) |
 | `oldapps.py` | new: the package manager takes apps made for versions before 6.0, whoever installs them |
 
-The renderControl encoder of the new build needs an entry in nb-run's
-`PATCHES`, as every build of it.
+As in 11 to 13, telephony, Bluetooth and NFC stay in the image, so
+`additionstest` is not for it. The renderControl encoder of every build needs
+an entry in nb-run's `PATCHES`; this one's is there.

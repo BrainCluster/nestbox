@@ -1119,6 +1119,15 @@ def guest_ui_dump() -> str:
     return ui
 
 
+def close_old_app_notice() -> None:
+    """Android 14 tells of an app made for Android 8.1 or older, as the test
+    app is, in a window over whatever is in front."""
+    for _ in range(4):
+        time.sleep(0.5)
+        if "DeprecatedTargetSdkVersionDialog" in guest_sh("dumpsys window | grep mCurrentFocus"):
+            guest_sh("input keyevent 4")
+
+
 def guest_find_row(text: str) -> tuple[int, int] | None:
     """The centre of the row with `text` in the list in front, which is
     scrolled down until the row shows: where it is depends on the ROM's
@@ -1238,9 +1247,10 @@ def cmd_guest_uitest(args) -> int:
     frame = screen_rgbx()
     if frame:
         # The app drawer is a near-white page; the home screen a wallpaper
-        # (light or dark, but coloured).
+        # (light or dark, but coloured). Android 14's has the wallpaper's tint.
+        floor = 205 if int(guest_sh("getprop ro.build.version.sdk").strip() or 0) >= 34 else 225
         px = [frame[i:i + 3] for i in range(0, len(frame) - 3, 4 * 997)]
-        white = sum(1 for c in px if min(c) > 225) / max(1, len(px))
+        white = sum(1 for c in px if min(c) > floor) / max(1, len(px))
         print(f"# {white:.0%} of sampled pixels are near white")
         check("a swipe up from the dock opens the app drawer", white > 0.6)
     else:
@@ -1305,6 +1315,7 @@ def cmd_guest_displaytest(args) -> int:
           f"{len(frame)} bytes, {colours} colours")
 
     # A tap where uiautomator says the "Display" row of Settings is.
+    close_old_app_notice()
     guest_sh("am force-stop com.android.settings; am start -W -n com.android.settings/.Settings")
     check("settings opens", wait_focus(SETTINGS_PAGE))
     time.sleep(1)
@@ -1872,6 +1883,7 @@ def cmd_guest_keytest(_args) -> int:
 
     guest_sh("logcat -c; sh /system/bin/am start -W -f 0x10008000 -n "
              f"{HELLO_PKG}/.TextActivity | grep Status")
+    close_old_app_notice()
     for _ in range(20):
         if "TextActivity" in guest_sh("dumpsys window windows | grep mCurrentFocus"):
             break

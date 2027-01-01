@@ -171,8 +171,10 @@ build() {
             nestbox_new_tree "${target%-*}"
             # The sandbox has no loop devices for apexd: modules as
             # directories (mkrootfs.py moves them to /apex/<name>). Android
-            # 14 makes only .apex files, which mkrootfs.py unpacks.
+            # 14's init does not know those: its build makes .apex files,
+            # which mkrootfs.py unpacks.
             export OVERRIDE_TARGET_FLATTEN_APEX=true OVERRIDE_PRODUCT_COMPRESSED_APEX=false
+            case "$target" in nbox14_*) export OVERRIDE_TARGET_FLATTEN_APEX=false ;; esac
             # Nestbox changes no API; Android 11's test API lint
             # failed on the unchanged tree.
             export WITHOUT_CHECK_API=true ;;

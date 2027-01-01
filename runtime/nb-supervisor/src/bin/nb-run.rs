@@ -1169,6 +1169,40 @@ mod android {
                 },
             ],
         },
+        // Android 14, Nestbox's ROM.
+        Patch {
+            guest: ENCODER64,
+            name: "lib_renderControl_enc.so",
+            edits: &[
+                Edit {
+                    offset: 0x9174,
+                    old: &[0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x02, 0xa9],
+                    new: &ZERO64,
+                },
+                Edit {
+                    offset: 0xaa6c,
+                    old: &[
+                        0xff, 0xc3, 0x02, 0xd1, 0xfd, 0x7b, 0x05, 0xa9, 0xfc, 0x6f, 0x06, 0xa9,
+                        0xfa, 0x67, 0x07, 0xa9, 0xf8, 0x5f, 0x08, 0xa9, 0xf6, 0x57, 0x09, 0xa9,
+                        0xf4, 0x4f, 0x0a, 0xa9,
+                    ],
+                    new: &[
+                        0xe2, 0x03, 0x06, 0x2a, // mov w2, w6: x = format
+                        0xe3, 0x03, 0x07, 0x2a, // mov w3, w7: y = type
+                        0xe4, 0x0b, 0x40, 0xb9, // ldr w4, [sp, #8]: width = pixels_size
+                        0x25, 0x00, 0x80, 0x52, // mov w5, #1: height
+                        0x26, 0x21, 0x83, 0x52, // mov w6, #0x1909: format = GL_LUMINANCE
+                        0x27, 0x80, 0x82, 0x52, // mov w7, #0x1401: type = GL_UNSIGNED_BYTE
+                        0xf0, 0xfa, 0xff, 0x17, // b rcUpdateColorBuffer's encoder
+                    ],
+                },
+                Edit {
+                    offset: 0xc83c,
+                    old: &[0xff, 0x43, 0x02, 0xd1, 0xfd, 0x7b, 0x03, 0xa9],
+                    new: &RET64,
+                },
+            ],
+        },
         // Android 11, Nestbox's ROM, 32-bit (Thumb): the codecs use it. The
         // same, but only x and y are in registers.
         Patch {

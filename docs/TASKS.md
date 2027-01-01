@@ -113,8 +113,12 @@ is in syscalls.md section 22.
   `PATCHES`); a ROM of our own needs its own entry.
 - The image's SdkSetup turns USB debugging on at the first boot (syscalls.md
   section 22, `adbd`).
-- Still to do: a ROM of our own. Its device, patches and packing are written
-  (rom-build.md section 12), not built.
+- **Our own ROM** (`nbox-14-arm64`, rom-build.md section 12), built and
+  tested on the F3 the same day: a new phone made from it starts and stays up
+  (`VmJobsTest`), `m4` 30 of 30, and the install, audio, key, display and
+  screen suites pass. Of the emulator image's test apps, 13 of 14 run; the
+  other one stops on Android 13 too. Still to do: the release and the app's
+  list of ROMs.
 
 ### M7 in progress (2026-12-06): Android 13 (E11)
 
