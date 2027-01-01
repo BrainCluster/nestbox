@@ -1179,6 +1179,43 @@ mod android {
         },
     ];
 
+    const GNSS: &str = "/vendor/bin/hw/android.hardware.gnss@2.0-service.ranchu";
+
+    /// Android 11 to 13's emulator GPS lists the satellites of each fix
+    /// without saying that it uses them: apps that look at the satellites
+    /// saw a fix made of none. Here each has all four flags (with ephemeris
+    /// and almanac, used, frequency known). ROMs built later have it in the
+    /// source (`guest/patches/device_goldfish/satellites.py`).
+    const GNSS_PATCHES: &[Patch] = &[
+        Patch {
+            guest: GNSS,
+            name: "gnss11",
+            edits: &[Edit {
+                offset: 0x8c7c,
+                old: &[0x0b, 0x01, 0x80, 0x52, 0xac, 0x83, 0x5e, 0xf8],
+                new: &[0xeb, 0x01, 0x80, 0x52], // mov w11, #15
+            }],
+        },
+        Patch {
+            guest: GNSS,
+            name: "gnss12",
+            edits: &[Edit {
+                offset: 0x9498,
+                old: &[0x0b, 0x01, 0x80, 0x52, 0xac, 0x83, 0x5e, 0xf8],
+                new: &[0xeb, 0x01, 0x80, 0x52], // mov w11, #15
+            }],
+        },
+        Patch {
+            guest: GNSS,
+            name: "gnss13",
+            edits: &[Edit {
+                offset: 0x9490,
+                old: &[0x0b, 0x01, 0x80, 0x52, 0xac, 0x83, 0x5e, 0xf8],
+                new: &[0xeb, 0x01, 0x80, 0x52], // mov w11, #15
+            }],
+        },
+    ];
+
     /// Writes the patched copy of each binary whose bytes are the expected
     /// ones to `<dir>/patched` and returns the bindings for them. A binary
     /// for which that holds for none of its patches (another build of the
@@ -1209,6 +1246,10 @@ mod android {
             let dst = out.join(p.name);
             if fs::read(&dst).ok().as_deref() != Some(&data[..]) {
                 ctx(fs::write(&dst, &data), "write", &dst)?;
+                // It may be a program.
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::Permissions::from_mode(0o755);
+                ctx(fs::set_permissions(&dst, mode), "chmod", &dst)?;
             }
             bound.push((p.guest.to_string(), dst));
         }
@@ -1862,6 +1903,9 @@ mod android {
         }
         if rom.android_api == 28 && goldfish {
             bound.extend(patched_binaries(&dir, EGL9_PATCHES)?);
+        }
+        if dir.join("root").join(&GNSS[1..]).exists() {
+            bound.extend(patched_binaries(&dir, GNSS_PATCHES)?);
         }
         if rom.android_api >= 21 {
             // The Camera app crashes without a camera, whoever opens it. An

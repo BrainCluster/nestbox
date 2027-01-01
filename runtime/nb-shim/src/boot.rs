@@ -400,7 +400,7 @@ pub unsafe fn loader_main(sp: *mut usize) -> ! {
         if trap::install_handler() < 0 {
             die(b"cannot install the SIGSYS handler", 126);
         }
-        trap::install_fault_reporter();
+        trap::install_fault_handlers();
         if st().filter_installed == 0 {
             let r = trap::install_filter();
             if r < 0 {

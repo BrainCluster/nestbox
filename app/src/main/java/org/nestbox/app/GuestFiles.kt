@@ -18,6 +18,9 @@ import java.io.File
  * section 11) goes to /system/priv-app as well, for every ROM: no ROM
  * builds it in.
  *
+ * NestboxLocation (guest-location/, the "network" location provider, gps.md)
+ * goes there too, if the ROM has the signature it needs.
+ *
  * The shared folder (card X2): the guest's /sdcard/Shared is a link to the
  * app's folder on the phone's shared storage, Android/data/<app>/files/
  * Shared, which the phone's file manager and a PC over USB can reach.
@@ -83,6 +86,34 @@ object GuestFiles {
     fun rotationRequestFile(context: Context, id: String) =
         File(Vm.containerDir(context, id), "$DISPLAY_FILES/request")
 
+    private const val LOCATION_ASSET = "guest/NestboxLocation.apk"
+    private const val LOCATION_NAME = "NestboxLocation"
+    /** From here on the system looks for its apps in folders of their own. */
+    private const val APP_FOLDERS_API = 21
+
+    private fun installLocation(context: Context, id: String, privApp: File) {
+        val folders = Library.containerApi(Vm.containerDir(context, id)) >= APP_FOLDERS_API
+        val own = File(privApp, LOCATION_NAME)
+        val single = File(privApp, "$LOCATION_NAME.apk")
+        val wanted = romHasTestKeys(context, id)
+        if (!wanted || !folders) own.deleteRecursively()
+        if (!wanted || folders) single.delete()
+        if (wanted) copyApk(context, LOCATION_ASSET, if (folders) own else privApp)
+    }
+
+    /**
+     * Whether the ROM is signed with AOSP's test keys, as NestboxLocation is.
+     * It shares the system's uid: under another signature Android 4.4 leaves
+     * it out, and newer versions may not start.
+     */
+    private fun romHasTestKeys(context: Context, id: String): Boolean = try {
+        File(Vm.containerDir(context, id), "root/system/build.prop").useLines { lines ->
+            lines.any { it.trim() == "ro.build.tags=test-keys" }
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     /** Installs or updates the guest's system files. Safe to call before every boot. */
     fun install(context: Context, id: String = Vm.DEFAULT_CONTAINER) {
         linkShared(context, id)
@@ -104,6 +135,7 @@ object GuestFiles {
         }
         copyApk(context, netAsset, netDir, "NestboxNet.apk")
         copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
+        installLocation(context, id, root)
         writeFile(File(Vm.containerDir(context, id), PRIVAPP_FILE), PRIVAPP_XML.toByteArray())
     }
 
@@ -120,6 +152,10 @@ object GuestFiles {
         <permissions>
             <privapp-permissions package="org.nestbox.guest.net">
                 <permission name="android.permission.CONNECTIVITY_INTERNAL"/>
+            </privapp-permissions>
+            <privapp-permissions package="org.nestbox.guest.location">
+                <permission name="android.permission.INSTALL_LOCATION_PROVIDER"/>
+                <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
             </privapp-permissions>
         </permissions>
     """.trimIndent() + "\n"

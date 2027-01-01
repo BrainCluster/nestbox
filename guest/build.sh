@@ -290,6 +290,10 @@ patches10() {
     git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- "$composer"
     python3.8 "$HERE/patches/device_goldfish/hwcvsync.py" \
         "$AOSP/device/generic/goldfish-opengl/$composer"
+    # The satellites of a GPS fix count as used.
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- gnss/gnss_hw_listener.cpp
+    python3.8 "$HERE/patches/device_goldfish/satellites.py" \
+        "$AOSP/device/generic/goldfish/gnss/gnss_hw_listener.cpp"
     git -C "$AOSP/frameworks/native" checkout -q -- \
         services/surfaceflinger/Scheduler/Scheduler.cpp
     python3.8 "$HERE/patches/frameworks_native/keeplistening.py" "$AOSP/frameworks/native"

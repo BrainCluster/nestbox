@@ -470,24 +470,29 @@ pub const GPS_SOCK: &[u8] = b"gps";
 
 /// The phone's location for a guest whose GPS mode is host.
 pub mod gps {
-    /// Latitude and longitude in degrees (south and west negative) and
-    /// altitude in metres above sea level.
+    /// Latitude and longitude in degrees (south and west negative), altitude
+    /// in metres above sea level, speed in metres per second and the
+    /// direction of movement in degrees from north (0 when unknown).
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Fix {
         pub lat: f64,
         pub lng: f64,
         pub alt: f64,
+        pub speed: f64,
+        pub course: f64,
     }
 
     impl Fix {
-        /// A packet on [`super::GPS_SOCK`]: three little-endian `f64`.
-        pub const LEN: usize = 24;
+        /// A packet on [`super::GPS_SOCK`]: five little-endian `f64`.
+        pub const LEN: usize = 40;
 
         pub fn to_bytes(&self) -> [u8; Self::LEN] {
             let mut b = [0u8; Self::LEN];
             b[..8].copy_from_slice(&self.lat.to_le_bytes());
             b[8..16].copy_from_slice(&self.lng.to_le_bytes());
-            b[16..].copy_from_slice(&self.alt.to_le_bytes());
+            b[16..24].copy_from_slice(&self.alt.to_le_bytes());
+            b[24..32].copy_from_slice(&self.speed.to_le_bytes());
+            b[32..].copy_from_slice(&self.course.to_le_bytes());
             b
         }
 
@@ -502,13 +507,17 @@ pub mod gps {
                 lat: f(0),
                 lng: f(8),
                 alt: f(16),
+                speed: f(24),
+                course: f(32),
             };
             (fix.lat.is_finite()
                 && (-90.0..=90.0).contains(&fix.lat)
                 && fix.lng.is_finite()
                 && (-180.0..=180.0).contains(&fix.lng)
                 && fix.alt.is_finite()
-                && (-1000.0..=20_000.0).contains(&fix.alt))
+                && (-1000.0..=20_000.0).contains(&fix.alt)
+                && (0.0..=10_000.0).contains(&fix.speed)
+                && (0.0..=360.0).contains(&fix.course))
             .then_some(fix)
         }
     }
@@ -523,9 +532,22 @@ pub mod gps {
                 lat: -33.8688,
                 lng: -151.2093,
                 alt: 58.0,
+                speed: 13.9,
+                course: 271.5,
             };
             assert_eq!(Fix::parse(&f.to_bytes()), Some(f));
-            assert_eq!(Fix::parse(&f.to_bytes()[..23]), None);
+            assert_eq!(Fix::parse(&f.to_bytes()[..39]), None);
+            assert_eq!(Fix::parse(&Fix { speed: -1.0, ..f }.to_bytes()), None);
+            assert_eq!(
+                Fix::parse(
+                    &Fix {
+                        course: f64::NAN,
+                        ..f
+                    }
+                    .to_bytes()
+                ),
+                None
+            );
             assert_eq!(Fix::parse(&Fix { lat: 91.0, ..f }.to_bytes()), None);
             assert_eq!(Fix::parse(&Fix { alt: f64::NAN, ..f }.to_bytes()), None);
         }

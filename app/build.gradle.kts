@@ -92,7 +92,8 @@ android {
 // packaged as assets and copied into the container by GuestFiles.kt.
 val guestAssets = layout.buildDirectory.dir("generated/guestAssets")
 val copyGuestApks = tasks.register<Copy>("copyGuestApks") {
-    dependsOn(":guest-net:assembleRelease", ":guest-net:assemblePlatform", ":guest-display:assembleRelease")
+    dependsOn(":guest-net:assembleRelease", ":guest-net:assemblePlatform", ":guest-display:assembleRelease",
+        ":guest-location:assembleRelease")
     from(project(":guest-net").layout.buildDirectory.file("outputs/apk/release/guest-net-release.apk")) {
         rename { "NestboxNet.apk" }
     }
@@ -102,6 +103,9 @@ val copyGuestApks = tasks.register<Copy>("copyGuestApks") {
     }
     from(project(":guest-display").layout.buildDirectory.file("outputs/apk/release/guest-display-release.apk")) {
         rename { "NestboxDisplay.apk" }
+    }
+    from(project(":guest-location").layout.buildDirectory.file("outputs/apk/release/guest-location-release.apk")) {
+        rename { "NestboxLocation.apk" }
     }
     into(guestAssets.map { it.dir("guest") })
 }

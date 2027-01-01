@@ -22,7 +22,8 @@ import kotlin.concurrent.thread
  *
  * Connects to the container's `run/gps` socket (nb-abi `devipc::GPS_SOCK`)
  * and sends every new location from the phone's LocationManager as latitude,
- * longitude and altitude (three little-endian doubles, `devipc::gps::Fix`).
+ * longitude, altitude, speed and bearing (five little-endian doubles,
+ * `devipc::gps::Fix`).
  * [VmService] starts it while the guest runs, for a virtual phone whose GPS
  * is Host; the supervisor keeps the latest fix and answers the guest's
  * `qemud:gps` with it.
@@ -144,6 +145,8 @@ class LocationBridge private constructor(context: Context, private val socketFil
         b.putDouble(location.latitude)
         b.putDouble(location.longitude)
         b.putDouble(if (location.hasAltitude()) location.altitude else 0.0)
+        b.putDouble(if (location.hasSpeed()) location.speed.toDouble() else 0.0)
+        b.putDouble(if (location.hasBearing()) location.bearing.toDouble() else 0.0)
         try {
             s.outputStream.write(b.array())
         } catch (e: IOException) {
@@ -199,8 +202,8 @@ class LocationBridge private constructor(context: Context, private val socketFil
 
         private const val RETRY_MS = 100L
 
-        /** `devipc::gps::Fix::LEN`: latitude, longitude, altitude. */
-        private const val PACKET_BYTES = 24
+        /** `devipc::gps::Fix::LEN`: latitude, longitude, altitude, speed, bearing. */
+        private const val PACKET_BYTES = 40
 
         /** Starts delivering the phone's location to the guest's supervisor. */
         fun start(context: Context, socketFile: File): LocationBridge = LocationBridge(context, socketFile)

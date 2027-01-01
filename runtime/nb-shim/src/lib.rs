@@ -1,13 +1,14 @@
 //! Syscall shim present in every guest process, linked into nb-loader.
 //! Specs: docs/specs/syscalls.md, paths.md, metadb.md, address-space.md.
 //!
-//! `bpf`, `elf` and `path` are pure logic and are unit-tested on the build
-//! machine. The remaining modules issue raw syscalls and only exist on Android.
+//! `align`, `bpf`, `elf`, `path` and `vfpvec` are pure logic and are unit-tested
+//! on the build machine. The remaining modules issue raw syscalls and only exist on Android.
 #![no_std]
 // Freestanding: the optimiser must not turn loops into calls to libc
 // functions (memcpy, strlen, wcslen) that do not exist here.
 #![no_builtins]
 
+pub mod align;
 pub mod bpf;
 pub mod cpuinfo;
 pub mod elf;

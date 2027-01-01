@@ -1141,9 +1141,12 @@ fn trace_kmsg(msg: &[u8], n: usize) {
     report_to_kmsg(&line[..m + k + 1]);
 }
 
-/// With --trace, reports faults (above).
-pub fn install_fault_reporter() {
+/// With --trace, reports faults (above). On arm32 misaligned accesses are done
+/// for the program either way.
+pub fn install_fault_handlers() {
     if st().profile & PROFILE_TRACE == 0 {
+        #[cfg(target_arch = "arm")]
+        misaligned::install();
         return;
     }
     let act = KSigaction {
@@ -1153,6 +1156,13 @@ pub fn install_fault_reporter() {
         mask: [0; 8 / core::mem::size_of::<usize>()],
     };
     for s in FAULT_SIGNALS {
+        #[cfg(target_arch = "arm")]
+        let act = if s == misaligned::SIGBUS {
+            // SAFETY: the program has no thread but this.
+            unsafe { misaligned::wrap(act) }
+        } else {
+            act
+        };
         // SAFETY: valid sigaction struct.
         unsafe { sys!(nr::RT_SIGACTION, s, &act as *const KSigaction, 0, 8) };
     }
@@ -2000,6 +2010,121 @@ mod old_code {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Misaligned accesses (arm32, `align.rs`): every program has the shim's
+// SIGBUS handler, in front of its own or alone. What it cannot do for the
+// program puts the guest's action in place, for good, and happens again.
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "arm")]
+mod misaligned {
+    use super::*;
+    use crate::align::{Mem, Regs, fix};
+    use core::cell::UnsafeCell;
+
+    pub const SIGBUS: usize = 7;
+    const BUS_ADRALN: i32 = 1;
+    const SA_ONSTACK: usize = 0x0800_0000;
+    /// The VFP part of a ucontext: magic, size, d0 to d31.
+    const UC_VFP: usize = 232;
+    const VFP_MAGIC: u32 = 0x5646_5001;
+    const VFP_SIZE: u32 = 8 + 32 * 8;
+
+    struct Guest(UnsafeCell<KSigaction>);
+    // SAFETY: as `old_code::Guest`.
+    unsafe impl Sync for Guest {}
+    static GUEST: Guest = Guest(UnsafeCell::new(KSigaction {
+        handler: 0,
+        flags: 0,
+        restorer: 0,
+        mask: [0; 2],
+    }));
+
+    /// The action to install for the guest's `act`.
+    ///
+    /// # Safety
+    /// None beyond the static's rule above.
+    pub unsafe fn wrap(act: KSigaction) -> KSigaction {
+        if act.handler == 1 {
+            return act; // SIG_IGN
+        }
+        // SAFETY: see GUEST.
+        unsafe { *GUEST.0.get() = act };
+        let flags = if act.handler == 0 {
+            SA_RESTART | SA_ONSTACK
+        } else {
+            act.flags & !SA_RESETHAND
+        };
+        KSigaction {
+            handler: on_bus as *const () as usize,
+            flags: flags | SA_SIGINFO,
+            ..act
+        }
+    }
+
+    /// The guest's action ours stands in front of.
+    pub fn guest() -> KSigaction {
+        // SAFETY: see GUEST.
+        unsafe { *GUEST.0.get() }
+    }
+
+    pub fn is_ours(act: &KSigaction) -> bool {
+        act.handler == on_bus as *const () as usize
+    }
+
+    /// Puts ours in place in a new program.
+    pub fn install() {
+        // SAFETY: valid sigaction struct; GUEST is the default action.
+        unsafe {
+            let act = wrap(guest());
+            sys!(nr::RT_SIGACTION, SIGBUS, &act as *const KSigaction, 0, 8);
+        }
+    }
+
+    struct Own;
+    impl Mem for Own {
+        // `ldrb` and `strb` one by one: a word access may be joined with the
+        // next into the kind this is about.
+        fn read(&mut self, at: u32) -> u32 {
+            u32::from_le_bytes(core::array::from_fn(|i| {
+                // SAFETY: the program accesses this word itself.
+                unsafe { (at as *const u8).wrapping_add(i).read_volatile() }
+            }))
+        }
+        fn write(&mut self, at: u32, v: u32) {
+            for (i, b) in v.to_le_bytes().into_iter().enumerate() {
+                // SAFETY: as above.
+                unsafe { (at as *mut u8).wrapping_add(i).write_volatile(b) };
+            }
+        }
+        fn half(&mut self, at: u32) -> u16 {
+            // SAFETY: the code that just ran; instructions are aligned to 2.
+            unsafe { (at as *const u16).read_volatile() }
+        }
+    }
+
+    unsafe extern "C" fn on_bus(sig: i32, info: *const i32, uc: *mut u8) {
+        // SAFETY: the kernel passes a siginfo and a ucontext, whose registers
+        // the program gets back at the end; plain syscalls.
+        unsafe {
+            let code = *info.add(2);
+            let regs = &mut *uc.add(UC_REGS).cast::<Regs>();
+            let vfp = uc.add(UC_VFP).cast::<u32>();
+            let d = (*vfp == VFP_MAGIC && *vfp.add(1) >= VFP_SIZE)
+                .then(|| &mut *vfp.add(2).cast::<[u64; 32]>());
+            if code == BUS_ADRALN && fix(regs, d, &mut Own) {
+                return;
+            }
+            sys!(nr::RT_SIGACTION, sig, GUEST.0.get(), 0, 8);
+            if code <= 0 {
+                // Sent, not a fault: it does not come again by itself.
+                let (pid, tid) = (sys!(nr::GETPID), sys!(nr::GETTID));
+                sys!(nr::TGKILL, pid, tid, sig);
+            }
+        }
+    }
+}
+
 /// # Safety
 /// Pointers in `a` follow the `rt_sigaction` contract.
 unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
@@ -2028,15 +2153,16 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         }
         #[cfg(target_arch = "arm")]
         let seen = {
-            let before = old_code::guest();
+            let (segv, bus) = (old_code::guest(), misaligned::guest());
             move |r: isize| {
                 let old = a[2] as *mut KSigaction;
-                if r == 0
-                    && a[0] == old_code::SIGSEGV
-                    && !old.is_null()
-                    && old_code::is_ours(&old.read_unaligned())
-                {
-                    old.write_unaligned(before);
+                if r == 0 && !old.is_null() {
+                    let was = old.read_unaligned();
+                    if old_code::is_ours(&was) {
+                        old.write_unaligned(segv);
+                    } else if misaligned::is_ours(&was) {
+                        old.write_unaligned(bus);
+                    }
                 }
                 r
             }
@@ -2057,6 +2183,8 @@ unsafe fn rt_sigaction(a: &[usize; 6]) -> isize {
         #[cfg(target_arch = "arm")]
         if a[0] == old_code::SIGSEGV {
             copy = old_code::wrap(copy);
+        } else if a[0] == misaligned::SIGBUS {
+            copy = misaligned::wrap(copy);
         }
         let mut b = *a;
         b[1] = &copy as *const KSigaction as usize;

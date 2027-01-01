@@ -12,14 +12,18 @@
 //! open, as before.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// A fixed position: latitude and longitude in degrees (south and west
-/// negative) and altitude in metres above sea level.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A position: latitude and longitude in degrees (south and west negative)
+/// and altitude in metres above sea level; speed in metres per second and
+/// its direction in degrees from north, both 0 for one that stands still.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fix {
     pub lat: f64,
     pub lng: f64,
     pub alt: f64,
+    pub speed: f64,
+    pub course: f64,
 }
 
 /// Where the guest's fixes come from: a fixed simulated position, or the
@@ -33,7 +37,11 @@ pub enum Source {
 /// The latest location the phone sent on `run/gps`, shared between the
 /// listener in the supervisor's loop and the threads answering `qemud:gps`.
 #[derive(Clone, Debug, Default)]
-pub struct Host(Arc<Mutex<Option<Fix>>>);
+pub struct Host(Arc<Mutex<Option<(Fix, Instant)>>>);
+
+/// The phone sends a fix about every second. After this long without one it
+/// no longer counts as moving: a map would drive on for ever.
+const MOVING_FOR: Duration = Duration::from_secs(10);
 
 impl Host {
     pub fn new() -> Host {
@@ -43,13 +51,21 @@ impl Host {
     /// Keeps `fix` as the latest; the next sentence uses it.
     pub fn set(&self, fix: Fix) {
         if let Ok(mut g) = self.0.lock() {
-            *g = Some(fix);
+            *g = Some((fix, Instant::now()));
         }
     }
 
     /// The latest fix, if the phone has sent one.
     pub fn get(&self) -> Option<Fix> {
-        self.0.lock().ok().and_then(|g| *g)
+        self.at(Instant::now())
+    }
+
+    fn at(&self, now: Instant) -> Option<Fix> {
+        let (fix, when) = (*self.0.lock().ok()?)?;
+        if now.saturating_duration_since(when) <= MOVING_FOR {
+            return Some(fix);
+        }
+        Some(Fix { speed: 0.0, ..fix })
     }
 }
 
@@ -96,7 +112,12 @@ impl Fix {
         {
             return None;
         }
-        Some(Fix { lat, lng, alt })
+        Some(Fix {
+            lat,
+            lng,
+            alt,
+            ..Fix::default()
+        })
     }
 }
 
@@ -199,7 +220,11 @@ pub fn sentences(fix: &Fix, utc: Utc, api: u32) -> String {
         "GPGGA,{time},{lat},{ns},{lng},{ew},1,08,0.9,{:.1},M,0.0,M,,",
         fix.alt
     );
-    let rmc = format!("GPRMC,{time},A,{lat},{ns},{lng},{ew},0.0,0.0,{date},0.0,W");
+    let rmc = format!(
+        "GPRMC,{time},A,{lat},{ns},{lng},{ew},{:.1},{:.1},{date},0.0,W",
+        fix.speed / KNOT,
+        fix.course
+    );
     let mut out = String::new();
     out.push_str(&sentence(&gga));
     if api >= BOTH_SENTENCES_FROM_API {
@@ -207,6 +232,9 @@ pub fn sentences(fix: &Fix, utc: Utc, api: u32) -> String {
     }
     out
 }
+
+/// Metres per second in a knot, as the goldfish HAL reckons.
+const KNOT: f64 = 0.514444;
 
 /// How often the sentences are sent: once a second, as the emulator does.
 #[cfg(unix)]
@@ -375,6 +403,8 @@ impl HostListener {
                         lat: f.lat,
                         lng: f.lng,
                         alt: f.alt,
+                        speed: f.speed,
+                        course: f.course,
                     });
                 }
             }
@@ -400,6 +430,8 @@ mod tests {
         lat: 39.9042,
         lng: 116.4074,
         alt: 43.5,
+        speed: 0.0,
+        course: 0.0,
     };
 
     /// The NMEA checksum, written out again for the tests (independent of
@@ -473,6 +505,7 @@ mod tests {
                 lat: -33.8688,
                 lng: -151.2093,
                 alt: 58.0,
+                ..Fix::default()
             },
             UTC,
             33,
@@ -497,6 +530,7 @@ mod tests {
                 lat,
                 lng: lat,
                 alt: 0.0,
+                ..Fix::default()
             },
             UTC,
             33,
@@ -532,6 +566,7 @@ mod tests {
                     lat: 0.0,
                     lng: 0.0,
                     alt,
+                    ..Fix::default()
                 },
                 UTC,
                 33,
@@ -548,7 +583,8 @@ mod tests {
             Some(Fix {
                 lat: -33.8688,
                 lng: -151.2093,
-                alt: 58.0
+                alt: 58.0,
+                ..Fix::default()
             })
         );
         // Scientific notation and whole numbers.
@@ -557,7 +593,8 @@ mod tests {
             Some(Fix {
                 lat: 10.0,
                 lng: 116.4,
-                alt: 0.0
+                alt: 0.0,
+                ..Fix::default()
             })
         );
         // The extremes of each range are allowed.
@@ -566,7 +603,8 @@ mod tests {
             Some(Fix {
                 lat: 90.0,
                 lng: 180.0,
-                alt: 20000.0
+                alt: 20000.0,
+                ..Fix::default()
             })
         );
         assert_eq!(
@@ -574,7 +612,8 @@ mod tests {
             Some(Fix {
                 lat: -90.0,
                 lng: -180.0,
-                alt: -1000.0
+                alt: -1000.0,
+                ..Fix::default()
             })
         );
     }
@@ -618,6 +657,25 @@ mod tests {
             api: 33,
         };
         assert_eq!(g.fix(), Some(BEIJING));
+    }
+
+    #[test]
+    fn a_moving_phone_has_speed_and_course() {
+        let fix = Fix {
+            speed: 13.9, // 50 km/h
+            course: 271.5,
+            ..BEIJING
+        };
+        let s = sentences(&fix, UTC, 33);
+        assert!(s.contains(",E,27.0,271.5,271226,0.0,W*"), "{s}");
+        assert!(!sentences(&fix, UTC, 29).contains("271.5"));
+        // It stands still when the phone says nothing more.
+        let h = Host::new();
+        h.set(fix);
+        let now = Instant::now();
+        assert_eq!(h.at(now), Some(fix));
+        let later = h.at(now + Duration::from_secs(11));
+        assert_eq!(later, Some(Fix { speed: 0.0, ..fix }));
     }
 
     #[cfg(unix)]

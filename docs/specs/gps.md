@@ -56,9 +56,9 @@ The guest's own HAL parses them; Nestbox changes no ROM for this:
 
 In host mode the app's `LocationBridge` (in the `:vm` process) listens to the
 phone's `LocationManager` while the guest runs. Each new location is a
-24-byte packet on the container's `run/gps` socket (`SOCK_SEQPACKET`):
-latitude, longitude and altitude as little-endian `f64`
-(`nb_abi::devipc::gps::Fix`). The supervisor's `HostListener` reads it in
+40-byte packet on the container's `run/gps` socket (`SOCK_SEQPACKET`):
+latitude, longitude, altitude, speed (m/s) and bearing as little-endian
+`f64` (`nb_abi::devipc::gps::Fix`; the last two since 2027-01-01). The supervisor's `HostListener` reads it in
 its epoll loop and keeps the latest fix in a shared `Host`; the thread
 answering the guest's `qemud:gps` uses the latest fix for each sentence.
 Before the phone has sent one nothing is sent. A new app connection
@@ -154,7 +154,8 @@ $GPRMC,hhmmss,A,ddmm.mmmm,N,dddmm.mmmm,E,0.0,0.0,ddmmyy,0.0,W*6B
   `N`/`S` and `E`/`W` from the sign.
 - `$GPGGA`: fix quality 1, 8 satellites, HDOP 0.9, altitude in metres (`M`),
   geoid separation `0.0,M`, no DGPS fields. Altitude is kept to one decimal.
-- `$GPRMC`: status `A`, speed and course 0 (a phone lying still), date
+- `$GPRMC`: status `A`, speed in knots and course (0 for a simulated
+  position; in host mode the phone's, until it has sent nothing for 10 s), date
   `ddmmyy`, variation `0.0,W`.
 - Each sentence ends `*XX` with the XOR checksum of the bytes between `$`
   and `*`, then CR LF.
@@ -162,8 +163,7 @@ $GPRMC,hhmmss,A,ddmm.mmmm,N,dddmm.mmmm,E,0.0,0.0,ddmmyy,0.0,W*6B
 Below API 30 only the `$GPGGA` sentence is sent (section 1). `nb-run`
 passes the guest's API level (`rom.android_api`) along with the fix. In
 host mode each reading uses the phone's latest fix (and its altitude, or 0
-when it has none); the UTC time still comes from the phone's clock, and
-the speed and course stay 0. The simulated position's fields stay saved but
+when it has none); the UTC time still comes from the phone's clock. The simulated position's fields stay saved but
 are not used.
 
 `gps.rs` has unit tests for the checksums (including a documented example),
@@ -171,7 +171,7 @@ the Beijing default, the southern and western hemispheres, leading zeros of
 single-digit degrees, the `%06d` time and the variation field, altitude, the
 API level's choice of sentences, what `--gps` accepts and rejects, and the
 host fix being empty until the phone sends one. `nb-abi` round-trips the
-24-byte host fix packet.
+40-byte host fix packet.
 
 ## 4. Verification
 
@@ -235,16 +235,53 @@ host fix being empty until the phone sends one. `nb-abi` round-trips the
   `listening to location providers: [fused]`, then `location provider
   enabled: fused` and a new listen.
 
-## 5. Not done
+## 5. The "network" provider (2027-01-01)
 
-- Host GPS carries only a position (latitude, longitude, altitude). The
-  phone's speed, bearing and reported accuracy are not sent: the sentences
-  say speed 0.0, course 0.0, and the guest's HAL keeps its own accuracy
-  (20 m on Android 9/10, 5 m on 11 and later). There is no interpolation:
+Plain Android has no "network" location provider: Google's services bring it
+on phones. Apps ask for it all the same. `requestLocationUpdates("network",
+...)` throws without one, which closed two of the old games tested, and other
+apps wait for its position only.
+
+**NestboxLocation** (`guest-location/`, `org.nestbox.guest.location`) is that
+provider in the guest. It asks the GPS for positions while somebody asks it,
+and reports them as its own: the simulated position or the phone's, which in
+host mode already comes from the phone's networks too. Without a GPS mode it
+exists and reports nothing. `GuestFiles.kt` copies it to `/system/priv-app`
+before every boot, so it needs no ROM change: into a folder of its own, but on
+Android 4.4, which does not look into folders there, beside the other APKs.
+
+- `LocationManagerService` binds the service with the action
+  `com.android.location.service.v3.NetworkLocationProvider` at boot, the same
+  from Android 4.4 to 13. Up to Android 10 the app must have the signature of
+  AOSP's fused provider, the platform's; so it is signed with AOSP's public
+  test platform key, and only copied to ROMs with `test-keys`.
+- It shares the system's uid, as the fused provider does: Android 8 and later
+  give apps in the background a few positions an hour.
+- Its `serviceVersion` is 0: another provider in the system takes its place.
+- Up to Android 9 each provider has a switch of its own. NestboxLocation turns
+  this one on at its first start if the GPS is on, and never again.
+
+There is no geocoder: `Geocoder.isPresent()` is false, and an app that leaves
+the address of a position to Android gets none. Apps with a service of their
+own do not need it.
+
+`LocationActivity` in `testapps/hello` logs what an app finds: the providers
+with their positions, the satellites and the geocoder.
+
+## 6. Not done
+
+- The phone's reported accuracy is not sent: the guest's HAL keeps its own
+  (20 m on Android 9/10, 5 m on 11 and later). Android 10 and earlier get
+  no speed or bearing: they are in `$GPRMC` only, which those versions'
+  HAL would report as a second fix without an altitude. There is no interpolation:
   each sentence uses the latest fix from the phone.
 - With simulated GPS the position is fixed: no movement, speed or heading.
 - Only `$GPGGA` and `$GPRMC`: no satellite detail (`$GPGSV`), no `$GPVTG`.
-  The fix carries no satellite count (`satellites=0` in `dumpsys location`).
+  From Android 11 on the HAL makes up the satellites itself, as many as
+  `$GPGGA` says, without an elevation or azimuth. It did not mark them as
+  used in the fix (`satellites=0` in `dumpsys location`, and nothing for apps
+  that count them) before 2027-01-01: `nb-run` patches the HAL of the ROMs so
+  far (`GNSS_PATCHES`), later ones have `satellites.py`.
 - The guest needs an app to request location for the GNSS HAL to start its
   session; nothing is sent to the HAL until then.
 - Host GPS needs the location permission and the phone's location setting

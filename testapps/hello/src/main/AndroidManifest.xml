@@ -5,6 +5,8 @@
     <!-- NetActivity (network tests). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- LocationActivity. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <application
         android:label="Nestbox Hello"
         android:icon="@android:drawable/sym_def_app_icon"
@@ -32,6 +34,9 @@
             android:exported="true" />
         <activity
             android:name=".SensorActivity"
+            android:exported="true" />
+        <activity
+            android:name=".LocationActivity"
             android:exported="true" />
     </application>
 </manifest>
