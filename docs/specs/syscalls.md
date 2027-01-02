@@ -340,7 +340,7 @@ Files the launcher writes and binds over guest paths:
 | `init.usb.rc` | a copy that also sets `persist.sys.usb.config` to `none` at `early-boot`: USB debugging is off. Init turns it on for every test build, and some apps do not run with it. SdkSetup turns it on once more at a new guest's first boot; NestboxLocation (`FirstBoot`) turns it off again at once (Android 4.4 and later, ROMs signed with the test keys) |
 | `/system/priv-app/MtpDocumentsProvider` (Android 7) | bound to a non-existent path. It asks vold for a FUSE mount the guest cannot have and crashed at every file picker; there is no USB port to serve |
 | `Camera2` in `/system/app`, `/system/product/app` and `/product/app` (Android 5.0 and later) | bound to a non-existent path. The app crashes without a camera; NestboxDisplay answers for it (display-input.md section 11) |
-| `/vendor/etc/permissions/android.hardware.bluetooth.xml` (Android 11 and later) | a file of `<unavailable-feature>` entries for cameras and Bluetooth, which the ROM's other files announce and the guest lacks |
+| `/vendor/etc/permissions/android.hardware.bluetooth.xml` (Android 11 and later) | a file of `<unavailable-feature>` entries for cameras and Bluetooth, which the ROM's other files announce and the guest lacks; on Android 15 for cameras only (section 23) |
 
 ### 13.3 State of the boot
 
@@ -792,4 +792,5 @@ All of section 22, and:
 | init keeps two mount namespaces, "bootstrap" and "default", and starts the services of updatable modules (`netd`) only when it sees itself in the second | `unshare(CLONE_NEWNS)` and `setns` change which of two names init sees at `/proc/self/ns/mnt`. There is one file system all the same |
 | `netd` aborts when it can lock the record of a BPF map twice for writing (`F_OFD_SETLK`) | the record's files are opened for reading and writing, so that the kernel keeps the locks |
 | the BPF loader is `netbpfload`, in the tethering module | the same script as for `bpfloader` |
+| without a Bluetooth adapter it lists no sound outputs at all (`LegacyDeviceRouteController.getAvailableRoutes` is always empty, and a read-only flag makes the rest rely on it). `MediaRouter2` throws on that, and System UI's media card crashed it every 1.5 s while anything with a media session played | an adapter that is off: the Bluetooth features stay announced, so system_server starts its part, and the Bluetooth app in the `btservices` module is covered by an empty folder, as it would crash without a chip, over and over. Turning Bluetooth on does nothing. Apps see a phone with Bluetooth off |
 | `/system/lib` exists without 32-bit programs | the ABIs come from `libc.so` in it, not from the folder |

@@ -118,6 +118,9 @@ process groups, 21. The suites of the other eight versions pass with it.
 - The quick settings' Internet tile said "Networks unavailable" while the
   guest's network worked: it reads the details of a Wi-Fi network, which
   NestboxNet gives now (network.md section 6).
+- System UI crashed while a video played in a browser: Android 15 lists no
+  sound output on a phone without Bluetooth. The guest has an adapter now,
+  which stays off (syscalls.md section 23); no new ROM is needed.
 - **Apps** (`gametest.py`): 86 of today's apps and games, 64-bit ones from
   F-Droid and from a phone. 68 had no finding. None of the other 18 turned
   out to be Nestbox's fault: questions that wait for an answer, screens that

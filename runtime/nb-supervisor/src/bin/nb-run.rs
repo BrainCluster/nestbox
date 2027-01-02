@@ -2108,11 +2108,11 @@ mod android {
         if rom.android_api >= 30 {
             // The ROM's files say the phone has cameras and Bluetooth, as the
             // emulator has. The guest has neither, and an app that asks
-            // must hear so.
+            // must hear so (Bluetooth on Android 15: below).
             let claims = "/vendor/etc/permissions/android.hardware.bluetooth.xml";
             if dir.join("root").join(&claims[1..]).exists() {
                 let missing = dir.join("missing-hardware.xml");
-                put(boot, &missing, crate::missing_hardware())?;
+                put(boot, &missing, crate::missing_hardware(rom.android_api))?;
                 bound.push((claims.into(), missing));
             }
             // Android 11's bpfloader loads every program in /system/etc/bpf
@@ -2195,20 +2195,40 @@ mod android {
                 // Bluetooth stack. The features are also declared in
                 // handheld_core_hardware.xml; unavailable-feature removes
                 // them wherever they come from.
-                let no_bt = dir.join("no-bluetooth.xml");
-                put(
-                    boot,
-                    &no_bt,
-                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<permissions>\n    \
-                         <unavailable-feature name=\"android.hardware.bluetooth\" />\n    \
-                         <unavailable-feature name=\"android.hardware.bluetooth_le\" />\n\
-                         </permissions>\n",
-                )?;
-                for f in [
-                    "android.hardware.bluetooth.xml",
-                    "android.hardware.bluetooth_le.xml",
-                ] {
-                    bound.push((format!("/vendor/etc/permissions/{f}"), no_bt.clone()));
+                if rom.android_api < crate::BLUETOOTH_OFF_API {
+                    let no_bt = dir.join("no-bluetooth.xml");
+                    put(
+                        boot,
+                        &no_bt,
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<permissions>\n    \
+                             <unavailable-feature name=\"android.hardware.bluetooth\" />\n    \
+                             <unavailable-feature name=\"android.hardware.bluetooth_le\" />\n\
+                             </permissions>\n",
+                    )?;
+                    for f in [
+                        "android.hardware.bluetooth.xml",
+                        "android.hardware.bluetooth_le.xml",
+                    ] {
+                        bound.push((format!("/vendor/etc/permissions/{f}"), no_bt.clone()));
+                    }
+                } else {
+                    // Android 15 lists no sound output at all on a phone
+                    // without a Bluetooth adapter (its fallback class answers
+                    // with an empty list), and System UI's media card crashed
+                    // on that, over and over, while anything played. So the
+                    // guest has an adapter, which is off: system_server's
+                    // part runs, the Bluetooth app is not there to be
+                    // started. Turning it on does nothing.
+                    let apps = "apex/com.android.btservices/app";
+                    for app in fs::read_dir(dir.join("root").join(apps))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                    {
+                        let name = app.file_name();
+                        let path = format!("/{apps}/{}", name.to_string_lossy());
+                        bound.push((path, disabled.clone()));
+                    }
                 }
                 if rom.android_api >= 33 {
                     // An app may not change the firewall: every iptables-restore
@@ -2779,11 +2799,15 @@ done
     fn _assert_read<T: Read>(_: &T) {}
 }
 
+/// From here on the guest has a Bluetooth adapter that stays off.
+#[cfg(target_os = "android")]
+const BLUETOOTH_OFF_API: u32 = 35;
+
 /// A permissions file for Android 11 and later that takes back the hardware
 /// the ROM's other files announce and the guest does not have. Whatever file
 /// names a feature, `unavailable-feature` wins.
 #[cfg(target_os = "android")]
-fn missing_hardware() -> String {
+fn missing_hardware(api: u32) -> String {
     const CAMERA: &[&str] = &[
         "",
         ".any",
@@ -2797,10 +2821,10 @@ fn missing_hardware() -> String {
         ".front",
         ".level.full",
     ];
-    let names = CAMERA
-        .iter()
-        .map(|c| format!("camera{c}"))
-        .chain(["bluetooth".into(), "bluetooth_le".into()]);
+    let mut names: Vec<String> = CAMERA.iter().map(|c| format!("camera{c}")).collect();
+    if api < BLUETOOTH_OFF_API {
+        names.extend(["bluetooth".into(), "bluetooth_le".into()]);
+    }
     let mut xml = String::from("<permissions>\n");
     for n in names {
         xml += &format!("    <unavailable-feature name=\"android.hardware.{n}\" />\n");
