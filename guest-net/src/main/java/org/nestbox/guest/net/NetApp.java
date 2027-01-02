@@ -1,7 +1,10 @@
 package org.nestbox.guest.net;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.NetworkAgent;
@@ -101,12 +104,29 @@ public class NetApp extends Application {
         // Older versions have no FUSE storage by MediaProvider: apps announce
         // their files themselves, on a phone as well.
         if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= 31) named();
             try {
                 newer("MediaWatch").getDeclaredMethod("start", Context.class).invoke(null, this);
             } catch (Exception e) {
                 Log.e(TAG, "cannot watch shared storage", e);
             }
         }
+    }
+
+    /** Tells the network's Wi-Fi details again once they can be complete (AgentR.addWifi). */
+    private void named() {
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                synchronized (NetApp.this) {
+                    try {
+                        if (agent != null) sendCapabilities();
+                    } catch (Exception e) {
+                        Log.e(TAG, "cannot name the network", e);
+                    }
+                }
+            }
+        }, new IntentFilter(Intent.ACTION_BOOT_COMPLETED), null, new Handler(thread.getLooper()));
     }
 
     /**

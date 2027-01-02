@@ -164,6 +164,15 @@ it registers a `NetworkAgent`, unless the phone has no network (section 11):
 | Interface | `eth0`, 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
 | Score | 70 |
 
+From Android 12 the network also has the details of a Wi-Fi network
+(`WifiInfo`, as the `TransportInfo` of its capabilities; 2027-01-02): the name
+"Nestbox" and a strong signal. The quick settings' Internet tile reads them,
+and said "Networks unavailable" on Android 15. That version also looks the
+network up among the saved ones, by its number, so NestboxNet saves an open
+network of that name. The system takes one only once it has read its list, at
+the end of the boot; NestboxNet sends the details again then. Android's Wi-Fi
+itself stays off. On Android 11 a network cannot carry these details.
+
 The addresses are placeholders (the emulator's): nothing routes by them,
 and the DNS server is never contacted.
 

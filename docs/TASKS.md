@@ -115,8 +115,15 @@ process groups, 21. The suites of the other eight versions pass with it.
   (`VmJobsTest`), `m4` 31 of 31, `sensortest` 15 of 15, and the install, audio,
   key, display and screen suites pass. nb-run's encoder patch for the image
   fits it too. In the app's list of ROMs and in the release after 0.7.6.
-- Open: the quick settings' Internet tile says "Networks unavailable" while the
-  guest's network works.
+- The quick settings' Internet tile said "Networks unavailable" while the
+  guest's network worked: it reads the details of a Wi-Fi network, which
+  NestboxNet gives now (network.md section 6).
+- **Apps** (`gametest.py`): 86 of today's apps and games, 64-bit ones from
+  F-Droid and from a phone. 68 had no finding. None of the other 18 turned
+  out to be Nestbox's fault: questions that wait for an answer, screens that
+  do not move, 32-bit only apps, apps that want Google Play or microG. One
+  test ended early once and passed twice after. F-Droid itself finds,
+  downloads, installs and opens an app.
 
 ### E11 (2027-01-01): Android 14, the emulator's image
 
