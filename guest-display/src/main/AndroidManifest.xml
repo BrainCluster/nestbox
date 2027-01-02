@@ -17,10 +17,11 @@
         android:allowBackup="false">
 
         <!-- Answers for the camera the guest does not have; nb-run hides the
-             system's Camera app, which crashes without one. -->
+             system's Camera app, which crashes without one. Not on Android 4.4, which keeps its own. -->
         <activity
             android:name=".NoCameraActivity"
             android:label="Camera"
+            android:enabled="@bool/answers_for_camera"
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay">

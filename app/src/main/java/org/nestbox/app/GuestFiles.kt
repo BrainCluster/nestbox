@@ -76,7 +76,7 @@ object GuestFiles {
     }
 
     private const val DISPLAY_ASSET = "guest/NestboxDisplay.apk"
-    private const val DISPLAY_DIR = "root/system/priv-app/NestboxDisplay"
+    private const val DISPLAY_NAME = "NestboxDisplay"
     private const val DISPLAY_FILES = "root/data/data/org.nestbox.guest.display/files"
 
     /** The guest screen's rotation, written by NestboxDisplay (0 to 3). */
@@ -92,13 +92,17 @@ object GuestFiles {
     private const val APP_FOLDERS_API = 21
 
     private fun installLocation(context: Context, id: String, privApp: File) {
+        installApp(context, id, privApp, LOCATION_ASSET, LOCATION_NAME, romHasTestKeys(context, id))
+    }
+
+    /** The guest app [name] where this Android looks for it, or nowhere unless [wanted]. */
+    private fun installApp(context: Context, id: String, privApp: File, asset: String, name: String, wanted: Boolean) {
         val folders = Library.containerApi(Vm.containerDir(context, id)) >= APP_FOLDERS_API
-        val own = File(privApp, LOCATION_NAME)
-        val single = File(privApp, "$LOCATION_NAME.apk")
-        val wanted = romHasTestKeys(context, id)
+        val own = File(privApp, name)
+        val single = File(privApp, "$name.apk")
         if (!wanted || !folders) own.deleteRecursively()
         if (!wanted || folders) single.delete()
-        if (wanted) copyApk(context, LOCATION_ASSET, if (folders) own else privApp)
+        if (wanted) copyApk(context, asset, if (folders) own else privApp)
     }
 
     /**
@@ -134,7 +138,7 @@ object GuestFiles {
             NET_ASSET
         }
         copyApk(context, netAsset, netDir, "NestboxNet.apk")
-        copyApk(context, DISPLAY_ASSET, File(Vm.containerDir(context, id), DISPLAY_DIR))
+        installApp(context, id, root, DISPLAY_ASSET, DISPLAY_NAME, true)
         installLocation(context, id, root)
         writeFile(File(Vm.containerDir(context, id), PRIVAPP_FILE), PRIVAPP_XML.toByteArray())
     }

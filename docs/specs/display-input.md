@@ -600,8 +600,10 @@ guest user rotation ◄── apply ───── NestboxDisplay ◄── fil
 ```
 
 **NestboxDisplay** (`guest-display/`, `org.nestbox.guest.display`): a
-privileged, persistent guest app (Android 5.0 and later), copied into
-every container's `/system/priv-app` before every boot (`GuestFiles.kt`;
+privileged, persistent guest app, copied into
+every container's `/system/priv-app` before every boot (`GuestFiles.kt`; on
+Android 4.4 as a loose file, because it looks in no folders there, which until
+2027-01-02 left 4.4 without rotation;
 no ROM builds it in, so Nestbox's own ROMs get it too). In
 `/data/data/org.nestbox.guest.display/files` (spelled out: the host
 follows no guest symlink such as `/data/user/0`):

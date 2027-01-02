@@ -12,11 +12,11 @@ android {
 
     defaultConfig {
         applicationId = "org.nestbox.guest.display"
-        // Android 5.0 and later guests.
-        minSdk = 21
+        // Android 4.4 and later guests.
+        minSdk = 19
         targetSdk = 25
-        versionCode = 2
-        versionName = "2"
+        versionCode = 3
+        versionName = "3"
     }
 
     // The same published key as NestboxNet (guest-net/build.gradle.kts).
