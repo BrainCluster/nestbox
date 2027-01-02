@@ -114,7 +114,7 @@ process groups, 21. The suites of the other eight versions pass with it.
   on the F3 the same day: a new phone made from it starts and stays up
   (`VmJobsTest`), `m4` 31 of 31, `sensortest` 15 of 15, and the install, audio,
   key, display and screen suites pass. nb-run's encoder patch for the image
-  fits it too. In the app's list of ROMs and in the release after 0.7.6.
+  fits it too. In the app's list of ROMs and in the release from 0.7.7.
 - The quick settings' Internet tile said "Networks unavailable" while the
   guest's network worked: it reads the details of a Wi-Fi network, which
   NestboxNet gives now (network.md section 6).
