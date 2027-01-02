@@ -629,12 +629,12 @@ def cmd_guest_setup(args) -> int:
 
 def container_abis(pkg: str) -> list[str]:
     """The ABIs of the system extracted into `main`: arm64-v8a with
-    /system/lib64, armeabi-v7a with /system/lib (container-layout.md
-    section 3, `abis`)."""
-    out = sh(f"run-as {pkg} ls -d files/{CONTAINER}/root/system/lib64 files/{CONTAINER}/root/system/lib",
+    a libc in /system/lib64, armeabi-v7a with one in /system/lib (Android 15
+    has that folder for other files; container-layout.md section 3, `abis`)."""
+    out = sh(f"run-as {pkg} ls -d files/{CONTAINER}/root/system/lib64/libc.so files/{CONTAINER}/root/system/lib/libc.so",
              check=False)
     abis = [abi for d, abi in (("lib64", "arm64-v8a"), ("lib", "armeabi-v7a"))
-            if re.search(rf"/system/{d}$", out, re.M)]
+            if re.search(rf"/system/{d}/libc\.so$", out, re.M)]
     return abis or ["arm64-v8a"]
 
 
@@ -729,6 +729,15 @@ GUEST_PROFILES = {
     # itself (nb_shim::loopdev): init no longer knows flattened ones.
     "34": {
         "android_api": 34,
+        "profile": ["goldfish", "hwbinder"],
+        "env": {},
+        "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "4",
+                       "ro.product.first_api_level": "27",
+                       "persist.zygote.app_data_isolation": "false", "ro.hardware.egl": "emulation"},
+    },
+    # Android 15 (card E11): as Android 14.
+    "35": {
+        "android_api": 35,
         "profile": ["goldfish", "hwbinder"],
         "env": {},
         "boot_props": {"ro.kernel.qemu": "1", "ro.hardware": "ranchu", "debug.stagefright.ccodec": "4",
@@ -2153,6 +2162,8 @@ SYS_IMAGES = {
     "33": ("arm64-v8a-33_r02", "arm64-v8a"),
     # Android 14 (card E11): 64-bit programs only.
     "34": ("arm64-v8a-34_r04", "arm64-v8a"),
+    # Android 15 (card E11).
+    "35": ("arm64-v8a-35_r02", "arm64-v8a"),
 }
 ROOTFS_DIR = ROOT / "rootfs"
 
@@ -2917,6 +2928,7 @@ RELEASE_EXTRA_ROMS = {
     "nbox-13-arm64": "android-13.0.0_r84",
     # From 0.7.4 (rom-build.md section 12).
     "nbox-14-arm64": "android-security-14.0.0_r32",
+    "nbox-15-arm64": "android-security-15.0.0_r20",
 }
 
 

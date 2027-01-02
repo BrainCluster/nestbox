@@ -38,6 +38,18 @@ static int has(const char* text, int pid) {
     return 0;
 }
 
+// What cgroup.events says: 1 with processes, 0 without, -1 if it is not there.
+static int populated(void) {
+    char name[96], text[64];
+    snprintf(name, sizeof name, "%s/cgroup.events", dir);
+    int fd = open(name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int len = pread(fd, text, sizeof text - 1, 0);
+    close(fd);
+    text[len < 0 ? 0 : len] = 0;
+    return !strncmp(text, "populated 1\n", 12) ? 1 : !strncmp(text, "populated 0\n", 12) ? 0 : -2;
+}
+
 int main(void) {
     char text[4096], byte;
     int up[2], stop[2];
@@ -70,6 +82,7 @@ int main(void) {
     snprintf(file, sizeof file, "%s/cgroup.procs", dir);
     ok(list(text, sizeof text) == 2 && has(text, app) && has(text, kid), "the list has the process and the program it started");
     ok(rmdir(dir) == -1 && errno == EBUSY, "a group with processes cannot be removed");
+    ok(populated() == 1, "and says so");
     ok(kill(app, 0) == 0 && kill(kid, 0) == 0, "both can be signalled");
     write(stop[1], "x", 1);
     usleep(200000);
@@ -78,10 +91,11 @@ int main(void) {
     waitpid(app, NULL, 0);
     ok(kill(app, 0) == -1 && errno == ESRCH, "one that is gone cannot");
     ok(kill(kid, SIGKILL) == 0, "the program can be killed through the list");
-    usleep(200000);
+    ok(populated() == 0, "the group says when that is done");
     ok(list(text, sizeof text) == 0, "then the list is empty");
     ok(rmdir(dir) == 0 && access(dir, F_OK) == -1, "and the group can be removed");
     ok(list(text, sizeof text) == -1 && errno == ENOENT, "with its list");
+    ok(populated() == -1 && errno == ENOENT, "and its state");
 
     // Nestbox's own processes run under the guest's real uid. Signal 0 only
     // asks; the program's parent's parent is the app or the supervisor.

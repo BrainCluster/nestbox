@@ -16,7 +16,7 @@ A GitHub release `v<version>` with:
 | `nestbox-<version>.apk` | the app, signed with the release key (section 3) |
 | `nbox-7-1-arm64.nbrom` | Nestbox's own ROM (rom-build.md section 5), signed with the ROM key |
 | `nbox-7-1-arm64.json` | that ROM's manifest, the same bytes as inside the package: the app's update check reads it instead of the 290 MB package |
-| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` (from 0.2.0), `nbox-11-arm64.nbrom`, `nbox-12-arm64.nbrom`, `nbox-13-arm64.nbrom` (from 0.2.2), `nbox-14-arm64.nbrom` (from 0.7.4) and their `.json` | Nestbox's other ROMs ( `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; listed on the Systems tab for download (`RomCatalog.kt`, section 6), or installed with **Import ROM…** or **Download ROM…** and their address |
+| `nbox-4-4-arm.nbrom`, `nbox-5-1-arm64.nbrom`, `nbox-9-arm64.nbrom` (from 0.2.0), `nbox-11-arm64.nbrom`, `nbox-12-arm64.nbrom`, `nbox-13-arm64.nbrom` (from 0.2.2), `nbox-14-arm64.nbrom` (from 0.7.4), `nbox-15-arm64.nbrom` (from the release after 0.7.6) and their `.json` | Nestbox's other ROMs ( `RELEASE_EXTRA_ROMS` in `nb.py`), each built from the tagged commit's `guest/`; listed on the Systems tab for download (`RomCatalog.kt`, section 6), or installed with **Import ROM…** or **Download ROM…** and their address |
 | `SHA256SUMS` | checksums of all of them |
 
 The ROM's file name has no version, so that

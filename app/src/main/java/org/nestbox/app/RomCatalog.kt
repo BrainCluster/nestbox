@@ -46,5 +46,6 @@ object RomCatalog {
         Entry("nbox-12-arm64", 31, null, 2021, 419, only64Bit = true),
         Entry("nbox-13-arm64", 33, null, 2022, 451, only64Bit = true),
         Entry("nbox-14-arm64", 34, null, 2023, 489, only64Bit = true),
+        Entry("nbox-15-arm64", 35, null, 2024, 515, only64Bit = true),
     )
 }

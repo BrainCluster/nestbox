@@ -633,3 +633,19 @@ As section 11, except:
 As in 11 to 13, telephony, Bluetooth and NFC stay in the image, so
 `additionstest` is not for it. The renderControl encoder of every build needs
 an entry in nb-run's `PATCHES`; this one's is there.
+
+## 13. Android 15: `nbox15_arm64`
+
+Built on 2027-01-02 (about an hour on 32 processors, still on Ubuntu 18.04,
+206 GB of disk, 515 MB) from `android-security-15.0.0_r20`, the line Google's tested image comes from
+(`ASV1`). As section 12, except:
+
+| | |
+|---|---|
+| Name | `lunch` wants a release configuration in it: `nbox15_arm64-ap3a-userdebug`. `build.sh build nbox15_arm64-userdebug` puts it there |
+| Device | `device/generic/goldfish/board/emu64a` with `product/phone.mk`, which has the GPS service |
+| Disk image | the emulator's `super.img` is built too, and needs room for 3 GiB instead of 1.5; nothing uses it |
+| `WITHOUT_CHECK_API` | not set: this build system refuses it |
+| `hostmap.py` | the encoder is in `hardware/google/gfxstream/guest` |
+| `keeplistening.py` | the same change, in calls written differently |
+| `sensoroff.py` | new, for 11 to 15: the emulator's sensors HAL turned every sensor on at its start and never off, so the phone's gyroscope and compass ran for as long as the guest was on the screen. From 13 it also told the host a reading rate that left out the sensor being turned on |

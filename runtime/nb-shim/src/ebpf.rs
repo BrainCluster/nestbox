@@ -72,8 +72,10 @@ fn array_info(fd: u32) -> Option<ArrayInfo> {
 /// Most bytes of a map record the info query returns.
 const INFO_MAX: usize = 80;
 
-/// The supervisor's record of the map pinned at `/sys/fs/bpf/<rest>`, opened
-/// read-only, or a negative errno.
+/// The supervisor's record of the map pinned at `/sys/fs/bpf/<rest>`, or a
+/// negative errno. Open for writing too: Android 15's users lock the maps
+/// they write (`F_OFD_SETLK`), and netd aborts at its start unless a second
+/// lock on a map is refused. Between opens of one record the kernel does that.
 fn record(rest: &[u8]) -> isize {
     const SUB: &[u8] = b"/bpf/";
     let dir = st().sock_dir.as_bytes();
@@ -91,7 +93,7 @@ fn record(rest: &[u8]) -> isize {
             nr::OPENAT,
             AT_FDCWD,
             buf.as_ptr(),
-            (O_RDONLY | O_CLOEXEC) as usize,
+            (O_RDWR | O_CLOEXEC) as usize,
             0usize
         )
     }

@@ -11,7 +11,8 @@
 #                                 android-4.4.4_r2 for Android 4.4, card E4;
 #                                 android-11.0.0_r48, android-12.0.0_r34 and
 #                                 android-13.0.0_r84 for Android 11 to 13,
-#                                 android-security-14.0.0_r32 for Android 14)
+#                                 android-security-14.0.0_r32 for Android 14,
+#                                 android-security-15.0.0_r20 for Android 15)
 #   guest/build.sh build [TARGET] lunch TARGET (default nbox_arm64-userdebug) and make
 #   guest/build.sh package [DEVICE] the built DEVICE (default nbox_arm64) as
 #                                 $AOSP/out/nestbox/DEVICE/rootfs.tar.zst and
@@ -19,7 +20,7 @@
 #
 # For a stock target (aosp_*: card R1, and E9's first step) build makes the
 # tree as it is. For Nestbox's own (nbox_*, nbox9_*, nbox5_*, nbox4_*,
-# nbox11_* to nbox14_*) it first copies Nestbox's device tree (guest/device next to this
+# nbox11_* to nbox15_*) it first copies Nestbox's device tree (guest/device next to this
 # script) into $AOSP/device/nestbox and the guest network app (guest-net
 # next to guest/, card R7) into $AOSP/packages/apps/NestboxNet, and applies
 # Nestbox's changes to AOSP projects (guest/patches: the bionic fast path,
@@ -168,16 +169,16 @@ build() {
         nbox5_*) nestbox5_tree ;;
         nbox4_*) nestbox4_tree ;;
         nbox1[0-9]_*)
-            nestbox_new_tree "${target%-*}"
+            nestbox_new_tree "${target%%-*}"
             # The sandbox has no loop devices for apexd: modules as
             # directories (mkrootfs.py moves them to /apex/<name>). Android
             # 14's init does not know those: its build makes .apex files,
             # which mkrootfs.py unpacks.
             export OVERRIDE_TARGET_FLATTEN_APEX=true OVERRIDE_PRODUCT_COMPRESSED_APEX=false
-            case "$target" in nbox14_*) export OVERRIDE_TARGET_FLATTEN_APEX=false ;; esac
+            case "$target" in nbox14_*|nbox15_*) export OVERRIDE_TARGET_FLATTEN_APEX=false ;; esac
             # Nestbox changes no API; Android 11's test API lint
-            # failed on the unchanged tree.
-            export WITHOUT_CHECK_API=true ;;
+            # failed on the unchanged tree. Android 15 refuses this.
+            case "$target" in nbox15_*) ;; *) export WITHOUT_CHECK_API=true ;; esac ;;
     esac
     cd "$AOSP"
     # Android 5 wants Java 7 (setup installs it).
@@ -205,6 +206,8 @@ build() {
     export JACK_SERVER_VM_ARGUMENTS="-Dfile.encoding=UTF-8 -XX:+TieredCompilation -Xmx6g"
     set +u
     source build/envsetup.sh
+    # Android 15 wants the release configuration in the name.
+    case "$target" in nbox15_*-*-*) ;; nbox15_*) target=${target%%-*}-ap3a-${target#*-} ;; esac
     lunch "$target"
     set -u
     # make installs and starts the Jack server itself (it reads the heap
@@ -227,7 +230,7 @@ build() {
     set +u
     local tools=fs_config
     case "$(cat .nestbox-tag 2>/dev/null)" in
-        android-security-14.*) tools="fs_config debugfs_static" ;;
+        android-security-14.*|android-security-15.*) tools="fs_config debugfs_static" ;;
     esac
     # shellcheck disable=SC2086
     make -j"$JOBS" droid $tools
@@ -260,8 +263,8 @@ nestbox_tree() {
     patches
 }
 
-# Nestbox's Android 11 to 14 devices (nbox11_arm64, nbox12_arm64,
-# nbox13_arm64, nbox14_arm64): the emulator phone of Google's images, which Nestbox
+# Nestbox's Android 11 to 15 devices (nbox11_arm64, nbox12_arm64,
+# nbox13_arm64, nbox14_arm64, nbox15_arm64): the emulator phone of Google's images, which Nestbox
 # boots, with Nestbox's name, boot animation and patches (patches10).
 nestbox_new_tree() {
     device_tree "$1"
@@ -281,20 +284,23 @@ patches10() {
     git -C "$AOSP/system/core" checkout -q -- libcutils/fs_config.cpp
     python3.8 "$HERE/patches/system/su.py" "$AOSP"
     # Android 11's Settings checks for the adapter itself.
+    local gles=device/generic/goldfish-opengl encoder=system/GLESv2_enc/GL2Encoder.cpp
     case "$(cat "$AOSP/.nestbox-tag")" in
-        android-12.*|android-13.*|android-security-14.*)
+        android-security-15.*) gles=hardware/google/gfxstream encoder=guest/GLESv2_enc/GL2Encoder.cpp ;;
+    esac
+    case "$(cat "$AOSP/.nestbox-tag")" in
+        android-12.*|android-13.*|android-security-14.*|android-security-15.*)
             no_bluetooth 12
             # Buffers the GPU wrote, read by mapping.
-            git -C "$AOSP/device/generic/goldfish-opengl" checkout -q -- system/GLESv2_enc/GL2Encoder.cpp
-            python3.8 "$HERE/patches/device_goldfish/hostmap.py" \
-                "$AOSP/device/generic/goldfish-opengl/system/GLESv2_enc/GL2Encoder.cpp" ;;
+            git -C "$AOSP/$gles" checkout -q -- "$encoder"
+            python3.8 "$HERE/patches/device_goldfish/hostmap.py" "$AOSP/$gles/$encoder" ;;
     esac
     local satellites=gnss/gnss_hw_listener.cpp flinger=Scheduler.cpp
     case "$(cat "$AOSP/.nestbox-tag")" in
         android-11.*) composer=hwc2/EmuHWC2.cpp ;;
         android-12.*) composer=hwc2/Display.cpp ;;
         android-13.*) composer=hwc2/VsyncThread.cpp ;;
-        android-security-14.*)
+        android-security-14.*|android-security-15.*)
             composer=hwc3/VsyncThread.cpp
             satellites=gnss/GnssHwListener.cpp flinger='*Schedule*'
             # Apps made for versions before 6.0 install.
@@ -311,6 +317,10 @@ patches10() {
     git -C "$AOSP/device/generic/goldfish" checkout -q -- "$satellites"
     python3.8 "$HERE/patches/device_goldfish/satellites.py" \
         "$AOSP/device/generic/goldfish/$satellites"
+    # The phone's sensors run only while the guest uses them.
+    git -C "$AOSP/device/generic/goldfish" checkout -q -- sensors/multihal_sensors.cpp
+    python3.8 "$HERE/patches/device_goldfish/sensoroff.py" \
+        "$AOSP/device/generic/goldfish/sensors/multihal_sensors.cpp"
     git -C "$AOSP/frameworks/native" checkout -q -- "services/surfaceflinger/Scheduler/$flinger"
     python3.8 "$HERE/patches/frameworks_native/keeplistening.py" "$AOSP/frameworks/native"
     sound

@@ -4,6 +4,7 @@
 use crate::path;
 use crate::sys;
 use crate::sys::*;
+use core::sync::atomic::{AtomicBool, Ordering};
 use nb_abi::errno::*;
 use nb_abi::{META_KIND_BLK, META_KIND_CHR, META_LEN, META_XATTR, Meta, PATH_MAX, nr};
 
@@ -635,11 +636,98 @@ fn proc_entry(g: &[u8]) -> Option<(&[u8], &[u8])> {
     }
 }
 
+/// `/proc/<who>/exe`, followed: the guest program in place of the loader.
+/// Android 15's linker finds its program with `realpath`, which opens the
+/// link and compares that file with the one its name leads to. A program
+/// that is gone leaves the paths as they are.
+fn follow_exe(hp: &mut HostPath, g: &mut GuestPath) {
+    if !g.bytes().ends_with(b"/exe") {
+        return;
+    }
+    let Some((who, b"exe")) = proc_entry(g.bytes()) else {
+        return;
+    };
+    let mut d = [0u8; 20];
+    // SAFETY: getpid has no arguments.
+    let own = fmt_dec(unsafe { sys!(nr::GETPID) } as u64, &mut d);
+    let mut cmd = [0u8; 8192];
+    // An app's command line is its name, no longer the loader's.
+    let exe = if who == b"self" || who == b"thread-self" || who == own {
+        st().exe.as_bytes()
+    } else {
+        match guest_cmdline(who, &mut cmd) {
+            Some((_, exe)) => exe,
+            None => return,
+        }
+    };
+    let mut to = HostPath::new();
+    if exe.len() > g.buf.len() || xlate_abs(exe, &mut to).is_err() {
+        return;
+    }
+    // SAFETY: valid host path.
+    if unsafe { sys!(nr::FACCESSAT, AT_FDCWD, to.ptr(), 0) } != 0 {
+        return;
+    }
+    *hp = to;
+    g.buf[..exe.len()].copy_from_slice(exe);
+    g.len = exe.len();
+}
+
 /// True for `/proc/1/ns/mnt`, also with the init's pid on the phone.
 fn is_init_mount_ns(g: &[u8]) -> bool {
     let mut d = [0u8; 20];
     matches!(proc_entry(g), Some((who, b"ns/mnt"))
         if who == b"1" || who == fmt_dec(st().init_pid.max(1) as u64, &mut d))
+}
+
+/// The init's two mount namespaces (Android 10 and later): "bootstrap", in
+/// which it starts, and "default", which it makes with `unshare` and enters
+/// once /data is there. Here both are the app's own, but Android 15's init
+/// starts netd only when it finds itself in the default one, so each has a
+/// name of its own.
+static IN_DEFAULT_NS: AtomicBool = AtomicBool::new(false);
+/// How the kernel shows their descriptors in `/proc/<pid>/fd`.
+const NS_LINK: &[u8] = b"/memfd:nb-mntns-";
+const NS_DEFAULT: &[u8] = b"/memfd:nb-mntns-default";
+const CLONE_NEWNS: usize = 0x20000;
+
+/// The caller is the guest's init and keeps its namespaces apart.
+fn has_two_ns() -> bool {
+    // SAFETY: getpid has no arguments.
+    apexd() && unsafe { sys!(nr::GETPID) } == st().init_pid as isize
+}
+
+/// `unshare`: nothing but the init's own view changes.
+pub fn unshare(flags: usize) -> isize {
+    if flags & CLONE_NEWNS != 0 && has_two_ns() {
+        IN_DEFAULT_NS.store(true, Ordering::Relaxed);
+    }
+    0
+}
+
+/// `setns` with a descriptor from [`openat`].
+pub fn setns(fd: i32) -> isize {
+    if has_two_ns() && crate::ashmem::is_memfd(fd, NS_LINK) {
+        IN_DEFAULT_NS.store(crate::ashmem::is_memfd(fd, NS_DEFAULT), Ordering::Relaxed);
+    }
+    0
+}
+
+/// A descriptor of the init's current mount namespace.
+fn open_ns(flags: u32) -> isize {
+    const MFD_CLOEXEC: u32 = 1;
+    let name = if IN_DEFAULT_NS.load(Ordering::Relaxed) {
+        c"nb-mntns-default"
+    } else {
+        c"nb-mntns-bootstrap"
+    };
+    let f = if flags & O_CLOEXEC != 0 {
+        MFD_CLOEXEC
+    } else {
+        0
+    };
+    // SAFETY: valid NUL-terminated name.
+    unsafe { sys!(nr::MEMFD_CREATE, name.as_ptr(), f) }
 }
 
 fn is_loader(p: &[u8]) -> bool {
@@ -1010,6 +1098,9 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     let (mut hp, mut g) = (HostPath::new(), GuestPath::new());
     // SAFETY: forwarded.
     unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
+    if flags & O_NOFOLLOW == 0 {
+        follow_exe(&mut hp, &mut g);
+    }
     if let Some((who, b"cmdline")) = proc_entry(g.bytes())
         && let Some(fd) = open_cmdline(who, flags)
     {
@@ -1031,6 +1122,9 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
     }
     // The phone refuses an app these; `setns` is accepted and ignored.
     if matches!(proc_entry(g.bytes()), Some((_, b"ns/mnt"))) {
+        if has_two_ns() {
+            return Ok(open_ns(flags));
+        }
         // SAFETY: valid path.
         return Ok(unsafe { sys!(nr::OPENAT, AT_FDCWD, c"/dev/null".as_ptr(), flags, 0) });
     }
@@ -1098,6 +1192,16 @@ pub unsafe fn openat(dirfd: i32, p: *const u8, flags: u32, mode: u32) -> R {
             if r == 0 {
                 return Ok(crate::cgroup::open_list(group, flags));
             }
+        }
+    }
+    if !writing && let Some((group, tail)) = crate::cgroup::events_of(g.bytes()) {
+        let mut folder = [0u8; nb_abi::PATH_MAX + 32];
+        let host = hp.bytes();
+        let len = host.len() - tail;
+        folder[..len].copy_from_slice(&host[..len]);
+        // SAFETY: valid NUL-terminated path.
+        if unsafe { sys!(nr::FACCESSAT, AT_FDCWD, folder.as_ptr(), 0) } == 0 {
+            return Ok(crate::cgroup::open_events(group, flags));
         }
     }
     if let Some((_, leaf)) = proc_entry(g.bytes()) {
@@ -1209,6 +1313,9 @@ pub unsafe fn fstatat(dirfd: i32, p: *const u8, buf: *mut u8, flags: u32) -> R {
     // SAFETY: forwarded.
     unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
+    if !nofollow {
+        follow_exe(&mut hp, &mut g);
+    }
     // SAFETY: valid host path; buf belongs to the guest.
     let r = unsafe {
         sys!(
@@ -1347,6 +1454,9 @@ pub unsafe fn statx(dirfd: i32, p: *const u8, flags: u32, mask: u32, buf: *mut u
         let mut g = GuestPath::new();
         // SAFETY: forwarded.
         unsafe { xlate(dirfd, p, &mut hp, &mut g)? };
+        if flags & AT_SYMLINK_NOFOLLOW == 0 {
+            follow_exe(&mut hp, &mut g);
+        }
         // SAFETY: valid host path.
         let r = unsafe { sys!(nr::STATX, AT_FDCWD, hp.ptr(), flags, mask, buf) };
         (r, Target::Path(&hp, flags & AT_SYMLINK_NOFOLLOW != 0))
@@ -1466,7 +1576,14 @@ pub unsafe fn readlinkat(dirfd: i32, p: *const u8, buf: *mut u8, size: usize) ->
         if raw[..n].ends_with(MOUNT_MARK) && may_be_mount_point(g.bytes()) {
             return Err(err(EINVAL)); // a mount point is a directory
         }
-        if is_init_mount_ns(g.bytes()) {
+        if g.bytes() == b"/proc/self/ns/mnt"
+            && IN_DEFAULT_NS.load(Ordering::Relaxed)
+            && has_two_ns()
+        {
+            const DEFAULT_NS: &[u8] = b"mnt:[4026531841]";
+            out[..DEFAULT_NS.len()].copy_from_slice(DEFAULT_NS);
+            n = DEFAULT_NS.len();
+        } else if is_init_mount_ns(g.bytes()) {
             // Everything runs in the app's mount namespace. Android 9's vold
             // refuses AppFuse to a process that shares init's.
             const ROOT_NS: &[u8] = b"mnt:[4026531840]";

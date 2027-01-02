@@ -747,8 +747,11 @@ runs none of Nestbox's loaders (the app, a supervisor), or one of another
 virtual phone. A pid of 0 or below is judged by the group's leader. A process
 that is gone or a zombie is left to the kernel.
 
-Android 14 needs nothing more. Android 15 also waits on `cgroup.events` and
-kills through `cgroup.kill` where that exists; neither is made here yet.
+Android 14 needs nothing more. Android 15 signals a group once, then opens its
+`cgroup.events`, reads "populated 1" or "populated 0" and polls the file for a
+change. No descriptor of ours can report one, so the wait is in `open`: up to a
+quarter of a second, until the group has no processes. Without that file each
+kill counted as failed and the folders stayed. `cgroup.kill` does not exist here.
 
 From Android 11 a program finds the groups' places in init's
 `/dev/cgroup_info/cgroup.rc`. Init writes none here, so nb-run binds one that
@@ -778,3 +781,15 @@ in the shim), except where a line says otherwise.
 
 `pm install` refuses apps made for versions before 6.0; see
 apps-and-files.md section 1.1.
+
+## 23. Android 15 (card E11, 2027-01-02)
+
+All of section 22, and:
+
+| What Android 15 does | What it gets |
+|---|---|
+| its linker finds the program with `realpath("/proc/self/exe")`, which opens the link and compares what it finds: it found Nestbox's loader, and no program in an APEX module could link | `open`, `stat` and `statx` of `/proc/<pid>/exe` go to the guest's program, as `readlink` did already |
+| init keeps two mount namespaces, "bootstrap" and "default", and starts the services of updatable modules (`netd`) only when it sees itself in the second | `unshare(CLONE_NEWNS)` and `setns` change which of two names init sees at `/proc/self/ns/mnt`. There is one file system all the same |
+| `netd` aborts when it can lock the record of a BPF map twice for writing (`F_OFD_SETLK`) | the record's files are opened for reading and writing, so that the kernel keeps the locks |
+| the BPF loader is `netbpfload`, in the tethering module | the same script as for `bpfloader` |
+| `/system/lib` exists without 32-bit programs | the ABIs come from `libc.so` in it, not from the folder |

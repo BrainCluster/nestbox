@@ -100,6 +100,24 @@ cards below come from that list.
 - Cost: about 0.55 µs per checked page, against 3.5 µs for a whole trapped
   `faccessat` in the guest.
 
+### E11 (2027-01-02): Android 15, the emulator's image
+
+**Google's Android 15 emulator image** (`arm64-v8a-35_r02`, `rootfs fetch
+35`, `guest setup --rootfs 35`, profile `35`) boots on the F3 in GPU mode to
+Launcher3; `guest test m4` passes 31 of 31, and the screen, display, install,
+audio and key suites pass. What it needed is in syscalls.md section 23 and, for
+process groups, 21. The suites of the other eight versions pass with it.
+
+- `sensortest` passes 13 of 14: the image's sensors HAL never turns the phone's
+  sensors off (Android 11 to 15). Our own ROMs get `sensoroff.py`.
+- **Our own ROM** (`nbox-15-arm64`, rom-build.md section 13), built and tested
+  on the F3 the same day: a new phone made from it starts and stays up
+  (`VmJobsTest`), `m4` 31 of 31, `sensortest` 15 of 15, and the install, audio,
+  key, display and screen suites pass. nb-run's encoder patch for the image
+  fits it too. In the app's list of ROMs and in the release after 0.7.6.
+- Open: the quick settings' Internet tile says "Networks unavailable" while the
+  guest's network works.
+
 ### E11 (2027-01-01): Android 14, the emulator's image
 
 **Google's Android 14 emulator image** (`arm64-v8a-34_r04`, `rootfs fetch

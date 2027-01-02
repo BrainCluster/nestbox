@@ -1613,9 +1613,9 @@ pub unsafe fn dispatch(n: u32, a: &[usize; 6], uc: *mut u8) -> isize {
             | nr::SWAPOFF
             | nr::INIT_MODULE
             | nr::SETTIMEOFDAY
-            | nr::SYSLOG
-            | nr::UNSHARE
-            | nr::SETNS => 0,
+            | nr::SYSLOG => 0,
+            nr::UNSHARE => crate::fs::unshare(a[0]),
+            nr::SETNS => crate::fs::setns(a[0] as i32),
             nr::ACCT => -(ENOSYS as isize),
             nr::REBOOT => loop {
                 sys!(nr::EXIT_GROUP, 0);
