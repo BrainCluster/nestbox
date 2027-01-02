@@ -32,8 +32,10 @@ import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -116,6 +118,24 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val held = HashSet<Int>()
     /** The guest screen's rotation, 0 to 3 (Surface.ROTATION_*). */
     private var rotation = 0
+    /**
+     * The rotation the picture is drawn for. It follows [rotation] when this
+     * phone's own display has turned ([drawTurned]), not before: then the
+     * picture stays where it is on the glass while the phone turns, and the
+     * guest's own animation is the only one seen.
+     */
+    private var drawn = 0
+    private val drawAnyway = Runnable { drawTurned() }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            // Upside down, the window keeps its shape: nothing is measured.
+            @Suppress("DEPRECATION")
+            if ((rotation - drawn) % 2 == 0 && windowManager.defaultDisplay.rotation == rotation) drawTurned()
+        }
+    }
+    private var rotationWatch: FileObserver? = null
     /** The rotation last asked of the guest, or -1. */
     private var requested = -1
     private val main = Handler(Looper.getMainLooper())
@@ -248,6 +268,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The guest animates its own turns (display-input.md section 11).
+        window.attributes = window.attributes.apply {
+            rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+        }
         containerId = containerOf(intent)
         containerId?.let {
             val sc = Library.screen(Vm.containerDir(this, it))
@@ -277,9 +301,21 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         surface.holder.addCallback(this)
         surface.setOnTouchListener { _, e -> onGuestTouch(e); true }
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // Sizes the guest's surface in the same pass as the window, so that a
+        // turned window is never drawn with the old shape.
+        val root = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val w = MeasureSpec.getSize(widthMeasureSpec)
+                val h = MeasureSpec.getSize(heightMeasureSpec)
+                // The window has the shape the guest's rotation asked for.
+                val r = this@DisplayActivity.rotation
+                if ((r - drawn) % 2 != 0 && (w > h) == (r % 2 == 1)) drawTurned()
+                layoutGuest(w, h)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+        root.setBackgroundColor(Color.BLACK)
         root.addView(surface, FrameLayout.LayoutParams(0, 0))
-        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ -> layoutGuest(r - l, b - t) }
         setContentView(root)
         thread(name = "nb-apps-warm") { PanelAppsCache.warm(applicationContext) }
         // Where Android hands Back to the back dispatcher rather than as a
@@ -346,14 +382,15 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     /**
      * Gives the guest's screen the largest rectangle of its aspect ratio in
      * the [w] x [h] window, centred. The guest draws its own Back, Home and
-     * Recents buttons (`qemu.hw.mainkeys=0`, set by nb-run).
+     * Recents buttons (`qemu.hw.mainkeys=0`, set by nb-run). Called while the
+     * window is measured.
      */
     private fun layoutGuest(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         val nw = shown?.width?.takeIf { it > 0 } ?: guestWidth.takeIf { it > 0 } ?: Vm.WIDTH
         val nh = shown?.height?.takeIf { it > 0 } ?: guestHeight.takeIf { it > 0 } ?: Vm.HEIGHT
         // Turned a quarter, the guest's screen is as wide as it was high.
-        val (gw0, gh0) = if (rotation % 2 == 1) Pair(nh, nw) else Pair(nw, nh)
+        val (gw0, gh0) = if (drawn % 2 == 1) Pair(nh, nw) else Pair(nw, nh)
         val scale = minOf(w.toFloat() / gw0, h.toFloat() / gh0)
         val (gw, gh) = Pair((gw0 * scale).toInt(), (gh0 * scale).toInt())
         val sl = surface.layoutParams as FrameLayout.LayoutParams
@@ -361,8 +398,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             leftMargin = (w - gw) / 2
             topMargin = (h - gh) / 2
         }
-        if (same(sl, newSurface)) return
-        surface.post { surface.layoutParams = newSurface }
+        if (!same(sl, newSurface)) surface.layoutParams = newSurface
     }
 
     private fun same(a: FrameLayout.LayoutParams, b: FrameLayout.LayoutParams) =
@@ -398,28 +434,28 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             // Readings only while the guest is shown (sensors.md).
             sensors = SensorBridge.start(this, File(Vm.containerDir(this, id), "run/sensors"))
             vsync = HostVsync.of(this, id)?.also { it.start() }
-            rotation = 0
             requested = -1
             // Held at the guest's orientation from the start: turning the
             // phone must not turn this activity, only ask the guest
             // (otherwise a guest that stays upright was turned with the
-            // phone and shown small between black bars). Portrait until the
-            // guest's rotation file says otherwise.
-            if (s.width <= s.height) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            readGuestRotation()
+            // phone and shown small between black bars).
+            followFromStart()
+            watchRotation(id)
+            getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, main)
             main.postDelayed(pollRotation, ROTATION_POLL_MS)
             startOrientationListener()
-            window.decorView.requestLayout()
-            // The window may not change size when the bars hide again, so
-            // its layout listener would not fire: lay the surface out for the
-            // size just learned, or the 16:9 default leaves it squeezed.
-            (surface.parent as? View)?.let { layoutGuest(it.width, it.height) }
+            // For the size just learned: until then it was the 16:9 default.
+            surface.requestLayout()
             present()
         }
     }
 
     override fun onStop() {
         main.removeCallbacks(pollRotation)
+        main.removeCallbacks(drawAnyway)
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
+        rotationWatch?.stopWatching()
+        rotationWatch = null
         hudJob?.cancel()
         hudJob = null
         hudFps = -1
@@ -475,11 +511,9 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         shown = s
         guestWidth = s.width
         guestHeight = s.height
-        rotation = 0
         requested = -1
-        if (s.width <= s.height) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        window.decorView.requestLayout()
-        (surface.parent as? View)?.let { layoutGuest(it.width, it.height) }
+        followFromStart()
+        surface.requestLayout()
         present()
     }
 
@@ -494,7 +528,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (!gpuAttached) {
                 // The renderer turns the frame clockwise; the guest's
                 // rotation turns it counterclockwise.
-                val degrees = (360 - 90 * rotation) % 360
+                val degrees = (360 - 90 * drawn) % 360
                 gpuToken = VmClient.attachSurface(s.containerId ?: return, holder.surface, frame.width(), frame.height(), degrees)
                 gpuAttached = gpuToken != 0
                 if (!gpuAttached) Log.e(Vm.TAG, "the renderer did not take the display surface")
@@ -502,29 +536,52 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         } else if (presenter == null) {
             val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             presenter = SoftwarePresenter(l, holder.surface, debuggable).also {
-                it.rotation = rotation
+                it.rotation = drawn
                 it.start()
             }
         }
     }
 
     /**
-     * Reads the guest screen's rotation and, when it changed, turns this
-     * activity to match. Only for guests whose screen is upright in its
-     * natural position, like the phone's (the default 720x1280); a guest
-     * with a landscape screen is shown as before.
+     * Reads the guest screen's rotation and, when it changed, asks for the
+     * same of this activity; [drawTurned] does the rest. Only
+     * for guests whose screen is upright in its natural position, like the
+     * phone's (the default 720x1280); a guest with a landscape screen is
+     * shown as before.
      */
     private fun readGuestRotation() {
-        val s = shown ?: return
-        val id = s.containerId ?: return
-        if (s.width > s.height) return
-        val r = try {
-            GuestFiles.rotationFile(this, id).readText().trim().toInt()
+        val r = guestRotation() ?: return
+        if (r == rotation) return
+        Log.i(Vm.TAG, "guest rotation $r")
+        follow(r)
+    }
+
+    /** The guest screen's rotation, or null if it is not known or not followed. */
+    private fun guestRotation(): Int? {
+        val s = shown ?: return null
+        val id = s.containerId ?: return null
+        if (s.width > s.height) return null
+        return try {
+            GuestFiles.rotationFile(this, id).readText().trim().toInt().takeIf { it in 0..3 }
         } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Takes the guest's rotation as the display opens; portrait until the guest says otherwise. */
+    private fun followFromStart() {
+        val s = shown ?: return
+        if (s.width > s.height) {
+            rotation = 0
+            drawn = 0
             return
         }
-        if (r !in 0..3 || r == rotation) return
-        Log.i(Vm.TAG, "guest rotation $r")
+        // No picture to keep in its place yet.
+        follow(guestRotation() ?: 0)
+        drawTurned()
+    }
+
+    private fun follow(r: Int) {
         rotation = r
         requestedOrientation = when (r) {
             1 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -532,12 +589,40 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
             3 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
             else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
-        presenter?.rotation = r
-        // The surface is laid out again for the new shape; a GPU surface is
-        // attached again with the new rotation.
-        unpresent()
-        window.decorView.requestLayout()
-        present()
+        // Where the phone does not turn (a window beside another one, some
+        // tablets), the picture does.
+        main.removeCallbacks(drawAnyway)
+        if (rotation != drawn) main.postDelayed(drawAnyway, TURN_WAIT_MS)
+    }
+
+    /**
+     * Draws the picture for the guest's rotation. Called once this phone's
+     * display has turned the same way, so that the picture does not move on
+     * the glass.
+     */
+    private fun drawTurned() {
+        if (rotation == drawn) return
+        main.removeCallbacks(drawAnyway)
+        val sameShape = (rotation - drawn) % 2 == 0
+        drawn = rotation
+        // Another shape: the surface is laid out again and attached again with
+        // the new rotation (surfaceChanged).
+        surface.requestLayout()
+        if (sameShape) {
+            unpresent()
+            present()
+        }
+    }
+
+    /** NestboxDisplay renames a new file into place: read it at once, not at the next poll. */
+    private fun watchRotation(id: String) {
+        val file = GuestFiles.rotationFile(this, id)
+        @Suppress("DEPRECATION")
+        rotationWatch = object : FileObserver(file.parent, MOVED_TO) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == file.name) main.post { readGuestRotation() }
+            }
+        }.also { it.startWatching() }
     }
 
     /**
@@ -729,7 +814,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // what Android's input reader does for each rotation).
                 val u = e.getX(i) / vw
                 val v = e.getY(i) / vh
-                val (nu, nv) = when (rotation) {
+                val (nu, nv) = when (drawn) {
                     1 -> Pair(1 - v, u)
                     2 -> Pair(1 - u, 1 - v)
                     3 -> Pair(v, 1 - u)
@@ -822,6 +907,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     companion object {
         private const val ROTATION_POLL_MS = 250L
+        private const val TURN_WAIT_MS = 1000L
         private const val SCHEME = "nestbox-phone"
 
         /** Opens [containerId]'s display, in that phone's own task. */

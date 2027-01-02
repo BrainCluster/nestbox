@@ -626,7 +626,8 @@ opens (portrait until `rotation` says otherwise), so turning the phone
 never turns the activity itself, only asks the guest. (The first version
 set it only on a change of the guest's rotation: with an upright guest the
 activity turned with the phone and showed the portrait guest small between
-black bars.) It reads `rotation` every 250 ms while it shows a guest.
+black bars.) It reads `rotation` when NestboxDisplay writes it
+(`FileObserver`), and every 250 ms, while it shows a guest.
 On a change it sets its own requested orientation to the same rotation
 (portrait, landscape, reverse portrait, reverse landscape: the phone's
 natural orientation is portrait, as the guest's) and shows the guest's
@@ -658,6 +659,19 @@ picture: the activity connects in `onStart`. Its 250 ms tick now also
 checks the connection to the supervisor (`GuestLink.isClosed`: the
 supervisor sends nothing after its greeting, so a hang-up means its guest
 ended) and connects to the running guest again, retrying while it boots.
+
+**No second animation** (2027-01-02). The guest animates its own turn, and for
+most of it still shows the old picture. The phone used to turn with its own
+animation as soon as the guest's rotation changed: YouTube's page lay on its
+side for 0.7 s before the video was upright, and the way back was as bad. In
+between, the frame was drawn turned into a surface that still had the old
+shape. Now the picture stays where it is on the glass while the phone turns
+under it: the window asks for `ROTATION_ANIMATION_JUMPCUT` (`SEAMLESS` is
+refused where the navigation bar changes sides: HyperOS with three buttons
+then plays the phone's own animation after all); the picture
+follows the guest's rotation (`drawn`) in the same layout pass in which the
+window gets its new shape, never before; touches are mapped by `drawn` too.
+Where the phone does not turn, the picture is turned after 1 s.
 
 Not handled: a guest whose natural screen is landscape (`width > height`,
 section 10) is shown as before; a phone whose natural orientation is
